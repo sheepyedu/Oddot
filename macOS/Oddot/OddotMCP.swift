@@ -189,6 +189,18 @@ enum OddotMCP {
     /// Accept the whole selection. Page the response, retaining the input ID order.
     // Optional arguments from dynamic clients can be null. Accept zero as the
     // initial offset for a single record, never discard a request for a later page.
+    static func checkCleanProse(_ text: String, field: String) throws {
+        let forbiddenTokens = [
+            "last_agent_review=", "memoryDomain=", "taskDomain=", "archivedInto=",
+            "keepWithTodo", "pending_user_confirmation", "links=m",
+            "{\"0\":", "{\"1\":", "{\"2\":", "{\"3\":", "{\"4\":", "{\"5\":",
+        ]
+        if let hit = forbiddenTokens.first(where: { text.contains($0) }) {
+            throw DreamInspector.Rejection(
+                "\(field): 必须是纯净的自然语言现状摘要，严禁包含内部元数据或 JSON（检测到 `\(hit)`）。分类字段请用独立的 fields 参数传递。"
+            )
+        }
+    }
     static func evidenceArguments(_ input: Object) throws -> Object {
         var a = input.filter { !($0.value is NSNull) }
         if let list = a["ids"] as? [String], list.isEmpty, a["id"] != nil { a["ids"] = nil }
@@ -332,6 +344,8 @@ struct DreamActions {
                 throw Reject("This record is frozen. Only restore with evidence.")
             }
             if name == "memory_update" {
+                if let body = args["body"] as? String { try OddotMCP.checkCleanProse(body, field: "memory_update.body") }
+                if let append = args["appendBody"] as? String { try OddotMCP.checkCleanProse(append, field: "memory_update.appendBody") }
                 let domain = row.source ?? ""
                 if args["importance"] != nil && !["tasks", "knowledge"].contains(domain) {
                     throw Reject("importance: tasks or knowledge only.")
@@ -359,6 +373,9 @@ struct DreamActions {
                 (value["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
                 throw Reject("memory_create.body: supply a factual description.")
+            }
+            if name == "memory_create", let body = value["body"] as? String {
+                try OddotMCP.checkCleanProse(body, field: "memory_create.body")
             }
             do { try AssistantEdits.validateCreation(name: name, args: value) } catch {
                 throw Reject("\(name): verify category-specific fields, dates and nonempty text.")

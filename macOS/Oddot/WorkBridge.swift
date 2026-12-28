@@ -597,6 +597,9 @@ enum WorkBridge {
     }
 
     static func ask(prompt: String, agent: WorkAgent = .codex, web: Bool = false) async throws -> String {
+        if DeepSeekHarness.isActive && agent == .codex {
+            return try await DeepSeekHarness.ask(prompt: prompt)
+        }
         #if ODDOT_SANDBOX
         let dir = SandboxRuntime.scratchDirectory.appendingPathComponent("Oddot-QA-" + UUID().uuidString)
         #else

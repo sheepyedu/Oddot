@@ -398,6 +398,15 @@ enum DreamHarness {
                                         }
                                     }
                                 }
+                                if let args = submission["arguments"] as? Object,
+                                   let merges = args["merges"] as? [Object]
+                                {
+                                    for (i, item) in merges.enumerated() {
+                                        if let body = item["body"] as? String {
+                                            try OddotMCP.checkCleanProse(body, field: "merges[\(i)].body")
+                                        }
+                                    }
+                                }
                                 try inspector.validate(submission["arguments"] as? Object ?? [:],corpus:corpus)
                                 try data(inspector.receipt).write(to:path.appendingPathComponent("audit.json"),options:.atomic)
                             }
@@ -411,7 +420,13 @@ enum DreamHarness {
                             if delta && DreamDeltaReader.toolNames.contains(method) {
                                 let file = path.resolvingSymlinksInPath().appendingPathComponent(DreamDeltaIndex.filename)
                                 value = try DreamDeltaReader.query(file: file, method: method, args: args)
-                                if method != "timeline_overview" {
+                                if method == "timeline_overview" {
+                                    let missing = inspector.required.subtracting(inspector.inspected).sorted()
+                                    if !missing.isEmpty {
+                                        value["required_cards"] = missing
+                                        value["required_cards_hint"] = "提交 dream_complete 前请先用 memory_lookup / todo_lookup 核查 required_cards 中列出的必看卡片 ID，可一次性通过多次调用补齐。"
+                                    }
+                                } else {
                                     for row in value["items"] as? [Object] ?? [] {
                                         if let id = row["id"] as? String, let ref = row["ref"] as? String { exposed[id] = ref }
                                     }
@@ -664,7 +679,8 @@ enum DreamHarness {
             && contract?.plan == nil && contract?.kind == .organize && contract?.stage != nil)
         else { throw DreamCompletion.Problem.task_changed }
         let outgoing: String
-        if let hooks = ModelInputHooks(.dream, .codex) {
+        let activeAgent: WorkAgent = DeepSeekHarness.isActive ? .claude : .codex
+        if let hooks = ModelInputHooks(.dream, activeAgent) {
             do { outgoing = try await hooks.apply(prompt, limit: DreamPromptBudget.hardLimit - 1) }
             catch WorkIssue.tooLarge { throw ModelInputHooks.Blocked() }
         } else { outgoing = prompt }
@@ -721,6 +737,24 @@ enum DreamHarness {
             try JSONEncoder().encode(contract).write(
                 to: dir.appendingPathComponent("contract.json"), options: .atomic)
         }
+        let watcher:Task<Void,Never>?=discovery?.writer.map{ writer in
+            Task { @MainActor in
+                while !Task.isCancelled {
+                    if fm.fileExists(atPath:dir.appendingPathComponent("batch-request.json").path) {writer.handle(dir)}
+                    do {try await Task.sleep(for:.milliseconds(100))}catch{return}
+                }
+            }
+        }
+        defer {watcher?.cancel()}
+        if DeepSeekHarness.isActive {
+            if let activity=discovery?.activity {await activity.begin(dir.appendingPathComponent("audit.json"),attempt:contract?.attempt ?? 1,prior:carry?.audit)}
+            let timeout: Double? = delta ? 900 : (discovery == nil ? 780 : 2400)
+            return try await withTaskCancellationHandler(operation: {
+                try await DeepSeekHarness.runDream(
+                    prompt: prompt, dir: dir, binary: binary, jobID: id,
+                    contract: contract, delta: delta, timeout: timeout, makeTrace: makeTrace)
+            }, onCancel: { watcher?.cancel() })
+        }
         var args = WorkBridge.arguments(.codex, access: .restricted, assistant: true)
         args.removeLast()
         if deepReview,let i = args.firstIndex(where:{$0.hasPrefix("model_reasoning_effort=")}) {
@@ -731,15 +765,6 @@ enum DreamHarness {
             "-c", "mcp_servers.oddot_dream.args=" + (try json(["--dream-mcp", id.uuidString])),
             "-c", "mcp_servers.oddot_dream.required=true", "-",
         ]
-        let watcher:Task<Void,Never>?=discovery?.writer.map{ writer in
-            Task { @MainActor in
-                while !Task.isCancelled {
-                    if fm.fileExists(atPath:dir.appendingPathComponent("batch-request.json").path) {writer.handle(dir)}
-                    do {try await Task.sleep(for:.milliseconds(100))}catch{return}
-                }
-            }
-        }
-        defer {watcher?.cancel()}
         let payload: Data
         do {
             if let activity=discovery?.activity {await activity.begin(dir.appendingPathComponent("audit.json"),attempt:contract?.attempt ?? 1,prior:carry?.audit)}

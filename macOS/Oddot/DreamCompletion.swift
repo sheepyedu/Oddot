@@ -418,21 +418,22 @@ struct DreamCompletion {
                 本批随附的事件正文已在输入中。按核查要求复核关键原文，同一问题请优先用 evidence_get(ids) 按组查证，避免对空结果重复翻页。读到反证或结果不完整时继续核对。
                 """
             }
+            let completeTool = DeepSeekHarness.isActive ? "mcp__oddot_dream__dream_complete" : "oddot_dream.dream_complete"
             if contract.plan != nil {
                 if OddotLanguage.english {request += "\nWrite user-facing content in English."}
-                request += "\n本轮尝试 \(state.used)/3。最后调用 dream_complete(summary)，按工具提示修正字段；收到 received=true 才结束。"
+                request += "\n本轮尝试 \(state.used)/3。最后调用 \(completeTool)(summary)，按工具提示修正字段；收到 received=true 才结束。"
             } else if OddotLanguage.english {
                 if state.used > 1 {
                     request += "\nResume the same job after \(reason). Recheck references and submit the missing result without duplicating saved changes."
                 }
-                request += "\nWrite all user-visible prose in English. Finish with oddot_dream.dream_complete, attempt \(state.used)/3. "
+                request += "\nWrite all user-visible prose in English. Finish with \(completeTool), attempt \(state.used)/3. "
                 request += kind == .report ? "Supply the full report in body. " : "Supply summary. Do not repeat staged operations. Legacy edits can be empty. "
                 request += "Correct validation errors in this turn. Acknowledge received=true briefly. Text alone does not finish the job."
             } else {
                 if state.used > 1 {
                     request += "\n继续未完成的同一任务，上一轮没有提交可验收的结果（\(reason)）。已入库的内容不需要重复创建。请检查引用和工具字段，提交本次缺失的结果。"
                 }
-                request += "\n重要：以 oddot_dream.dream_complete 工具作为最后一步提交，任务编号由系统绑定，尝试 \(state.used)/3。"
+                request += "\n重要：以 \(completeTool) 工具作为最后一步提交，任务编号由系统绑定，尝试 \(state.used)/3。"
                 request +=
                     kind == .report ? "将完整复盘放入 body 参数。" : "直接提供非空 summary 和必要的其他字段，已暂存项自动提交，不要重复。兼容格式 edits 没有变更时用空数组。"
                 request += "若工具返回格式错误，请在本轮更正。收到 received=true 后只需简短确认，普通文字不会完成任务。"
