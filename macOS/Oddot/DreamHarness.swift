@@ -326,12 +326,16 @@ enum DreamHarness {
                                         let remaining = (try? DreamHarness.json(stats.unreadBySource)) ?? "{}"
                                         value["coverage_warning"] = "尚有未读高信号增量 \(stats.totalUnread)/\(stats.totalHighSignal)（\(remaining)）。提交 dream_complete 前请按 source 并发分页扫完（limit=48, offset=0,48,96... 直到 next_offset 耗尽，切勿只按零散 topic 抽查）。"
                                     }
-                                    if stats.totalHighSignal <= 250 && inspector.receipt.readEvents.count < 150 && (ctxCalls < 4 || evCalls == 0) {
-                                        value["context_warning"] = "当前小窗口仅读 \(inspector.receipt.readEvents.count) 条（ctxCalls=\(ctxCalls), evGetCalls=\(evCalls)）。提交 dream_complete 前请对 active_conversations 中 pre_window_count>0 的 4–6 个核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=12)，并用 1 次 evidence_get(ids=historical_citation_ids, limit=48) 复核历史卡片引证。"
+                                    if stats.totalHighSignal <= 250 && (ctxCalls < 4 || evCalls == 0) {
+                                        value["context_warning"] = "当前小窗口（ctxCalls=\(ctxCalls), evGetCalls=\(evCalls), totalRead=\(inspector.receipt.readEvents.count)）。提交 dream_complete 前请对 active_conversations 中 pre_window_count>0 的核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=12)，并对 historical_citation_batches 中全部批次并发调用 evidence_get(ids=batch, limit=48)。"
                                     }
+                                    let reqMemCount = inspector.required.filter { $0.hasPrefix("m") }.count
                                     if stats.totalHighSignal >= 400 && changes.stagedMemoryUpdateCount < 8 {
-                                        value["update_coverage_hint"] = "本大窗口含 \(stats.totalHighSignal) 条高信号事件，当前仅暂存 \(changes.stagedMemoryUpdateCount) 条 memory_update。请对照 memory_catalog 逐一核查重要主线（项目/科研/任务/人际/规则），凡值得记入 moments 的进展必须同步更新对应既有主卡（或若目录中因时间截断暂无主卡则新建简洁主卡），避免只写 moments 漏更主卡。"
+                                        value["update_coverage_hint"] = "本大窗口含 \(stats.totalHighSignal) 条高信号事件，当前仅暂存 \(changes.stagedMemoryUpdateCount) 条 memory_update。请对照 memory_catalog 逐一核查重要主线（项目/科研/任务/人际/规则），凡值得记入 moments 的进展必须同步更新对应既有主卡（更新时务必刷新 body 摘要，不要只改 fields）。"
+                                    } else if reqMemCount >= 12 && changes.stagedMemoryUpdateCount < 6 {
+                                        value["update_coverage_hint"] = "本窗口有 \(reqMemCount) 张必看活跃卡（required_memory_ids），请顺带复核其中临近/已过截止日期的任务与活跃项目，凡状态、进度或时间线发生变化请同步 memory_update 刷新 body 与字段。"
                                     }
+                                    value["moments_reminder"] = "提交 dream_complete 时务必附上 2–4 条精炼准确的 moments（含已读 evidence），不要留空数组 []。"
                                 }
                             }
                         } else if let active=plan,name=="memory_decide",active.review {
@@ -437,16 +441,46 @@ enum DreamHarness {
                                 }
                                 if var args = submission["arguments"] as? Object {
                                     let corpusByID = Dictionary(uniqueKeysWithValues: corpus.map { ($0.id, $0) })
-                                    let stagedUpdIDs = changes.stagedMemoryUpdateIDs
                                     if DeepSeekHarness.isActive {
-                                        // Normalize safe schema edge cases so DreamCompletion.validate never throws opaque invalid_receipt.
+                                        // Normalize safe schema edge cases & auto-resolve mechanical conflicts so DreamCompletion.validate never throws opaque invalid_receipt.
+                                        var droppedPatchIDs = Set<String>()
                                         if var rawMerges = args["merges"] as? [Object] {
                                             for i in rawMerges.indices {
                                                 if let single = rawMerges[i]["from"] as? String {
                                                     rawMerges[i]["from"] = [single]
                                                 }
+                                                if let body = rawMerges[i]["body"] as? String {
+                                                    rawMerges[i]["body"] = OddotMCP.sanitizeInternalIDs(body)
+                                                }
+                                                if let keepID = rawMerges[i]["keep"] as? String,
+                                                   let fromIDs = rawMerges[i]["from"] as? [String],
+                                                   fromIDs.count == 1, let fromID = fromIDs.first,
+                                                   let keepRow = corpusByID[keepID], let fromRow = corpusByID[fromID]
+                                                {
+                                                    let needPairedSwap = fromRow.paired == true && keepRow.paired != true
+                                                    let needReverseSwap = keepRow.emptyBody == true && fromRow.emptyBody != true
+                                                        && keepRow.label.count > 35 && fromRow.label.count < keepRow.label.count
+                                                    if needPairedSwap || needReverseSwap {
+                                                        rawMerges[i]["keep"] = fromID
+                                                        rawMerges[i]["from"] = [keepID]
+                                                    }
+                                                }
+                                                for fid in (rawMerges[i]["from"] as? [String] ?? []) {
+                                                    droppedPatchIDs.insert(fid)
+                                                }
                                             }
                                             args["merges"] = rawMerges
+                                        }
+                                        if let dels = args["deletions"] as? [Object] {
+                                            for item in dels {
+                                                if let did = item["id"] as? String { droppedPatchIDs.insert(did) }
+                                            }
+                                        }
+                                        if !droppedPatchIDs.isEmpty, let patches = args["patches"] as? [Object] {
+                                            args["patches"] = patches.filter { p in
+                                                guard let pid = p["id"] as? String else { return true }
+                                                return !droppedPatchIDs.contains(pid)
+                                            }
                                         }
                                         if let rawPlans = args["todoPlan"] as? [Object] {
                                             let validTodoIDs = Set(corpus.filter { $0.collection == "todo" }.map(\.id))
@@ -473,6 +507,21 @@ enum DreamHarness {
                                             }
                                             args["identityReview"] = rawReviews
                                         }
+                                        if let rawMoments = args["moments"] as? [Object] {
+                                            let readSet = Set(inspector.receipt.readEvents)
+                                            let knownEv = readSet.union(exposed.compactMap { readSet.contains($0.value) ? $0.key : nil })
+                                            var validMoments = [Object]()
+                                            for m in rawMoments {
+                                                guard let title = m["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                                      let ev = m["evidence"] as? [String] else { continue }
+                                                let verified = ev.filter { knownEv.contains($0) }
+                                                guard !verified.isEmpty else { continue }
+                                                var copy = m
+                                                copy["evidence"] = verified
+                                                validMoments.append(copy)
+                                            }
+                                            args["moments"] = validMoments
+                                        }
                                         submission["arguments"] = args
                                     }
                                     if let merges = args["merges"] as? [Object] {
@@ -486,9 +535,6 @@ enum DreamHarness {
                                             {
                                                 let fromIDs = (item["from"] as? [String]) ?? (item["from"] as? String).map { [$0] } ?? []
                                                 for fromID in fromIDs {
-                                                    if stagedUpdIDs.contains(fromID) {
-                                                        throw DreamInspector.Rejection("merges[\(i)]: \(fromID) also has a staged memory_update. Merge into keep=\(keepID) and discard the separate update on \(fromID), or remove \(fromID) from merges.from.")
-                                                    }
                                                     guard let fromRow = corpusByID[fromID] else { continue }
                                                     if fromRow.frozen != keepRow.frozen {
                                                         throw DreamInspector.Rejection("merges[\(i)]: Do not mix frozen and active cards (\(fromID)/\(keepID)). Merge active+active or frozen+frozen only.")
@@ -504,22 +550,7 @@ enum DreamHarness {
                                                             throw DreamInspector.Rejection("merges[\(i)]: Unverified person identity between \(fromID) (\(fromRow.label)) and \(keepID) (\(keepRow.label)). Never merge people cards while real-name correspondence is unverified.")
                                                         }
                                                     }
-                                                    if fromRow.paired == true && keepRow.paired != true {
-                                                        throw DreamInspector.Rejection("merges[\(i)]: \(fromID) is paired with an active to-do (keepWithTodo); swap keep/from so keep=\(fromID) and from=[\(keepID)].")
-                                                    }
-                                                    if keepRow.emptyBody == true && fromRow.emptyBody != true
-                                                        && keepRow.label.count > 35 && fromRow.label.count < keepRow.label.count
-                                                    {
-                                                        throw DreamInspector.Rejection("merges[\(i)]: Reverse merge detected — \(fromID) (\(fromRow.label)) has a cleaner canonical title and body than empty long-titled \(keepID); swap keep=\(fromID), from=[\(keepID)].")
-                                                    }
                                                 }
-                                            }
-                                        }
-                                    }
-                                    if DeepSeekHarness.isActive, let dels = args["deletions"] as? [Object] {
-                                        for (i, item) in dels.enumerated() {
-                                            if let did = item["id"] as? String, stagedUpdIDs.contains(did) {
-                                                throw DreamInspector.Rejection("deletions[\(i)]: Card \(did) also has a staged memory_update. Drop \(did) from deletions or discard the update first.")
                                             }
                                         }
                                     }
@@ -536,7 +567,7 @@ enum DreamHarness {
                                         let readRatio = Double(stats.totalHighSignal - stats.totalUnread) / Double(stats.totalHighSignal)
                                         let ctxCalls = inspector.receipt.calls["timeline_context"] ?? 0
                                         let evCalls = inspector.receipt.calls["evidence_get"] ?? 0
-                                        let needsContext = stats.totalHighSignal <= 250 && inspector.receipt.readEvents.count < 140 && (ctxCalls < 4 || evCalls == 0)
+                                        let needsContext = stats.totalHighSignal <= 250 && (ctxCalls < 3 || evCalls == 0)
                                         if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.94) || needsContext {
                                             nudgedCoverage = true
                                             let remaining = try DreamHarness.json(stats.unreadBySource)
@@ -545,7 +576,7 @@ enum DreamHarness {
                                                 hint += "Finish parallel timeline_search(scope=\"delta\", source=..., limit=48, offset=...) on unread sources until next_offset is exhausted. "
                                             }
                                             if needsContext {
-                                                hint += "Also expand pre-window history: call parallel timeline_context(id=sample_id, scope=\"topic\", radius=12) on active_conversations with pre_window_count>0 AND 1 batched evidence_get(ids=historical_citation_ids, limit=48), then call dream_complete."
+                                                hint += "Also expand pre-window history: call parallel timeline_context(id=sample_id, scope=\"topic\", radius=12) on active_conversations with pre_window_count>0 AND parallel evidence_get(ids=batch, limit=48) on historical_citation_batches, then call dream_complete."
                                             }
                                             throw DreamInspector.Rejection(hint)
                                         }
@@ -625,21 +656,37 @@ enum DreamHarness {
                                     {
                                         value["unread_high_signal_by_source"] = stats.unreadBySource
                                         value["unread_high_signal_total"] = stats.totalUnread
-                                        value["coverage_hint"] = "按 Wave 1（feishu/github/notion/calendar/just-press-record 等小体量高信号源 -> 立即 dream_changes 暂存）与 Wave 2（wechat-export 按 offset 并发分页全扫至 next_offset 耗尽 + active_conversations 的 timeline_context）分波推进。"
-                                        if DeepSeekHarness.isActive && stats.totalHighSignal <= 250 {
+                                        value["coverage_hint"] = "按 Wave 1（feishu/github/notion/calendar/just-press-record 等小体量高信号源 -> 立即 dream_changes 暂存）与 Wave 2（按 large_source_page_offsets 逐页并发全扫大源、绝不跳页 + active_conversations 的 timeline_context + historical_citation_batches 批量 evidence_get）分波推进。"
+                                        if DeepSeekHarness.isActive {
+                                            var largeOffsets = [String: [Int]]()
+                                            for (src, cnt) in stats.unreadBySource where cnt > 96 {
+                                                largeOffsets[src] = stride(from: 0, to: cnt, by: 48).map { $0 }
+                                            }
+                                            if !largeOffsets.isEmpty {
+                                                value["large_source_page_offsets"] = largeOffsets
+                                            }
                                             let readSet = Set(inspector.receipt.readEvents)
                                             var candRefs = [String]()
-                                            let priorityMems = allMems.filter { inspector.required.contains($0.id) || ($0.frozen != true && $0.isOpen != false) }
-                                            for row in priorityMems {
+                                            let reqMems = allMems.filter { inspector.required.contains($0.id) }
+                                            let openMems = allMems.filter { !inspector.required.contains($0.id) && $0.frozen != true && $0.isOpen != false }
+                                            for row in reqMems + openMems {
                                                 for ref in row.citations ?? [] where !readSet.contains(ref) {
                                                     candRefs.append(ref)
                                                 }
                                             }
-                                            if let validRefs = try? DreamDeltaReader.existingRefs(file: file, refs: candRefs, limit: 48),
+                                            let refLimit = stats.totalHighSignal <= 250 ? 144 : 96
+                                            if let validRefs = try? DreamDeltaReader.existingRefs(file: file, refs: candRefs, limit: refLimit),
                                                !validRefs.isEmpty
                                             {
-                                                value["historical_citation_ids"] = validRefs
-                                                value["small_window_history_hint"] = "小窗口增量较少，请同步核查历史脉络：① 对 active_conversations 中 pre_window_count>0 的核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=12)；② 用 1 次 evidence_get(ids=historical_citation_ids, limit=48) 批量复核活跃/必看卡的历史引证。"
+                                                var batches = [[String]]()
+                                                var idx = 0
+                                                while idx < validRefs.count {
+                                                    batches.append(Array(validRefs[idx..<min(idx + 48, validRefs.count)]))
+                                                    idx += 48
+                                                }
+                                                value["historical_citation_batches"] = batches
+                                                value["historical_citation_ids"] = batches.first ?? []
+                                                value["small_window_history_hint"] = "请同步核查历史脉络：① 对 active_conversations 中 pre_window_count>0 的核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=12)；② 对 historical_citation_batches 中的全部批次并发调用 evidence_get(ids=batch, limit=48) 复核活跃/必看卡的历史引证。"
                                             }
                                         }
                                     }
@@ -784,6 +831,12 @@ enum DreamHarness {
                                     value["hint"]=name=="memory_lookup"
                                         ? "All returned cards were already read in this pass. Do not re-read the same memory pages."
                                         : "All returned events already read. Reuse their ids directly. Try another topic, sample=true or next_offset if you need new evidence."
+                                } else if DeepSeekHarness.isActive && name=="memory_lookup" {
+                                    let totalMemCount = corpus.filter { $0.collection == "memory" }.count
+                                    let inspectedMemCount = inspector.inspected.filter { $0.hasPrefix("m") }.count
+                                    if totalMemCount > 0 && inspectedMemCount >= totalMemCount {
+                                        value["hint"] = "All \(totalMemCount) memories have already been read in full this pass. Reuse earlier results or memory_catalog instead of making further memory_lookup calls."
+                                    }
                                 }
                             }
                             if indexed,let hint=staging?.reminder(after:inspector.queryCount,plan:plan) {value["next_step"]=hint}

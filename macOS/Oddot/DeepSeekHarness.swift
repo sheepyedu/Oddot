@@ -181,20 +181,20 @@ enum DeepSeekHarness {
                 - 拿到 `timeline_overview` 后，**立刻**按返回的 `memory_page_offsets` 用 **1 轮并发 `memory_lookup(offset=..., limit=48)` 一次通览全库**（仅需 3–5 次并发即可覆盖 100% 必看卡与既有主卡，**通览 1 遍后绝不再次翻页重读**，后续一律通过 `memory_catalog` 索引 ID）。
                 - 随后先并发扫完所有小体量高信号工作源（`feishu`、`github`、`notion`、`calendar`、`codex`/`claude`/`antigravity`、`just-press-record`，跳过 `usage`/`apple-weather`），**读完立刻调用 `dream_changes` 暂存这批进展**（大窗口严禁一口气连刷 40 页搜索到最后才写卡！重要科研评测、消融实验、投稿规划或项目进展，若 `memory_catalog` 已有主卡则更新，若因时间截断暂无主卡则新建简洁主卡，绝不只留在 `moments`）。
 
-                【Wave 2：微信完整分页通扫 + 活跃会话前后文 + 历史卡片引证 -> 边扫边暂存】
-                - 扫 `wechat-export` 直接按 `source="wechat-export", scope="delta", limit=48, offset=0, 48, 96...` 每轮并发 4–6 页**从头扫到 `next_offset` 耗尽**（**严禁先按零散 topic 重复抽查，更不可半途停在 offset=480 漏掉后半段增量**；非 `usage` 总量 ≤ 2,000 时覆盖率须 ≥ 96%），并边扫边用 `dream_changes` 暂存更新！
-                - **小窗口深挖历史脉络**：当 `unread_high_signal_total <= 250` 时，务必对 `active_conversations` 中 `pre_window_count > 0` 的 4–6 个核心会话并发调用 **`timeline_context(id=sample_id, scope="topic", radius=12)`** 看清前因后果（**特别留意老师/组织者在通知后的极短更正**，如地点楼层、时间、人数变动），并用 **1 次 `evidence_get(ids=historical_citation_ids, limit=48)`** 批量复核活跃/必看卡的旧引证（不要对 `timeline_search` 刚返回的普通短消息重复调 `evidence_get`）。
+                【Wave 2：大源完整分页通扫 + 活跃会话前后文 + 历史卡片引证 -> 边扫边暂存】
+                - 扫大源（如 `wechat-export`）严格按 `large_source_page_offsets` 里的**每一个 offset**（`0, 48, 96, 144...`）每轮并发 4–6 页依次扫完，**绝不跳页、绝不先按零散 topic 重复抽查**（非 `usage` 总量 ≤ 2,000 时覆盖率须 ≥ 96%），并边扫边用 `dream_changes` 暂存更新！
+                - **同步深挖历史脉络**：① 对 `active_conversations` 中 `pre_window_count > 0` 的 4–6 个核心会话并发调用 **`timeline_context(id=sample_id, scope="topic", radius=12)`** 看清前因后果（**特别留意老师/组织者在通知后的极短更正**，如地点楼层、时间、人数变动）；② 若 `timeline_overview` 返回了 `historical_citation_batches`，请在同一波对**全部批次**并发调用 **`evidence_get(ids=batch, limit=48)`** 复核活跃/必看卡的旧引证（不要对 `timeline_search` 刚返回的普通短消息重复调 `evidence_get`）。
                 - **待办精准把关与历史回补铁律**：
                   1. 被动等别人回复/打款只写任务卡，**不建**待办；
                   2. 凡是本人在当前或未来日程中明确答应去转告、核对、发文件、取消报名或协调的具体动作，除更新记忆卡外**必须调用 `todo_create`** 建清晰待办；
                   3. **历史/迟到回补窗口严禁建过期僵尸待办**：若消息涉及的会议、考试或截止日期**早于今天**，绝不为过期旧日期调用 `todo_create` 或新建 `state: 1` 开放任务卡，只将长期有效信息沉淀到对应记忆卡中！
 
                 【Wave 3：Moments-to-Memory 同步 + 主动去重合并 + 克制清理 -> 一次过关】
-                - **`moments` 与记忆卡双向同步**：① `moments` 仅作时间线摘要，**绝不能替代记忆卡更新**！凡写入 `moments` 的本人科研/项目进展、任务状态变化、人际约定或身份/规则更新，必须同步对照 `memory_catalog` 用 `memory_update` 写入对应既有主卡（或若目录中因时间截断暂无主卡则新建简洁主卡）；② 凡本窗口实际发生了记忆变更，提交 `dream_complete` 时务必附带 **2–4 条** 精炼准确的 `moments`（切勿传空 `moments: []` 导致晚间复盘漏掉重要更正！）。
+                - **`moments` 与记忆卡双向同步 + 必看卡复核**：① `moments` 仅作时间线摘要，**绝不能替代记忆卡更新**！凡写入 `moments` 的本人科研/项目进展、任务状态变化、人际约定或身份/规则更新，必须同步对照 `memory_catalog` 用 `memory_update` 写入对应既有主卡（并顺带复核 `required_memory_ids` 中临近/已过截止日期的开放任务与活跃项目，及时刷新最新状态）；② **只要本窗口有实质进展或更新，第 1 次调用 `dream_complete` 就必须填写 2–5 条精炼准确的 `moments`（含准确 `local_time` 与已读 `evidence`，绝不可留空数组 `[]`）**！
                 - **时间、金额与事实零出错**：一律直接采用工具返回的 `local_time`（北京时间）；仔细核对出发地与目的地方向、真实发言人、所属年级/群体、以及不同款项/项目的金额对应关系（绝不把两笔不同款项或两个不同工作线混为一谈）。
-                - **隐私与字段合规**：个人/微信/飞书/录音/私聊来源的新建卡一律 `isPrivate: true`。分类字段索引上限：`people/life` 仅 `0..3`、`projects/knowledge` 仅 `0..4`、`tasks` 仅 `0..5`；不要传空字符串 `""`；`tasks` 传了 `due` 就不要再传 `fields["3"]`。
-                - **纯净简洁现状卡 + 优先重写 `body`**：
-                  - `body`/`merges.body` 绝不含元数据前缀、`{"0":...}` JSON 或内部编号（如 `m70`、`t3`）；更新卡片**优先直接重写精炼的 `body`**（60–170 字，项目卡 ≤ 240 字，空正文卡改字段必须同步补写 `body`），切勿反复堆叠 `appendBody` 撑破字数上限！新建卡 `body` 严格 **60–160 字**（项目卡 ≤ 200 字）。
+                - **隐私与字段合规**：个人/微信/飞书/录音/私聊来源的新建卡一律 `isPrivate: true`。分类字段索引上限：`people/life` 仅 `0..3`、`projects/knowledge` 仅 `0..4`、`tasks` 仅 `0..5`；不要传空字符串 `""`；`tasks` 传了 `due` 就不要再传 `fields["3"]`；`projects`/`people`/`life` 不要传 `importance` 或 `due`。
+                - **纯净简洁现状卡 + 每次实质更新必刷新 `body`**：
+                  - `body`/`merges.body` 绝不含元数据前缀、`{"0":...}` JSON 或内部编号（如 `m70`、`t3`）；**凡卡片有新进展/更正/结论，必须直接重写精炼的 `body` 现状摘要**（60–170 字，项目卡 ≤ 240 字，**严禁把核心变化只塞进 `fields` 却让 `body` 停留在旧状态**，也切勿堆叠 `appendBody` 超过 280 字）；新建卡 `body` 严格 **60–150 字**（项目卡 ≤ 200 字）。
                   - **新建卡前必先对照 `memory_catalog`**：围绕已有项目/合同/任务/学分的讨论、款项核对或细则补充，**直接更新既有主卡**，严禁另建碎片化重复卡；未证实影响本人的外部群聊八卦/传闻只记 `moments`，严禁建卡；长期规范/投稿要求建为 `knowledge` 而非 `tasks`；不轻易为单次露面的人另建 `people` 卡。
                 - **主动合并同主题重复卡 + 克制删除旧存根**：
                   - 认真审阅 `duplicate_candidates` 并用 `merges(keep, from: [...], body, reason)` **主动合并**明确指向同一主题的重复卡：① 同主题活跃卡之间（**含非冷冻的已归档 `state=4` 旧项目快照并入活跃主项目卡**，以及两张同状态重复任务卡，优先保留 `keepWithTodo` 或标题简洁的主卡）；② 两张同主题 `[frozen]` 冻结旧卡之间（`both_frozen: true`）。注意：`from` 必须是数组，且不要对已暂存 `memory_update` 的同一张卡同时放进 `merges.from` 或 `deletions`。
