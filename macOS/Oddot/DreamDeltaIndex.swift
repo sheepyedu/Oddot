@@ -225,7 +225,10 @@ enum DreamDeltaReader {
         let text: Object = ["type": "string", "minLength": 1, "maxLength": 160]
         let list: Object = ["type": "array", "items": text, "minItems": 1]
         let page: Object = ["type": "integer", "minimum": 0]
-        let limit: Object = ["type": "integer", "minimum": 1]
+        let limit: Object = [
+            "type": "integer", "minimum": 1, "maximum": 48,
+            "description": "Page size (1–48). Use 48 for full paginated sweeps.",
+        ]
         let boolean: Object = ["type": "boolean"]
         func options(_ values: [String]) -> Object { ["type": "string", "enum": values] }
         func tool(_ name: String, _ description: String, _ fields: Object, _ required: [String] = []) -> Object {
@@ -294,12 +297,22 @@ enum DreamDeltaReader {
         return n
     }
 
+    private static func localTime(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: date) + " (\(TimeZone.current.identifier))"
+    }
+
     private static func event(_ s: OpaquePointer, offset: Int = 0) throws -> Object {
         let body = string(s, 11)
         guard offset <= body.count else { throw invalid }
+        let stamp = Date(timeIntervalSince1970: sqlite3_column_double(s, 2))
         var result: Object = [
             "id": "e\(number(s, 0))", "ref": string(s, 1),
-            "date": Date(timeIntervalSince1970: sqlite3_column_double(s, 2)).formatted(.iso8601),
+            "date": stamp.formatted(.iso8601),
+            "local_time": localTime(stamp),
             "day": string(s, 3), "source": string(s, 4), "topic": "g\(number(s, 5))", "kind": string(s, 6),
             "is_delta": number(s, 7) == 1, "change_kind": string(s, 8), "is_late": number(s, 9) == 1,
             "title": string(s, 10), "text": String(body.dropFirst(offset).prefix(1500)),
@@ -307,6 +320,40 @@ enum DreamDeltaReader {
         if body.count > offset + 1500 { result["next_text_offset"] = offset + 1500 }
         if sqlite3_column_type(s, 12) != SQLITE_NULL { result["mine"] = number(s, 12) == 1 }
         return result
+    }
+
+    static let lowSignalSources: Set<String> = ["usage", "apple-weather"]
+
+    static func unreadHighSignalDeltas(file: URL, readRefs: Set<String>) throws -> (
+        unreadBySource: [String: Int], totalBySource: [String: Int], totalUnread: Int, totalHighSignal: Int
+    ) {
+        var db: OpaquePointer?
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_NOMUTEX
+        guard sqlite3_open_v2(file.path, &db, flags, nil) == SQLITE_OK, let handle = db else {
+            if let db { sqlite3_close(db) }
+            throw MemoryTools.Issue.unavailable
+        }
+        defer { sqlite3_close(handle) }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(handle, "SELECT source, ref FROM event WHERE is_delta=1", -1, &stmt, nil) == SQLITE_OK,
+              let s = stmt else { throw MemoryTools.Issue.unavailable }
+        var unreadBySource = [String: Int]()
+        var totalBySource = [String: Int]()
+        var totalUnread = 0
+        var totalHighSignal = 0
+        while sqlite3_step(s) == SQLITE_ROW {
+            let source = string(s, 0)
+            guard !lowSignalSources.contains(source) else { continue }
+            let ref = string(s, 1)
+            totalHighSignal += 1
+            totalBySource[source, default: 0] += 1
+            if !readRefs.contains(ref) {
+                totalUnread += 1
+                unreadBySource[source, default: 0] += 1
+            }
+        }
+        return (unreadBySource, totalBySource, totalUnread, totalHighSignal)
     }
 
     private struct Reader {

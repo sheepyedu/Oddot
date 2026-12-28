@@ -26,6 +26,7 @@ struct DreamCompletion {
         var softDeadlineSeconds: Int? = nil
         var deltaRefs: [String]? = nil
         var verifiedCardVersions: [String: String]? = nil
+        var supersededFrozenIDs: [String]? = nil
     }
     struct Receipt: Codable {
         let key: String
@@ -320,7 +321,8 @@ struct DreamCompletion {
         _ prompt: String, corpus: [DreamRow], bindings: [String] = [], through: Date? = nil,
         deepReview: Bool = false, stage: DreamStage? = nil, discovery: FirstDreamRound? = nil,
         deltaMode: Bool? = nil, softDeadlineSeconds: Int? = nil, deltaRefs: [String]? = nil,
-        verifiedCardVersions: [String: String]? = nil, deltaIndex: DreamDeltaIndex? = nil, allowed: () -> Bool,
+        verifiedCardVersions: [String: String]? = nil, supersededFrozenIDs: [String]? = nil,
+        deltaIndex: DreamDeltaIndex? = nil, allowed: () -> Bool,
         validate: (String, DreamTrace) throws -> T
     ) async throws -> T {
         let fd = try lockTicket()
@@ -389,6 +391,7 @@ struct DreamCompletion {
             contract.softDeadlineSeconds = softDeadlineSeconds
             contract.deltaRefs = deltaRefs
             contract.verifiedCardVersions = verifiedCardVersions
+            contract.supersededFrozenIDs = supersededFrozenIDs
             if let writer=discovery?.writer {
                 contract.plan?.written=writer.catalog.map(\.id)
                 contract.plan?.batches=writer.batches.count

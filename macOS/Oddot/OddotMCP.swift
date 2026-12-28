@@ -189,6 +189,26 @@ enum OddotMCP {
     /// Accept the whole selection. Page the response, retaining the input ID order.
     // Optional arguments from dynamic clients can be null. Accept zero as the
     // initial offset for a single record, never discard a request for a later page.
+    private static func trigrams(_ text: String) -> Set<String> {
+        let stripped = text.lowercased().unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0) || (0x4E00...0x9FFF).contains($0.value)
+        }
+        let chars = Array(String(String.UnicodeScalarView(stripped)))
+        guard chars.count >= 3 else { return [] }
+        var out = Set<String>()
+        for i in 0...(chars.count - 3) {
+            out.insert(String(chars[i...(i + 2)]))
+        }
+        return out
+    }
+    static func overlapRatio(_ a: String, _ b: String) -> Double {
+        let sa = trigrams(a), sb = trigrams(b)
+        guard !sa.isEmpty, !sb.isEmpty else { return 0 }
+        let inter = sa.intersection(sb).count
+        let union = sa.union(sb).count
+        return union > 0 ? Double(inter) / Double(union) : 0
+    }
+    static let personalSources: Set<String> = ["wechat-export", "wechat", "just-press-record", "messages", "whatsapp"]
     static func checkCleanProse(_ text: String, field: String) throws {
         let forbiddenTokens = [
             "last_agent_review=", "memoryDomain=", "taskDomain=", "archivedInto=",
@@ -343,9 +363,19 @@ struct DreamActions {
             if row.frozen == true && args["frozen"] as? Bool != false {
                 throw Reject("This record is frozen. Only restore with evidence.")
             }
+            if DeepSeekHarness.isActive && row.frozen == true && args["frozen"] as? Bool == false,
+               contract.supersededFrozenIDs?.contains(id) == true
+            {
+                throw Reject("frozen: Do not unfreeze this archived duplicate; an active same-category card with matching title already exists.")
+            }
             if name == "memory_update" {
                 if let body = args["body"] as? String { try OddotMCP.checkCleanProse(body, field: "memory_update.body") }
                 if let append = args["appendBody"] as? String { try OddotMCP.checkCleanProse(append, field: "memory_update.appendBody") }
+                if DeepSeekHarness.isActive && row.emptyBody == true && args["fields"] != nil
+                    && args["body"] == nil && args["appendBody"] == nil
+                {
+                    throw Reject("body: Target card has an empty body; provide a concise 60–140 char current-state summary in body alongside fields.")
+                }
                 let domain = row.source ?? ""
                 if args["importance"] != nil && !["tasks", "knowledge"].contains(domain) {
                     throw Reject("importance: tasks or knowledge only.")
@@ -376,6 +406,43 @@ struct DreamActions {
             }
             if name == "memory_create", let body = value["body"] as? String {
                 try OddotMCP.checkCleanProse(body, field: "memory_create.body")
+                if DeepSeekHarness.isActive {
+                    let cat = value["category"] as? String ?? ""
+                    let maxLen = cat == "projects" ? 200 : 165
+                    if body.count > maxLen {
+                        throw Reject("body: Too long (\(body.count) chars, max \(maxLen) for new \(cat) card). Keep body concise (60–140 chars) and put details into fields.")
+                    }
+                    // Prevent creating a duplicate card whose prose repeats an existing or staged card.
+                    for item in corpus where item.collection == "memory" && item.frozen != true {
+                        if OddotMCP.overlapRatio(body, item.body) >= 0.28 {
+                            throw Reject("body: Overlaps heavily with existing card \(item.id) (\(item.label)). Update that existing card instead of creating a duplicate.")
+                        }
+                    }
+                    for entry in entries where entry.name == "memory_update" || entry.name == "memory_create" {
+                        if let stagedBody = (entry.value["body"] ?? entry.value["appendBody"]) as? String,
+                           OddotMCP.overlapRatio(body, stagedBody) >= 0.28
+                        {
+                            let label = (entry.value["id"] ?? entry.value["title"]) as? String ?? "staged card"
+                            throw Reject("body: Repeats prose already staged on \(label). Keep one canonical home per topic.")
+                        }
+                    }
+                    // Enforce privacy parity when citing personal/restricted sources.
+                    if (value["isPrivate"] as? Bool) != true {
+                        var citedSources = Set<String>()
+                        for row in corpus where row.collection == "event" && (evidence.contains(row.id) || (row.ref.map(evidence.contains) ?? false)) {
+                            if let src = row.source { citedSources.insert(src) }
+                            if let ref = row.ref, let hash = ref.firstIndex(of: "#") {
+                                citedSources.insert(String(ref[..<hash]))
+                            }
+                        }
+                        for ev in evidence {
+                            if let hash = ev.firstIndex(of: "#") { citedSources.insert(String(ev[..<hash])) }
+                        }
+                        if let personal = citedSources.first(where: { OddotMCP.personalSources.contains($0) }) {
+                            throw Reject("isPrivate: Card cites personal/restricted source (\(personal)); set isPrivate=true to protect private context.")
+                        }
+                    }
+                }
             }
             do { try AssistantEdits.validateCreation(name: name, args: value) } catch {
                 throw Reject("\(name): verify category-specific fields, dates and nonempty text.")

@@ -231,7 +231,8 @@ enum DreamPromptBudget {
                     due: discovery == nil ? row.taskDeadline : nil,
                     isOpen: discovery == nil ? (row.category == .tasks ? row.state < 4 :
                         row.category == .projects ? row.state < 3 : nil) : nil,
-                    aliases: discovery == nil ? row.formerNames : nil))
+                    aliases: discovery == nil ? row.formerNames : nil,
+                    emptyBody: row.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? true : nil))
         }
         for (id, t) in todos.sorted(by: { $0.key < $1.key }) {
             let taskID=t.privateTaskID ?? app.desk.taskPairs?.first{$0.todo==t.id && $0.muted != true}?.task
@@ -476,11 +477,26 @@ enum DreamPromptBudget {
         try Task.checkCancellation()
         guard allowed(), app.homeAccess == .full else { throw MemoryTools.Issue.unavailable }
         if let answer { return try decode(try await answer(prompt + catalog), DreamTrace()) }
+        // Identify frozen cards in this view that already have an active same-category twin in library.allRecords
+        // so late backfills never resurrect an archived duplicate.
+        let activeByCategory = Dictionary(grouping: library.allRecords.filter { !$0.isFrozen }, by: \.category)
+        var supersededFrozen = [String]()
+        for (shortID, row) in records where row.isFrozen {
+            let key = MemoryMatch.Key(row.title)
+            guard key.compact.count >= 2 else { continue }
+            if (activeByCategory[row.category] ?? []).contains(where: { other in
+                other.id != row.id && key.score(MemoryMatch.Key(other.title)) >= 85
+            }) {
+                supersededFrozen.append(shortID)
+            }
+        }
         return try await ticket.perform(
             prompt + catalog, corpus: inventory, bindings: versions.sorted(), through: end,
             deepReview: stage.consolidates || stage == .audit, stage: stage, discovery: nil,
             deltaMode: true, softDeadlineSeconds: history.softDeadlineSeconds, deltaRefs: readableDeltaRefs,
-            verifiedCardVersions: verifiedCardVersions, deltaIndex: index,
+            verifiedCardVersions: verifiedCardVersions,
+            supersededFrozenIDs: supersededFrozen.isEmpty ? nil : supersededFrozen.sorted(),
+            deltaIndex: index,
             allowed: { allowed() && app.homeAccess == .full }, validate: decode)
     }
 

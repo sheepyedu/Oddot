@@ -19,6 +19,7 @@ struct DreamRow: Codable, Sendable {
     var due: Date? = nil
     var isOpen: Bool? = nil
     var aliases: [String]? = nil
+    var emptyBody: Bool? = nil
 }
 
 struct DreamTrace: Codable, Sendable {
@@ -232,6 +233,7 @@ enum DreamHarness {
             deltaMode: delta, deltaRefs: Set(contract?.deltaRefs ?? []),
             verifiedCardVersions: contract?.verifiedCardVersions ?? [:])
         let stagedURL = path.appendingPathComponent(stagedName)
+        var nudgedCoverage = false
         if delta, let contract {
             exposed = [:]
             if FileManager.default.fileExists(atPath: stagedURL.path) {
@@ -401,9 +403,42 @@ enum DreamHarness {
                                 if let args = submission["arguments"] as? Object,
                                    let merges = args["merges"] as? [Object]
                                 {
+                                    let corpusByID = Dictionary(uniqueKeysWithValues: corpus.map { ($0.id, $0) })
                                     for (i, item) in merges.enumerated() {
                                         if let body = item["body"] as? String {
                                             try OddotMCP.checkCleanProse(body, field: "merges[\(i)].body")
+                                        }
+                                        if DeepSeekHarness.isActive,
+                                           let keepID = item["keep"] as? String, let fromID = item["from"] as? String,
+                                           let keepRow = corpusByID[keepID], let fromRow = corpusByID[fromID]
+                                        {
+                                            if fromRow.paired == true && keepRow.paired != true {
+                                                throw DreamInspector.Rejection("merges[\(i)]: \(fromID) is paired with an active to-do (keepWithTodo); swap keep/from so keep=\(fromID) and from=\(keepID).")
+                                            }
+                                            if keepRow.emptyBody == true && fromRow.emptyBody != true
+                                                && keepRow.label.count > 35 && fromRow.label.count < keepRow.label.count
+                                            {
+                                                throw DreamInspector.Rejection("merges[\(i)]: Reverse merge detected — \(fromID) (\(fromRow.label)) has a cleaner canonical title and body than empty long-titled \(keepID); swap keep=\(fromID), from=\(keepID).")
+                                            }
+                                        }
+                                    }
+                                }
+                                if delta && DeepSeekHarness.isActive && !nudgedCoverage && deadlineNotice() == nil {
+                                    let indexFile = path.resolvingSymlinksInPath().appendingPathComponent(DreamDeltaIndex.filename)
+                                    if let stats = try? DreamDeltaReader.unreadHighSignalDeltas(
+                                        file: indexFile, readRefs: Set(inspector.receipt.readEvents)),
+                                       stats.totalHighSignal > 0
+                                    {
+                                        let untouched = stats.totalBySource.filter { src, total in
+                                            total > 0 && (stats.unreadBySource[src] ?? 0) == total
+                                        }.keys.sorted()
+                                        let readRatio = Double(stats.totalHighSignal - stats.totalUnread) / Double(stats.totalHighSignal)
+                                        if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.78) {
+                                            nudgedCoverage = true
+                                            let remaining = try DreamHarness.json(stats.unreadBySource)
+                                            throw DreamInspector.Rejection(
+                                                "coverage_incomplete: High-signal delta events still unread (\(stats.totalHighSignal - stats.totalUnread)/\(stats.totalHighSignal) read, untouched sources: \(untouched.joined(separator: ",")), unread_by_source: \(remaining)). Before finalizing, run parallel timeline_search(scope=\"delta\", source=..., limit=48, offset=...) bursts across these unread sources so no important updates or research threads are missed, then call dream_complete again."
+                                            )
                                         }
                                     }
                                 }
@@ -424,7 +459,60 @@ enum DreamHarness {
                                     let missing = inspector.required.subtracting(inspector.inspected).sorted()
                                     if !missing.isEmpty {
                                         value["required_cards"] = missing
-                                        value["required_cards_hint"] = "提交 dream_complete 前请先用 memory_lookup / todo_lookup 核查 required_cards 中列出的必看卡片 ID，可一次性通过多次调用补齐。"
+                                        value["required_cards_hint"] = "建议先用 memory_lookup(offset=0, limit=48) 并行分页通览全库（或 memory_lookup(ids=...) / todo_lookup(limit=48) 批量核查），切勿逐条单 ID 循环查询。"
+                                    }
+                                    if let stats = try? DreamDeltaReader.unreadHighSignalDeltas(
+                                        file: file, readRefs: Set(inspector.receipt.readEvents)),
+                                       stats.totalHighSignal > 0
+                                    {
+                                        value["unread_high_signal_by_source"] = stats.unreadBySource
+                                        value["unread_high_signal_total"] = stats.totalUnread
+                                        value["coverage_hint"] = "对 unread_high_signal_by_source 中每个来源并行调用 timeline_search(scope=\"delta\", source=..., limit=48, offset=...) 分页读完（跳过 usage）；timeline_search 已返回正文，无需再用 evidence_get 重复拉取同一批 ID。"
+                                    }
+                                    // Surface safe state=4 completed task retirement candidates (never state < 4).
+                                    let retire: [Object] = corpus.compactMap { row in
+                                        guard row.collection == "memory", row.source == "tasks",
+                                              row.isOpen == false, row.paired != true,
+                                              !row.body.contains("pinned")
+                                        else { return nil }
+                                        return [
+                                            "id": row.id, "title": String(row.label.prefix(80)),
+                                            "frozen": row.frozen == true,
+                                            "empty_body": row.emptyBody == true,
+                                        ] as Object
+                                    }
+                                    if !retire.isEmpty {
+                                        value["retire_candidates"] = Array(retire.prefix(20))
+                                        value["retire_candidates_hint"] = "以上均为已完结(state=4)且未置顶、未绑待办的任务卡。请核对正文：若属于一次性交付/旧报价且事实已沉淀在主项目卡、无未结依赖，果断用 deletions 清理；严禁删除任何 state < 4 的未完成/冷冻任务卡。"
+                                    }
+                                    // Surface potential duplicate pairs (including active<->frozen & score>=55 open tasks).
+                                    let memRows = corpus.filter { $0.collection == "memory" }
+                                    var dupPairs = [Object]()
+                                    for i in 0..<memRows.count {
+                                        let a = memRows[i]
+                                        let ka = MemoryMatch.Key(a.label)
+                                        guard ka.compact.count >= 2 else { continue }
+                                        for j in (i + 1)..<memRows.count {
+                                            let b = memRows[j]
+                                            guard a.source == b.source else { continue }
+                                            let kb = MemoryMatch.Key(b.label)
+                                            guard kb.compact.count >= 2 else { continue }
+                                            let sc = ka.score(kb)
+                                            let openTasks = a.source == "tasks" && a.isOpen != false && b.isOpen != false && a.frozen != true && b.frozen != true
+                                            if (openTasks && sc >= 55) || sc >= 75 {
+                                                dupPairs.append([
+                                                    "left": a.id, "right": b.id, "score": sc,
+                                                    "category": a.source ?? "",
+                                                    "left_title": String(a.label.prefix(60)),
+                                                    "right_title": String(b.label.prefix(60)),
+                                                    "left_paired": a.paired == true, "right_paired": b.paired == true,
+                                                    "left_frozen": a.frozen == true, "right_frozen": b.frozen == true,
+                                                ] as Object)
+                                            }
+                                        }
+                                    }
+                                    if !dupPairs.isEmpty {
+                                        value["duplicate_candidates"] = Array(dupPairs.prefix(15))
                                     }
                                 } else {
                                     for row in value["items"] as? [Object] ?? [] {
@@ -567,7 +655,10 @@ enum DreamHarness {
             let str = ["type": "string", "maxLength": 160] as Object
             var fields: Object = [
                 "id": str, "source": str, "query": str, "day": str,
-                "limit": ["type":"integer","minimum":1] as Object,
+                "limit": [
+                    "type": "integer", "minimum": 1, "maximum": 48,
+                    "description": "Page size (1–48). Use 48 for full paginated sweeps.",
+                ] as Object,
                 "offset": ["type": "integer", "minimum": 0] as Object,
                 "text_offset": [
                     "type": "integer", "minimum": 0,
@@ -575,6 +666,9 @@ enum DreamHarness {
                 ] as Object,
             ]
             if name=="timeline_search" {fields["queries"]=["type":"array","items":str,"minItems":1] as Object}
+            if name=="memory_lookup" || name=="todo_lookup" {
+                fields["ids"]=["type":"array","items":str,"minItems":1,"description":"Batch lookup up to 48 IDs in a single call."] as Object
+            }
             if name=="evidence_get" {
                 fields["source"]=nil; fields["query"]=nil; fields["day"]=nil
                 fields["ids"]=["type":"array","items":str,"minItems":1] as Object
@@ -595,23 +689,24 @@ enum DreamHarness {
         }
         var a = p["arguments"] as? Object ?? [:]
         if k == 3 { a = try OddotMCP.evidenceArguments(a) }
-        if k==3,a["ids"] != nil {
-            let page=try OddotMCP.evidencePage(a)
-            let wanted=Set(page.ids)
-            var byKey=[String:DreamRow]()
-            for row in rows where row.collection=="event" {
-                if wanted.contains(row.id) { byKey[row.id]=row }
-                if let key=row.ref,wanted.contains(key) { byKey[key]=row }
+        if (k == 1 || k == 2 || k == 3), a["ids"] != nil {
+            let page = try OddotMCP.evidencePage(a)
+            let wanted = Set(page.ids)
+            let targetCollection = ["event", "memory", "todo", "event"][k]
+            var byKey = [String: DreamRow]()
+            for row in rows where row.collection == targetCollection {
+                if wanted.contains(row.id) { byKey[row.id] = row }
+                if let key = row.ref, wanted.contains(key) { byKey[key] = row }
             }
-            var items=[Object](),missing=[String]()
+            var items = [Object](), missing = [String]()
             for ref in page.ids {
-                guard let row=byKey[ref] else {missing.append(ref);continue}
-                let result=try search([row],["name":name,"arguments":["id":ref]])
-                if let match=(result["items"] as? [Object])?.first {items.append(match)}
-                else {missing.append(ref)}
+                guard let row = byKey[ref] else { missing.append(ref); continue }
+                let result = try search([row], ["name": name, "arguments": ["id": ref]])
+                if let match = (result["items"] as? [Object])?.first { items.append(match) }
+                else { missing.append(ref) }
             }
-            var value:Object=["items":items,"unavailable":missing]
-            value["next_offset"]=page.next
+            var value: Object = ["items": items, "unavailable": missing]
+            value["next_offset"] = page.next
             return value
         }
         var words=[String]()
@@ -656,6 +751,13 @@ enum DreamHarness {
             var value: Object = ["id": row.id, "title": row.label, "text": text]
             if position + text.count < row.body.count { value["next_text_offset"] = position + text.count }
             value["date"] = row.at?.formatted(.iso8601)
+            if let at = row.at, row.collection == "event" {
+                let lf = DateFormatter()
+                lf.locale = Locale(identifier: "en_US_POSIX")
+                lf.timeZone = .current
+                lf.dateFormat = "yyyy-MM-dd HH:mm"
+                value["local_time"] = lf.string(from: at) + " (\(TimeZone.current.identifier))"
+            }
             value["source"] = row.source
             value["ref"] = row.ref
             value["mine"] = row.mine
