@@ -20,6 +20,9 @@ struct DreamRow: Codable, Sendable {
     var isOpen: Bool? = nil
     var aliases: [String]? = nil
     var emptyBody: Bool? = nil
+    var bodyLength: Int? = nil
+    var evidenceCount: Int? = nil
+    var linkCount: Int? = nil
 }
 
 struct DreamTrace: Codable, Sendable {
@@ -115,9 +118,11 @@ enum DreamHarness {
         return marker
     }
 
-    private static func references(_ exposed: [String: String], read: Set<String>) -> [DreamRow] {
+    private static func references(_ exposed: [String: String], sources: [String: String], read: Set<String>) -> [DreamRow] {
         exposed.compactMap { key, ref in
-            read.contains(ref) ? DreamRow(id: key, collection: "event", label: "", body: "", ref: ref) : nil
+            read.contains(ref)
+                ? DreamRow(id: key, collection: "event", label: "", body: "", source: sources[key] ?? sources[ref], ref: ref)
+                : nil
         }
     }
 
@@ -145,7 +150,7 @@ enum DreamHarness {
               let ids = state["exposed"] as? [String: String], let pending = state["pending"] as? [Object]
         else { throw DreamCompletion.Problem.invalid_receipt }
         let log = try JSONDecoder().decode(DreamAudit.self, from: JSONSerialization.data(withJSONObject: audit))
-        let snapshot = corpus + references(ids, read: Set(log.readEvents))
+        let snapshot = corpus + references(ids, sources: [:], read: Set(log.readEvents))
         for item in pending {
             guard let name = item["tool"] as? String, OddotMCP.writes.contains(name),
                   let args = item["arguments"] as? Object else { throw DreamCompletion.Problem.invalid_receipt }
@@ -187,6 +192,7 @@ enum DreamHarness {
         }
         let revising = contract?.inherited != nil
         var exposed = contract?.inherited ?? [:]
+        var exposedSources = [String: String]()
         exposed.merge(contract?.previousIDs ?? [:]){_,b in b}
         var staging: FirstDreamStaging?
         if indexed {
@@ -288,7 +294,7 @@ enum DreamHarness {
                             if indexed || delta {
                                 var read = Set(inspector.receipt.readEvents)
                                 if indexed { read.formUnion(contract.inherited?.values.map { $0 } ?? []) }
-                                snapshot += references(exposed, read: read)
+                                snapshot += references(exposed, sources: exposedSources, read: read)
                             }
                             guard !FileManager.default.fileExists(atPath:path.appendingPathComponent("submitted.json").path) else {
                                 throw DreamInspector.Rejection("This turn was already submitted. No further changes are accepted.")
@@ -412,6 +418,20 @@ enum DreamHarness {
                                            let keepID = item["keep"] as? String, let fromID = item["from"] as? String,
                                            let keepRow = corpusByID[keepID], let fromRow = corpusByID[fromID]
                                         {
+                                            if fromRow.frozen == true || keepRow.frozen == true {
+                                                throw DreamInspector.Rejection("merges[\(i)]: Do not merge frozen archive cards (\(fromID)/\(keepID)). Only merge active cards.")
+                                            }
+                                            if fromRow.source == "tasks" && keepRow.source == "tasks"
+                                                && fromRow.isOpen == false && keepRow.isOpen != false
+                                            {
+                                                throw DreamInspector.Rejection("merges[\(i)]: Do not merge completed historical task \(fromID) into open task \(keepID). Keep historical closed tasks separate.")
+                                            }
+                                            if fromRow.source == "people" && keepRow.source == "people" {
+                                                let combined = keepRow.body + " " + fromRow.body
+                                                if combined.contains("未核实") || combined.contains("存疑") || combined.contains("待本人确认") {
+                                                    throw DreamInspector.Rejection("merges[\(i)]: Unverified person identity between \(fromID) (\(fromRow.label)) and \(keepID) (\(keepRow.label)). Never merge people cards while real-name correspondence is unverified.")
+                                                }
+                                            }
                                             if fromRow.paired == true && keepRow.paired != true {
                                                 throw DreamInspector.Rejection("merges[\(i)]: \(fromID) is paired with an active to-do (keepWithTodo); swap keep/from so keep=\(fromID) and from=\(keepID).")
                                             }
@@ -421,6 +441,17 @@ enum DreamHarness {
                                                 throw DreamInspector.Rejection("merges[\(i)]: Reverse merge detected — \(fromID) (\(fromRow.label)) has a cleaner canonical title and body than empty long-titled \(keepID); swap keep=\(fromID), from=\(keepID).")
                                             }
                                         }
+                                    }
+                                }
+                                if contract.kind == .report && DeepSeekHarness.isActive,
+                                   let args = submission["arguments"] as? Object,
+                                   let body = args["body"] as? String
+                                {
+                                    let count = body.trimmingCharacters(in: .whitespacesAndNewlines).count
+                                    if count > 560 {
+                                        throw DreamInspector.Rejection(
+                                            "body: 复盘当前 \(count) 字，超出 380–550 字上限。请压缩次要时间戳、重复背景与括号细枝末节，精简至 420–530 字内（保留开头一句、2–3 个叙事主题小标题及核心事实与待核项）后重新提交。"
+                                        )
                                     }
                                 }
                                 if delta && DeepSeekHarness.isActive && !nudgedCoverage && deadlineNotice() == nil {
@@ -433,12 +464,20 @@ enum DreamHarness {
                                             total > 0 && (stats.unreadBySource[src] ?? 0) == total
                                         }.keys.sorted()
                                         let readRatio = Double(stats.totalHighSignal - stats.totalUnread) / Double(stats.totalHighSignal)
-                                        if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.78) {
+                                        let ctxCalls = inspector.receipt.calls["timeline_context"] ?? 0
+                                        let evCalls = inspector.receipt.calls["evidence_get"] ?? 0
+                                        let needsContext = stats.totalHighSignal <= 250 && inspector.receipt.readEvents.count < 160 && (ctxCalls < 4 || evCalls == 0)
+                                        if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.90) || needsContext {
                                             nudgedCoverage = true
                                             let remaining = try DreamHarness.json(stats.unreadBySource)
-                                            throw DreamInspector.Rejection(
-                                                "coverage_incomplete: High-signal delta events still unread (\(stats.totalHighSignal - stats.totalUnread)/\(stats.totalHighSignal) read, untouched sources: \(untouched.joined(separator: ",")), unread_by_source: \(remaining)). Before finalizing, run parallel timeline_search(scope=\"delta\", source=..., limit=48, offset=...) bursts across these unread sources so no important updates or research threads are missed, then call dream_complete again."
-                                            )
+                                            var hint = "coverage_incomplete: High-signal coverage needs one more pass (\(stats.totalHighSignal - stats.totalUnread)/\(stats.totalHighSignal) deltas read, totalRead=\(inspector.receipt.readEvents.count), ctxCalls=\(ctxCalls), evGetCalls=\(evCalls), unread=\(remaining)). "
+                                            if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.90) {
+                                                hint += "Finish parallel timeline_search(scope=\"delta\", source=..., limit=48, offset=...) on unread sources. "
+                                            }
+                                            if needsContext {
+                                                hint += "Also expand pre-window history: call parallel timeline_context(id=sample_id, scope=\"topic\", radius=8) on active_conversations with pre_window_count>0 AND 1 batched evidence_get(ids=[...], limit=48) on historical citations of cards you plan to update, then call dream_complete."
+                                            }
+                                            throw DreamInspector.Rejection(hint)
                                         }
                                     }
                                 }
@@ -448,7 +487,7 @@ enum DreamHarness {
                             var fetched = Set(inspector.receipt.readEvents)
                             if !delta { fetched.formUnion(contract.inherited?.values.map { $0 } ?? []) }
                             value = try DreamCompletion.submit(submission, to: path, contract: contract,
-                                corpus: corpus + references(exposed, read: fetched))
+                                corpus: corpus + references(exposed, sources: exposedSources, read: fetched))
                         } else {
                             let args = (p["arguments"] as? Object ?? [:]).filter { !($0.value is NSNull) }
                             let method = name=="evidence_get" && indexed && (args["radius"] != nil || args["scope"] != nil) ? "timeline_context":name
@@ -458,8 +497,12 @@ enum DreamHarness {
                                 if method == "timeline_overview" {
                                     let missing = inspector.required.subtracting(inspector.inspected).sorted()
                                     if !missing.isEmpty {
+                                        let memIDs = missing.filter { $0.hasPrefix("m") }
+                                        let todoIDs = missing.filter { $0.hasPrefix("t") }
                                         value["required_cards"] = missing
-                                        value["required_cards_hint"] = "建议先用 memory_lookup(offset=0, limit=48) 并行分页通览全库（或 memory_lookup(ids=...) / todo_lookup(limit=48) 批量核查），切勿逐条单 ID 循环查询。"
+                                        if !memIDs.isEmpty { value["required_memory_ids"] = memIDs }
+                                        if !todoIDs.isEmpty { value["required_todo_ids"] = todoIDs }
+                                        value["required_cards_hint"] = "优先用 memory_lookup(ids=required_memory_ids, limit=48) 与 todo_lookup(limit=48) 一次性核查必看卡，或分页通览记忆库一次，切勿重复全库重读。"
                                     }
                                     if let stats = try? DreamDeltaReader.unreadHighSignalDeltas(
                                         file: file, readRefs: Set(inspector.receipt.readEvents)),
@@ -467,26 +510,38 @@ enum DreamHarness {
                                     {
                                         value["unread_high_signal_by_source"] = stats.unreadBySource
                                         value["unread_high_signal_total"] = stats.totalUnread
-                                        value["coverage_hint"] = "对 unread_high_signal_by_source 中每个来源并行调用 timeline_search(scope=\"delta\", source=..., limit=48, offset=...) 分页读完（跳过 usage）；timeline_search 已返回正文，无需再用 evidence_get 重复拉取同一批 ID。"
+                                        value["coverage_hint"] = "按 Wave 1（feishu/github/notion/calendar/just-press-record 等小体量高信号源 -> 立即 dream_changes 暂存）与 Wave 2（wechat-export 全扫 + active_conversations 的 timeline_context）分波推进。"
                                     }
-                                    // Surface safe state=4 completed task retirement candidates (never state < 4).
+                                    if DeepSeekHarness.isActive,
+                                       let convs = try? DreamDeltaReader.activeDeltaConversations(file: file, limit: 12),
+                                       !convs.isEmpty
+                                    {
+                                        value["active_conversations"] = convs
+                                    }
+                                    // Surface ONLY truly tiny, low-evidence, absorbed state=4 stubs (never milestones/reports).
                                     let retire: [Object] = corpus.compactMap { row in
                                         guard row.collection == "memory", row.source == "tasks",
                                               row.isOpen == false, row.paired != true,
                                               !row.body.contains("pinned")
                                         else { return nil }
+                                        let bLen = row.bodyLength ?? 999
+                                        let evCnt = row.evidenceCount ?? 99
+                                        let lnkCnt = row.linkCount ?? 0
+                                        let isTinyAbsorbed = bLen <= 45 && evCnt <= 1 && lnkCnt >= 1
+                                        let isOldFrozenStub = row.frozen == true && bLen <= 50 && evCnt == 0
+                                        guard isTinyAbsorbed || isOldFrozenStub else { return nil }
                                         return [
                                             "id": row.id, "title": String(row.label.prefix(80)),
                                             "frozen": row.frozen == true,
-                                            "empty_body": row.emptyBody == true,
+                                            "body_len": bLen, "evidence_count": evCnt,
                                         ] as Object
                                     }
                                     if !retire.isEmpty {
-                                        value["retire_candidates"] = Array(retire.prefix(20))
-                                        value["retire_candidates_hint"] = "以上均为已完结(state=4)且未置顶、未绑待办的任务卡。请核对正文：若属于一次性交付/旧报价且事实已沉淀在主项目卡、无未结依赖，果断用 deletions 清理；严禁删除任何 state < 4 的未完成/冷冻任务卡。"
+                                        value["retire_candidates"] = Array(retire.prefix(5))
+                                        value["retire_candidates_hint"] = "以上仅为极短、低证据、已被主项目卡吸收的已完结(state=4)旧存根候选。每轮通常只需审慎清理 0–4 张确实无独立检索价值的旧存根；凡涉及研究评测/版本发布/近期交付或仍有跟进的完结卡一律保留，严禁大面积清空。"
                                     }
-                                    // Surface potential duplicate pairs (including active<->frozen & score>=55 open tasks).
-                                    let memRows = corpus.filter { $0.collection == "memory" }
+                                    // Surface active-only same-openness duplicate pairs (never frozen archive cards).
+                                    let memRows = corpus.filter { $0.collection == "memory" && $0.frozen != true }
                                     var dupPairs = [Object]()
                                     for i in 0..<memRows.count {
                                         let a = memRows[i]
@@ -495,28 +550,34 @@ enum DreamHarness {
                                         for j in (i + 1)..<memRows.count {
                                             let b = memRows[j]
                                             guard a.source == b.source else { continue }
+                                            if a.source == "tasks" && a.isOpen != b.isOpen { continue }
                                             let kb = MemoryMatch.Key(b.label)
                                             guard kb.compact.count >= 2 else { continue }
                                             let sc = ka.score(kb)
-                                            let openTasks = a.source == "tasks" && a.isOpen != false && b.isOpen != false && a.frozen != true && b.frozen != true
-                                            if (openTasks && sc >= 55) || sc >= 75 {
+                                            let openTasks = a.source == "tasks" && a.isOpen != false && b.isOpen != false
+                                            if (openTasks && sc >= 62) || sc >= 78 {
                                                 dupPairs.append([
                                                     "left": a.id, "right": b.id, "score": sc,
                                                     "category": a.source ?? "",
                                                     "left_title": String(a.label.prefix(60)),
                                                     "right_title": String(b.label.prefix(60)),
                                                     "left_paired": a.paired == true, "right_paired": b.paired == true,
-                                                    "left_frozen": a.frozen == true, "right_frozen": b.frozen == true,
                                                 ] as Object)
                                             }
                                         }
                                     }
                                     if !dupPairs.isEmpty {
-                                        value["duplicate_candidates"] = Array(dupPairs.prefix(15))
+                                        value["duplicate_candidates"] = Array(dupPairs.prefix(8))
                                     }
                                 } else {
                                     for row in value["items"] as? [Object] ?? [] {
-                                        if let id = row["id"] as? String, let ref = row["ref"] as? String { exposed[id] = ref }
+                                        if let id = row["id"] as? String, let ref = row["ref"] as? String {
+                                            exposed[id] = ref
+                                            if let src = row["source"] as? String {
+                                                exposedSources[id] = src
+                                                exposedSources[ref] = src
+                                            }
+                                        }
                                     }
                                 }
                             } else if indexed && ["timeline_search","timeline_context","timeline_overview","evidence_get"].contains(method) {
@@ -539,11 +600,13 @@ enum DreamHarness {
                                 value = try search(corpus, p)
                             }
                             inspector.observe(p["name"] as? String ?? "",args:p["arguments"] as? Object ?? [:],result:value)
-                            if (indexed || delta) && name=="timeline_search",let last=inspector.lastStep {
-                                if last.returned==0 {
+                            if (indexed || delta) && (name=="timeline_search" || name=="memory_lookup"),let last=inspector.lastStep {
+                                if last.returned==0 && name=="timeline_search" {
                                     value["hint"]="No matches. Try fewer filters or queries with synonyms. Use timeline_overview for valid sources and topics."
-                                } else if (last.priorResults ?? 0)==last.returned {
-                                    value["hint"]="All returned events already read. Reuse their ids directly. Try another topic, sample=true or next_offset if you need new evidence."
+                                } else if (last.priorResults ?? 0)==last.returned && last.returned > 0 {
+                                    value["hint"]=name=="memory_lookup"
+                                        ? "All returned cards were already read in this pass. Do not re-read the same memory pages."
+                                        : "All returned events already read. Reuse their ids directly. Try another topic, sample=true or next_offset if you need new evidence."
                                 }
                             }
                             if indexed,let hint=staging?.reminder(after:inspector.queryCount,plan:plan) {value["next_step"]=hint}

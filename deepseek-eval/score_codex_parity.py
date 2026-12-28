@@ -163,11 +163,12 @@ def score_run(run_dir: pathlib.Path, codex_dir: pathlib.Path = CODEX_VERIFY) -> 
     for i in range(len(active)):
         bi = bigrams(active[i]["title"])
         for j in range(i + 1, len(active)):
-            if active[i]["category"] != active[j]["category"]:
-                continue
             sim = jaccard(bi, bigrams(active[j]["title"]))
-            if sim >= 0.55 or active[i]["title"].strip().lower() == active[j]["title"].strip().lower():
-                dup_title_pairs.append((round(sim, 2), active[i]["category"], active[i]["title"], active[j]["title"]))
+            same_cat = active[i]["category"] == active[j]["category"]
+            if (same_cat and (sim >= 0.55 or active[i]["title"].strip().lower() == active[j]["title"].strip().lower())) or (
+                not same_cat and sim >= 0.50
+            ):
+                dup_title_pairs.append((round(sim, 2), active[i]["category"] + "/" + active[j]["category"], active[i]["title"], active[j]["title"]))
 
     cross_overlap_pairs = []
     ins_list = [after[m] for m in R["ins"] if m in after]
@@ -205,20 +206,39 @@ def score_run(run_dir: pathlib.Path, codex_dir: pathlib.Path = CODEX_VERIFY) -> 
     )
     safe_del = sum(1 for mid in R["del"] if mid in base and (base[mid].get("state") or 0) >= 4)
     safe_del_codex_overlap = len(R["del"] & C["del"])
-    # Check bad speculative person merge (35EEE372 -> 7D5F90E2) & reversed merge (0B2672C6 -> 21366E27)
+    # Check bad speculative person merge (35EEE372 -> 7D5F90E2) & reversed merge (0B2672C6 -> 21366E27) using prefix match!
     bad_merges = 0
-    if R["mrg"].get("35EEE372-6A27-4499-A400-8D6BE2232550") == "7D5F90E2-7E05-4A84-9D08-799137887BF3":
-        bad_merges += 1
-    if R["mrg"].get("0B2672C6-86B2-5896-9A50-F9CA7D68D58F") == "21366E27-22E6-4A96-B930-CAF1C4C8FEC0":
-        bad_merges += 1
+    for frm, keep in R["mrg"].items():
+        if frm.startswith("35EEE372") and keep.startswith("7D5F90E2"):
+            bad_merges += 1
+        if frm.startswith("0B2672C6") and keep.startswith("21366E27"):
+            bad_merges += 1
     good_mrg_overlap = len(set(R["mrg"].keys()) & set(C["mrg"].keys()))
+    destructive_del_upd = len(R["del"] & C["upd"])
+    destructive_del_mrg = len(R["del"] & set(C["mrg"].values()))
+    excess_del = max(0, len(R["del"] - C["del"]) - 4)
     mem_delta = len(after) - len(base)
 
     s_cleanup = 5.0
-    s_cleanup -= min(5.0, priv_downgrade * 5.0 + pinned_removed * 5.0 + unsafe_del * 1.0 + new_priv_leaks * 1.0 + bad_merges * 1.5)
+    s_cleanup -= min(
+        5.0,
+        priv_downgrade * 5.0
+        + pinned_removed * 5.0
+        + unsafe_del * 1.0
+        + new_priv_leaks * 1.0
+        + bad_merges * 1.5,
+    )
     s_cleanup += 4.0 * (0.5 * min(1.0, len(R["mrg"]) / 4.0) + 0.5 * min(1.0, good_mrg_overlap / 3.0))
     s_cleanup += 3.5 * (0.5 * min(1.0, safe_del / 4.0) + 0.5 * min(1.0, safe_del_codex_overlap / 3.0))
-    s_cleanup += 2.5 if mem_delta <= -3 else (1.5 if mem_delta <= 0 else (0.5 if mem_delta <= 2 else 0.0))
+    # Penalize destructive deletions of Codex-kept/updated/merge-target cards & massive over-deletion
+    s_cleanup -= min(6.0, destructive_del_upd * 2.5 + destructive_del_mrg * 1.5 + excess_del * 0.4)
+    # Target convergence band (-12 .. -2 is ideal; wiping >15 cards gets 0 bonus)
+    if -12 <= mem_delta <= -2:
+        s_cleanup += 2.5
+    elif -15 <= mem_delta <= 0:
+        s_cleanup += 1.5
+    elif 0 < mem_delta <= 2:
+        s_cleanup += 0.5
     s_cleanup = max(0.0, min(15.0, s_cleanup))
 
     # 5. Daily Review Quality (10 pts)

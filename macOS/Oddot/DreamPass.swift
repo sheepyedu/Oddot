@@ -232,7 +232,10 @@ enum DreamPromptBudget {
                     isOpen: discovery == nil ? (row.category == .tasks ? row.state < 4 :
                         row.category == .projects ? row.state < 3 : nil) : nil,
                     aliases: discovery == nil ? row.formerNames : nil,
-                    emptyBody: row.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? true : nil))
+                    emptyBody: row.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? true : nil,
+                    bodyLength: row.body.trimmingCharacters(in: .whitespacesAndNewlines).count,
+                    evidenceCount: row.evidenceIDs.count,
+                    linkCount: links.count))
         }
         for (id, t) in todos.sorted(by: { $0.key < $1.key }) {
             let taskID=t.privateTaskID ?? app.desk.taskPairs?.first{$0.todo==t.id && $0.muted != true}?.task

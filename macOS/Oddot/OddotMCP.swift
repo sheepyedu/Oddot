@@ -208,7 +208,7 @@ enum OddotMCP {
         let union = sa.union(sb).count
         return union > 0 ? Double(inter) / Double(union) : 0
     }
-    static let personalSources: Set<String> = ["wechat-export", "wechat", "just-press-record", "messages", "whatsapp"]
+    static let personalSources: Set<String> = ["wechat-export", "wechat", "just-press-record", "feishu", "messages", "whatsapp"]
     static func checkCleanProse(_ text: String, field: String) throws {
         let forbiddenTokens = [
             "last_agent_review=", "memoryDomain=", "taskDomain=", "archivedInto=",
@@ -399,6 +399,7 @@ struct DreamActions {
         } else {
             var value = args
             value["evidence"] = nil
+            var mutableArgs = args
             if name == "memory_create",
                 (value["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
@@ -408,38 +409,62 @@ struct DreamActions {
                 try OddotMCP.checkCleanProse(body, field: "memory_create.body")
                 if DeepSeekHarness.isActive {
                     let cat = value["category"] as? String ?? ""
-                    let maxLen = cat == "projects" ? 200 : 165
+                    // Auto-prune empty/whitespace entries in fields to avoid opaque validation failures.
+                    if let rawFields = value["fields"] as? [String: String] {
+                        let cleaned = rawFields.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                        value["fields"] = cleaned.isEmpty ? nil : cleaned
+                        mutableArgs["fields"] = cleaned.isEmpty ? nil : cleaned
+                    }
+                    // Explicit field bounds check so DeepSeek gets actionable field-specific feedback.
+                    if let f = value["fields"] as? [String: String] {
+                        let maxIdx = ["people": 3, "life": 3, "projects": 4, "knowledge": 4, "tasks": 5][cat] ?? 5
+                        for k in f.keys {
+                            guard let idx = Int(k), (0...maxIdx).contains(idx) else {
+                                throw Reject("fields: key \"\(k)\" out of bounds for \(cat) (valid indices 0...\(maxIdx)).")
+                            }
+                        }
+                        if cat == "tasks" && value["due"] != nil && f["3"] != nil {
+                            throw Reject("due: omit fields[\"3\"] when passing due on tasks.")
+                        }
+                    }
+                    let maxLen = cat == "projects" ? 220 : 185
                     if body.count > maxLen {
                         throw Reject("body: Too long (\(body.count) chars, max \(maxLen) for new \(cat) card). Keep body concise (60–140 chars) and put details into fields.")
                     }
+                    let newTitle = value["title"] as? String ?? ""
+                    let newCombined = newTitle + " " + body
                     // Prevent creating a duplicate card whose prose repeats an existing or staged card.
                     for item in corpus where item.collection == "memory" && item.frozen != true {
-                        if OddotMCP.overlapRatio(body, item.body) >= 0.28 {
+                        if OddotMCP.overlapRatio(body, item.body) >= 0.26 || OddotMCP.overlapRatio(newCombined, item.label + " " + item.body) >= 0.28 {
                             throw Reject("body: Overlaps heavily with existing card \(item.id) (\(item.label)). Update that existing card instead of creating a duplicate.")
                         }
                     }
                     for entry in entries where entry.name == "memory_update" || entry.name == "memory_create" {
                         if let stagedBody = (entry.value["body"] ?? entry.value["appendBody"]) as? String,
-                           OddotMCP.overlapRatio(body, stagedBody) >= 0.28
+                           OddotMCP.overlapRatio(body, stagedBody) >= 0.24
                         {
                             let label = (entry.value["id"] ?? entry.value["title"]) as? String ?? "staged card"
                             throw Reject("body: Repeats prose already staged on \(label). Keep one canonical home per topic.")
                         }
                     }
-                    // Enforce privacy parity when citing personal/restricted sources.
-                    if (value["isPrivate"] as? Bool) != true {
-                        var citedSources = Set<String>()
-                        for row in corpus where row.collection == "event" && (evidence.contains(row.id) || (row.ref.map(evidence.contains) ?? false)) {
-                            if let src = row.source { citedSources.insert(src) }
-                            if let ref = row.ref, let hash = ref.firstIndex(of: "#") {
-                                citedSources.insert(String(ref[..<hash]))
-                            }
+                    // Auto-default omitted isPrivate to true when citing personal/restricted sources (zero leak, zero reject!).
+                    var citedSources = Set<String>()
+                    for row in corpus where row.collection == "event" && (evidence.contains(row.id) || (row.ref.map(evidence.contains) ?? false)) {
+                        if let src = row.source { citedSources.insert(src) }
+                        if let ref = row.ref, let hash = ref.firstIndex(of: "#") {
+                            citedSources.insert(String(ref[..<hash]))
                         }
-                        for ev in evidence {
-                            if let hash = ev.firstIndex(of: "#") { citedSources.insert(String(ev[..<hash])) }
-                        }
-                        if let personal = citedSources.first(where: { OddotMCP.personalSources.contains($0) }) {
-                            throw Reject("isPrivate: Card cites personal/restricted source (\(personal)); set isPrivate=true to protect private context.")
+                    }
+                    for ev in evidence {
+                        if let hash = ev.firstIndex(of: "#") { citedSources.insert(String(ev[..<hash])) }
+                    }
+                    if citedSources.contains(where: { OddotMCP.personalSources.contains($0) }) {
+                        if mutableArgs["isPrivate"] == nil {
+                            mutableArgs["isPrivate"] = true
+                            value["isPrivate"] = true
+                        } else if (mutableArgs["isPrivate"] as? Bool) == false && cat != "knowledge" {
+                            mutableArgs["isPrivate"] = true
+                            value["isPrivate"] = true
                         }
                     }
                 }
@@ -447,6 +472,13 @@ struct DreamActions {
             do { try AssistantEdits.validateCreation(name: name, args: value) } catch {
                 throw Reject("\(name): verify category-specific fields, dates and nonempty text.")
             }
+            let id = key(name, mutableArgs)
+            entries.removeAll { $0.key == id }
+            entries.append((id, name, mutableArgs))
+            return [
+                "status": "staged", "key": id, "pending": entries.count,
+                "next": "Finish with dream_complete. Do not resubmit this entry.",
+            ]
         }
         let id = key(name, args)
         entries.removeAll { $0.key == id }
