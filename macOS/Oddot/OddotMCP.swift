@@ -226,6 +226,16 @@ enum OddotMCP {
                 "\(field): 必须是纯净的自然语言现状摘要，严禁包含内部元数据或 JSON（检测到 `\(hit)`）。分类字段请用独立的 fields 参数传递。"
             )
         }
+        if DeepSeekHarness.isActive,
+           let rx = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_])[mt][0-9]{1,3}(?![A-Za-z0-9_])"),
+           let match = rx.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let range = Range(match.range, in: text)
+        {
+            let token = String(text[range])
+            throw DreamInspector.Rejection(
+                "\(field): 严禁在卡片正文/合并正文中暴露内部编号（检测到 `\(token)`）。请用自然语言名称替代内部编号。"
+            )
+        }
     }
     static func evidenceArguments(_ input: Object) throws -> Object {
         var a = input.filter { !($0.value is NSNull) }
@@ -283,6 +293,15 @@ enum OddotMCP {
 struct DreamActions {
     typealias Object = OddotMCP.Object
     private var entries = [(key: String, name: String, value: Object)]()
+    var stagedMemoryUpdateIDs: Set<String> {
+        Set(entries.compactMap { $0.name == "memory_update" ? $0.value["id"] as? String : nil })
+    }
+    var stagedMemoryUpdateCount: Int {
+        entries.filter { $0.name == "memory_update" }.count
+    }
+    var stagedMemoryMutationCount: Int {
+        entries.filter { $0.name == "memory_update" || $0.name == "memory_create" }.count
+    }
     private func key(_ name: String, _ args: Object) -> String {
         let target =
             name.hasSuffix("_update")
@@ -388,6 +407,19 @@ struct DreamActions {
                 {
                     throw Reject("body: Target card has an empty body; provide a concise 60–140 char current-state summary in body alongside fields.")
                 }
+                if DeepSeekHarness.isActive {
+                    let domain = row.source ?? ""
+                    let maxUpdLen = domain == "projects" ? 280 : 230
+                    if let body = args["body"] as? String, body.count > maxUpdLen {
+                        throw Reject("body: Projected body is \(body.count) chars (max \(maxUpdLen) for \(domain)). Rewrite body concisely as one crisp current-state summary and put details into fields.")
+                    }
+                    if let append = args["appendBody"] as? String {
+                        let projected = (row.bodyLength ?? row.body.count) + append.count + 2
+                        if projected > maxUpdLen {
+                            throw Reject("appendBody: Appending \(append.count) chars would push card body to ~\(projected) chars (max \(maxUpdLen) for \(domain)). Rewrite `body` concisely as one clean current-state summary instead of stacking appendBody.")
+                        }
+                    }
+                }
                 let domain = row.source ?? ""
                 if args["importance"] != nil && !["tasks", "knowledge"].contains(domain) {
                     throw Reject("importance: tasks or knowledge only.")
@@ -412,6 +444,24 @@ struct DreamActions {
             var value = args
             value["evidence"] = nil
             var mutableArgs = args
+            if name == "todo_create" && DeepSeekHarness.isActive && contract.stage == .late,
+               let horizon = contract.currentHorizon,
+               let dueStr = value["due"] as? String
+            {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let isoBasic = ISO8601DateFormatter()
+                isoBasic.formatOptions = [.withInternetDateTime]
+                let dayFmt = DateFormatter()
+                dayFmt.locale = Locale(identifier: "en_US_POSIX")
+                dayFmt.dateFormat = "yyyy-MM-dd"
+                let parsed = iso.date(from: dueStr) ?? isoBasic.date(from: dueStr) ?? dayFmt.date(from: String(dueStr.prefix(10)))
+                let startOfToday = Calendar.current.startOfDay(for: horizon)
+                if let parsed, parsed < startOfToday {
+                    let todayLabel = dayFmt.string(from: horizon)
+                    throw Reject("due: This late-backfill todo due (\(dueStr)) is already past due relative to today (\(todayLabel)). Do not create expired todos in historical backfill; record durable facts in a memory card instead.")
+                }
+            }
             if name == "memory_create",
                 (value["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
@@ -439,9 +489,9 @@ struct DreamActions {
                             throw Reject("due: omit fields[\"3\"] when passing due on tasks.")
                         }
                     }
-                    let maxLen = cat == "projects" ? 220 : 185
+                    let maxLen = cat == "projects" ? 240 : 210
                     if body.count > maxLen {
-                        throw Reject("body: Too long (\(body.count) chars, max \(maxLen) for new \(cat) card). Keep body concise (60–140 chars) and put details into fields.")
+                        throw Reject("body: Too long (\(body.count) chars, max \(maxLen) for new \(cat) card). Shorten body to 60–160 chars instead of dropping the card, and put details into fields.")
                     }
                     let newTitle = value["title"] as? String ?? ""
                     let newCombined = newTitle + " " + body

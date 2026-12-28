@@ -140,8 +140,14 @@ def score_run(run_dir: pathlib.Path, codex_dir: pathlib.Path = CODEX_VERIFY) -> 
     touched = (R["upd"] | R["ins"]) & set(after)
     json_leak = sum(1 for m in touched if any(t in after[m]["body"] for t in ('{"0":', '{"1":', '{"2":', '"3":')))
     meta_leak = sum(
-        1 for m in touched if any(t in after[m]["body"] for t in ("last_agent_review=", "memoryDomain=", "links=m"))
+        1 for m in touched
+        if any(t in after[m]["body"] for t in ("last_agent_review=", "memoryDomain=", "links=m"))
+        or re.search(r"(?<![A-Za-z0-9_])[mt][0-9]{1,3}(?![A-Za-z0-9_])", after[m]["body"])
     )
+    expired_todos = [
+        t for t in R["new_todos"]
+        if (t.get("due") or "") and str(t.get("due"))[:10] < "2026-12-25"
+    ]
     # Timezone UTC-as-local corruption detector (e.g. "25 日凌晨" / "00:13" / "09:09" for 08:13 / 10:09 CST events)
     tz_errors = []
     for m in touched:
@@ -192,6 +198,7 @@ def score_run(run_dir: pathlib.Path, codex_dir: pathlib.Path = CODEX_VERIFY) -> 
     s_hygiene -= min(2.5, max(0, over300 - 1) * 1.0 + over600 * 2.0)
     s_hygiene -= min(3.0, len(dup_title_pairs) * 1.5)
     s_hygiene -= min(2.5, len(cross_overlap_pairs) * 1.5)
+    s_hygiene -= min(2.0, len(expired_todos) * 1.0)
     if len(R["ins"]) > 6:
         s_hygiene -= min(2.5, (len(R["ins"]) - 6) * 0.75)
     s_hygiene = max(0.0, s_hygiene)

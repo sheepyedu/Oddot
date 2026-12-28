@@ -499,6 +499,7 @@ enum DreamPromptBudget {
             deltaMode: true, softDeadlineSeconds: history.softDeadlineSeconds, deltaRefs: readableDeltaRefs,
             verifiedCardVersions: verifiedCardVersions,
             supersededFrozenIDs: supersededFrozen.isEmpty ? nil : supersededFrozen.sorted(),
+            currentHorizon: max(end, history.cursor ?? end),
             deltaIndex: index,
             allowed: { allowed() && app.homeAccess == .full }, validate: decode)
     }

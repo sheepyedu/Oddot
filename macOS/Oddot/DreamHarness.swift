@@ -243,6 +243,8 @@ enum DreamHarness {
             verifiedCardVersions: contract?.verifiedCardVersions ?? [:])
         let stagedURL = path.appendingPathComponent(stagedName)
         var nudgedCoverage = false
+        var nudgedMoments = false
+        var nudgedExtraction = false
         if delta, let contract {
             exposed = [:]
             if FileManager.default.fileExists(atPath: stagedURL.path) {
@@ -320,12 +322,15 @@ enum DreamHarness {
                                     let readRatio = Double(stats.totalHighSignal - stats.totalUnread) / Double(stats.totalHighSignal)
                                     let ctxCalls = inspector.receipt.calls["timeline_context"] ?? 0
                                     let evCalls = inspector.receipt.calls["evidence_get"] ?? 0
-                                    if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.88) {
+                                    if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.96) {
                                         let remaining = (try? DreamHarness.json(stats.unreadBySource)) ?? "{}"
-                                        value["coverage_warning"] = "尚有未读高信号增量 \(stats.totalUnread)/\(stats.totalHighSignal)（\(remaining)）。提交 dream_complete 前请按 source 并发分页扫完（limit=48, offset=0,48,96...，切勿只按零散 topic 抽查）。"
+                                        value["coverage_warning"] = "尚有未读高信号增量 \(stats.totalUnread)/\(stats.totalHighSignal)（\(remaining)）。提交 dream_complete 前请按 source 并发分页扫完（limit=48, offset=0,48,96... 直到 next_offset 耗尽，切勿只按零散 topic 抽查）。"
                                     }
                                     if stats.totalHighSignal <= 250 && inspector.receipt.readEvents.count < 150 && (ctxCalls < 4 || evCalls == 0) {
-                                        value["context_warning"] = "当前小窗口仅读 \(inspector.receipt.readEvents.count) 条（ctxCalls=\(ctxCalls), evGetCalls=\(evCalls)）。提交 dream_complete 前请对 active_conversations 中 pre_window_count>0 的 4–6 个核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=8)，并对拟更新历史卡的旧 citations 批量调用 1 次 evidence_get(ids=[...], limit=48)。"
+                                        value["context_warning"] = "当前小窗口仅读 \(inspector.receipt.readEvents.count) 条（ctxCalls=\(ctxCalls), evGetCalls=\(evCalls)）。提交 dream_complete 前请对 active_conversations 中 pre_window_count>0 的 4–6 个核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=12)，并用 1 次 evidence_get(ids=historical_citation_ids, limit=48) 复核历史卡片引证。"
+                                    }
+                                    if stats.totalHighSignal >= 400 && changes.stagedMemoryUpdateCount < 8 {
+                                        value["update_coverage_hint"] = "本大窗口含 \(stats.totalHighSignal) 条高信号事件，当前仅暂存 \(changes.stagedMemoryUpdateCount) 条 memory_update。请对照 memory_catalog 逐一核查重要主线（项目/科研/任务/人际/规则），凡值得记入 moments 的进展必须同步更新对应既有主卡（或若目录中因时间截断暂无主卡则新建简洁主卡），避免只写 moments 漏更主卡。"
                                     }
                                 }
                             }
@@ -430,52 +435,93 @@ enum DreamHarness {
                                         }
                                     }
                                 }
-                                if let args = submission["arguments"] as? Object,
-                                   let merges = args["merges"] as? [Object]
-                                {
+                                if var args = submission["arguments"] as? Object {
                                     let corpusByID = Dictionary(uniqueKeysWithValues: corpus.map { ($0.id, $0) })
-                                    for (i, item) in merges.enumerated() {
-                                        if let body = item["body"] as? String {
-                                            try OddotMCP.checkCleanProse(body, field: "merges[\(i)].body")
-                                        }
-                                        if DeepSeekHarness.isActive,
-                                           let keepID = item["keep"] as? String, let fromID = item["from"] as? String,
-                                           let keepRow = corpusByID[keepID], let fromRow = corpusByID[fromID]
-                                        {
-                                            if fromRow.frozen != keepRow.frozen {
-                                                throw DreamInspector.Rejection("merges[\(i)]: Do not mix frozen and active cards (\(fromID)/\(keepID)). Merge active+active or frozen+frozen only.")
-                                            }
-                                            if fromRow.source == "tasks" && keepRow.source == "tasks"
-                                                && fromRow.isOpen == false && keepRow.isOpen != false
-                                            {
-                                                throw DreamInspector.Rejection("merges[\(i)]: Do not merge completed historical task \(fromID) into open task \(keepID). Keep historical closed tasks separate.")
-                                            }
-                                            if fromRow.source == "people" && keepRow.source == "people" {
-                                                let combined = keepRow.body + " " + fromRow.body
-                                                if combined.contains("未核实") || combined.contains("存疑") || combined.contains("待本人确认") {
-                                                    throw DreamInspector.Rejection("merges[\(i)]: Unverified person identity between \(fromID) (\(fromRow.label)) and \(keepID) (\(keepRow.label)). Never merge people cards while real-name correspondence is unverified.")
+                                    let stagedUpdIDs = changes.stagedMemoryUpdateIDs
+                                    if DeepSeekHarness.isActive {
+                                        // Normalize safe schema edge cases so DreamCompletion.validate never throws opaque invalid_receipt.
+                                        if var rawMerges = args["merges"] as? [Object] {
+                                            for i in rawMerges.indices {
+                                                if let single = rawMerges[i]["from"] as? String {
+                                                    rawMerges[i]["from"] = [single]
                                                 }
                                             }
-                                            if fromRow.paired == true && keepRow.paired != true {
-                                                throw DreamInspector.Rejection("merges[\(i)]: \(fromID) is paired with an active to-do (keepWithTodo); swap keep/from so keep=\(fromID) and from=\(keepID).")
+                                            args["merges"] = rawMerges
+                                        }
+                                        if let rawPlans = args["todoPlan"] as? [Object] {
+                                            let validTodoIDs = Set(corpus.filter { $0.collection == "todo" }.map(\.id))
+                                            var seen = Set<String>()
+                                            var cleaned = [Object]()
+                                            for item in rawPlans.reversed() {
+                                                guard let tid = item["id"] as? String, validTodoIDs.contains(tid), seen.insert(tid).inserted else { continue }
+                                                var copy = item
+                                                if let act = copy["action"] as? String, act.count > 200 {
+                                                    copy["action"] = String(act.prefix(200))
+                                                }
+                                                if let same = copy["sameAs"] as? String, !same.isEmpty && (same == tid || !validTodoIDs.contains(same)) {
+                                                    copy["sameAs"] = nil
+                                                }
+                                                cleaned.append(copy)
                                             }
-                                            if keepRow.emptyBody == true && fromRow.emptyBody != true
-                                                && keepRow.label.count > 35 && fromRow.label.count < keepRow.label.count
+                                            args["todoPlan"] = Array(cleaned.reversed())
+                                        }
+                                        if var rawReviews = args["identityReview"] as? [Object] {
+                                            for i in rawReviews.indices {
+                                                if let why = rawReviews[i]["reason"] as? String, why.count > 380 {
+                                                    rawReviews[i]["reason"] = String(why.prefix(380))
+                                                }
+                                            }
+                                            args["identityReview"] = rawReviews
+                                        }
+                                        submission["arguments"] = args
+                                    }
+                                    if let merges = args["merges"] as? [Object] {
+                                        for (i, item) in merges.enumerated() {
+                                            if let body = item["body"] as? String {
+                                                try OddotMCP.checkCleanProse(body, field: "merges[\(i)].body")
+                                            }
+                                            if DeepSeekHarness.isActive,
+                                               let keepID = item["keep"] as? String,
+                                               let keepRow = corpusByID[keepID]
                                             {
-                                                throw DreamInspector.Rejection("merges[\(i)]: Reverse merge detected — \(fromID) (\(fromRow.label)) has a cleaner canonical title and body than empty long-titled \(keepID); swap keep=\(fromID), from=\(keepID).")
+                                                let fromIDs = (item["from"] as? [String]) ?? (item["from"] as? String).map { [$0] } ?? []
+                                                for fromID in fromIDs {
+                                                    if stagedUpdIDs.contains(fromID) {
+                                                        throw DreamInspector.Rejection("merges[\(i)]: \(fromID) also has a staged memory_update. Merge into keep=\(keepID) and discard the separate update on \(fromID), or remove \(fromID) from merges.from.")
+                                                    }
+                                                    guard let fromRow = corpusByID[fromID] else { continue }
+                                                    if fromRow.frozen != keepRow.frozen {
+                                                        throw DreamInspector.Rejection("merges[\(i)]: Do not mix frozen and active cards (\(fromID)/\(keepID)). Merge active+active or frozen+frozen only.")
+                                                    }
+                                                    if fromRow.source == "tasks" && keepRow.source == "tasks"
+                                                        && fromRow.isOpen == false && keepRow.isOpen != false
+                                                    {
+                                                        throw DreamInspector.Rejection("merges[\(i)]: Do not merge completed historical task \(fromID) into open task \(keepID). Keep historical closed tasks separate.")
+                                                    }
+                                                    if fromRow.source == "people" && keepRow.source == "people" {
+                                                        let combined = keepRow.body + " " + fromRow.body
+                                                        if combined.contains("未核实") || combined.contains("存疑") || combined.contains("待本人确认") {
+                                                            throw DreamInspector.Rejection("merges[\(i)]: Unverified person identity between \(fromID) (\(fromRow.label)) and \(keepID) (\(keepRow.label)). Never merge people cards while real-name correspondence is unverified.")
+                                                        }
+                                                    }
+                                                    if fromRow.paired == true && keepRow.paired != true {
+                                                        throw DreamInspector.Rejection("merges[\(i)]: \(fromID) is paired with an active to-do (keepWithTodo); swap keep/from so keep=\(fromID) and from=[\(keepID)].")
+                                                    }
+                                                    if keepRow.emptyBody == true && fromRow.emptyBody != true
+                                                        && keepRow.label.count > 35 && fromRow.label.count < keepRow.label.count
+                                                    {
+                                                        throw DreamInspector.Rejection("merges[\(i)]: Reverse merge detected — \(fromID) (\(fromRow.label)) has a cleaner canonical title and body than empty long-titled \(keepID); swap keep=\(fromID), from=[\(keepID)].")
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                if contract.kind == .report && DeepSeekHarness.isActive,
-                                   let args = submission["arguments"] as? Object,
-                                   let body = args["body"] as? String
-                                {
-                                    let count = body.trimmingCharacters(in: .whitespacesAndNewlines).count
-                                    if count > 560 {
-                                        throw DreamInspector.Rejection(
-                                            "body: 复盘当前 \(count) 字，超出 380–550 字上限。请压缩次要时间戳、重复背景与括号细枝末节，精简至 420–530 字内（保留开头一句、2–3 个叙事主题小标题及核心事实与待核项）后重新提交。"
-                                        )
+                                    if DeepSeekHarness.isActive, let dels = args["deletions"] as? [Object] {
+                                        for (i, item) in dels.enumerated() {
+                                            if let did = item["id"] as? String, stagedUpdIDs.contains(did) {
+                                                throw DreamInspector.Rejection("deletions[\(i)]: Card \(did) also has a staged memory_update. Drop \(did) from deletions or discard the update first.")
+                                            }
+                                        }
                                     }
                                 }
                                 if delta && DeepSeekHarness.isActive && !nudgedCoverage && deadlineNotice() == nil {
@@ -491,22 +537,51 @@ enum DreamHarness {
                                         let ctxCalls = inspector.receipt.calls["timeline_context"] ?? 0
                                         let evCalls = inspector.receipt.calls["evidence_get"] ?? 0
                                         let needsContext = stats.totalHighSignal <= 250 && inspector.receipt.readEvents.count < 140 && (ctxCalls < 4 || evCalls == 0)
-                                        if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.85) || needsContext {
+                                        if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.94) || needsContext {
                                             nudgedCoverage = true
                                             let remaining = try DreamHarness.json(stats.unreadBySource)
                                             var hint = "coverage_incomplete: High-signal coverage needs one more pass (\(stats.totalHighSignal - stats.totalUnread)/\(stats.totalHighSignal) deltas read, totalRead=\(inspector.receipt.readEvents.count), ctxCalls=\(ctxCalls), evGetCalls=\(evCalls), unread=\(remaining)). "
-                                            if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.85) {
-                                                hint += "Finish parallel timeline_search(scope=\"delta\", source=..., limit=48, offset=...) on unread sources. "
+                                            if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.94) {
+                                                hint += "Finish parallel timeline_search(scope=\"delta\", source=..., limit=48, offset=...) on unread sources until next_offset is exhausted. "
                                             }
                                             if needsContext {
-                                                hint += "Also expand pre-window history: call parallel timeline_context(id=sample_id, scope=\"topic\", radius=8) on active_conversations with pre_window_count>0 AND 1 batched evidence_get(ids=[...], limit=48) on historical citations of cards you plan to update, then call dream_complete."
+                                                hint += "Also expand pre-window history: call parallel timeline_context(id=sample_id, scope=\"topic\", radius=12) on active_conversations with pre_window_count>0 AND 1 batched evidence_get(ids=historical_citation_ids, limit=48), then call dream_complete."
                                             }
                                             throw DreamInspector.Rejection(hint)
                                         }
                                     }
                                 }
+                                if delta && DeepSeekHarness.isActive && !nudgedExtraction && deadlineNotice() == nil,
+                                   inspector.receipt.readEvents.count >= 400 && changes.stagedMemoryMutationCount <= 4
+                                {
+                                    nudgedExtraction = true
+                                    let momentsCount = ((submission["arguments"] as? Object)?["moments"] as? [Object])?.count ?? 0
+                                    throw DreamInspector.Rejection(
+                                        "extraction_thin: You read \(inspector.receipt.readEvents.count) events and logged \(momentsCount) moments, but only staged \(changes.stagedMemoryMutationCount) memory updates/creates. Re-check every substantive work/research/task/relationship thread in your moments against memory_catalog: call dream_changes to update matching existing cards, and if a substantive active project/research thread has no card in memory_catalog yet (due to time cutoff), create a concise card so it is not lost in moments alone, then resubmit dream_complete."
+                                    )
+                                }
+                                if delta && DeepSeekHarness.isActive && !nudgedMoments && deadlineNotice() == nil,
+                                   inspector.receipt.readEvents.count >= 25 && changes.stagedMemoryMutationCount >= 2,
+                                   ((submission["arguments"] as? Object)?["moments"] as? [Object] ?? []).isEmpty
+                                {
+                                    nudgedMoments = true
+                                    throw DreamInspector.Rejection(
+                                        "moments: This window staged \(changes.stagedMemoryMutationCount) memory changes across \(inspector.receipt.readEvents.count) read events, but moments is empty. Include 2–4 concise factual moments (with verified evidence IDs) capturing the latest state changes so downstream Daily Review stays accurate."
+                                    )
+                                }
                                 try inspector.validate(submission["arguments"] as? Object ?? [:],corpus:corpus)
                                 try data(inspector.receipt).write(to:path.appendingPathComponent("audit.json"),options:.atomic)
+                            }
+                            if contract.kind == .report && DeepSeekHarness.isActive,
+                               let args = submission["arguments"] as? Object,
+                               let body = args["body"] as? String
+                            {
+                                let count = body.trimmingCharacters(in: .whitespacesAndNewlines).count
+                                if count > 540 {
+                                    throw DreamInspector.Rejection(
+                                        "body: 复盘当前 \(count) 字，超出 380–540 字上限。请压缩次要时间戳、重复背景与括号细枝末节，精简至 420–525 字内（保留开头一句、2–3 个叙事主题小标题及核心事实与待核项）后重新提交。"
+                                    )
+                                }
                             }
                             var fetched = Set(inspector.receipt.readEvents)
                             if !delta { fetched.formUnion(contract.inherited?.values.map { $0 } ?? []) }
@@ -550,7 +625,23 @@ enum DreamHarness {
                                     {
                                         value["unread_high_signal_by_source"] = stats.unreadBySource
                                         value["unread_high_signal_total"] = stats.totalUnread
-                                        value["coverage_hint"] = "按 Wave 1（feishu/github/notion/calendar/just-press-record 等小体量高信号源 -> 立即 dream_changes 暂存）与 Wave 2（wechat-export 按 offset 并发分页全扫 + active_conversations 的 timeline_context）分波推进。"
+                                        value["coverage_hint"] = "按 Wave 1（feishu/github/notion/calendar/just-press-record 等小体量高信号源 -> 立即 dream_changes 暂存）与 Wave 2（wechat-export 按 offset 并发分页全扫至 next_offset 耗尽 + active_conversations 的 timeline_context）分波推进。"
+                                        if DeepSeekHarness.isActive && stats.totalHighSignal <= 250 {
+                                            let readSet = Set(inspector.receipt.readEvents)
+                                            var candRefs = [String]()
+                                            let priorityMems = allMems.filter { inspector.required.contains($0.id) || ($0.frozen != true && $0.isOpen != false) }
+                                            for row in priorityMems {
+                                                for ref in row.citations ?? [] where !readSet.contains(ref) {
+                                                    candRefs.append(ref)
+                                                }
+                                            }
+                                            if let validRefs = try? DreamDeltaReader.existingRefs(file: file, refs: candRefs, limit: 48),
+                                               !validRefs.isEmpty
+                                            {
+                                                value["historical_citation_ids"] = validRefs
+                                                value["small_window_history_hint"] = "小窗口增量较少，请同步核查历史脉络：① 对 active_conversations 中 pre_window_count>0 的核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=12)；② 用 1 次 evidence_get(ids=historical_citation_ids, limit=48) 批量复核活跃/必看卡的历史引证。"
+                                            }
+                                        }
                                     }
                                     if DeepSeekHarness.isActive,
                                        let convs = try? DreamDeltaReader.activeDeltaConversations(file: file, limit: 12),
@@ -558,7 +649,7 @@ enum DreamHarness {
                                     {
                                         value["active_conversations"] = convs
                                     }
-                                    // Surface ONLY truly tiny, low-evidence, absorbed state=4 stubs (never milestones/reports).
+                                    // Surface ONLY truly tiny, non-empty, low-evidence, absorbed state=4 stubs (never empty unlinked frozen snapshots or milestones/reports).
                                     let retireRows = corpus.filter { row in
                                         guard row.collection == "memory", row.source == "tasks",
                                               row.isOpen == false, row.paired != true,
@@ -567,7 +658,8 @@ enum DreamHarness {
                                         let bLen = row.bodyLength ?? 999
                                         let evCnt = row.evidenceCount ?? 99
                                         let lnkCnt = row.linkCount ?? 0
-                                        let isTinyAbsorbed = bLen <= 45 && evCnt <= 1 && lnkCnt >= 1
+                                        guard bLen >= 1 && lnkCnt >= 1 else { return false }
+                                        let isTinyAbsorbed = bLen <= 45 && evCnt <= 1
                                         let isOldFrozenStub = row.frozen == true && bLen <= 50 && evCnt == 0
                                         return isTinyAbsorbed || isOldFrozenStub
                                     }.sorted { a, b in
@@ -590,7 +682,7 @@ enum DreamHarness {
                                         value["retire_candidates"] = retire
                                         value["retire_candidates_hint"] = "以上仅为极短、低证据、已被主项目卡吸收的已完结(state=4)旧存根候选（已按证据最少与正文最短排序）。每轮通常只需审慎清理 0–5 张确实无独立检索价值的旧存根；凡研究评测/版本发布/近期交付或仍有跟进的完结卡一律保留，严禁大面积清空。"
                                     }
-                                    // Surface same-category same-frozen duplicate pairs (active+active & frozen+frozen) using title score + bigram containment + body overlap.
+                                    // Surface same-category same-frozen duplicate pairs (active+active & frozen+frozen) using title score + bigram containment + body overlap (excluding boilerplate people body matches).
                                     func titleBigrams(_ s: String) -> Set<String> {
                                         let chars = Array(s)
                                         guard chars.count >= 2 else { return [] }
@@ -608,7 +700,8 @@ enum DreamHarness {
                                             let b = allMems[j]
                                             guard a.source == b.source, a.frozen == b.frozen else { continue }
                                             if a.source == "tasks" && a.isOpen != b.isOpen { continue }
-                                            if a.source == "people" {
+                                            let isPeople = a.source == "people"
+                                            if isPeople {
                                                 let comb = a.body + " " + b.body
                                                 if comb.contains("未核实") || comb.contains("存疑") || comb.contains("待本人确认") { continue }
                                             }
@@ -617,11 +710,14 @@ enum DreamHarness {
                                             let sc = ka.score(kb)
                                             let gb = titleBigrams(kb.compact)
                                             let minG = min(ga.count, gb.count)
-                                            let titleContain = minG >= 3 ? Double(ga.intersection(gb).count) / Double(minG) : 0.0
-                                            let bodyOv = OddotMCP.overlapRatio(a.body, b.body)
+                                            let titleContain = (!isPeople && minG >= 3) ? Double(ga.intersection(gb).count) / Double(minG) : 0.0
+                                            let hasSubstantiveBody = (a.bodyLength ?? a.body.count) >= 25 && (b.bodyLength ?? b.body.count) >= 25
+                                            let bodyOv = (!isPeople && hasSubstantiveBody) ? OddotMCP.overlapRatio(a.body, b.body) : 0.0
                                             let bothFrozen = a.frozen == true && b.frozen == true
                                             let match: Bool
-                                            if bothFrozen {
+                                            if isPeople {
+                                                match = sc >= 75
+                                            } else if bothFrozen {
                                                 match = sc >= 72 || titleContain >= 0.65
                                             } else {
                                                 let isTask = a.source == "tasks"

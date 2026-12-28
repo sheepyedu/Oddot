@@ -327,78 +327,91 @@ enum DreamDeltaReader {
     static func unreadHighSignalDeltas(file: URL, readRefs: Set<String>) throws -> (
         unreadBySource: [String: Int], totalBySource: [String: Int], totalUnread: Int, totalHighSignal: Int
     ) {
-        var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(file.path, &db, flags, nil) == SQLITE_OK, let handle = db else {
-            if let db { sqlite3_close(db) }
-            throw MemoryTools.Issue.unavailable
-        }
-        defer { sqlite3_close(handle) }
-        var stmt: OpaquePointer?
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(handle, "SELECT source, ref FROM event WHERE is_delta=1", -1, &stmt, nil) == SQLITE_OK,
-              let s = stmt else { throw MemoryTools.Issue.unavailable }
-        var unreadBySource = [String: Int]()
-        var totalBySource = [String: Int]()
-        var totalUnread = 0
-        var totalHighSignal = 0
-        while sqlite3_step(s) == SQLITE_ROW {
-            let source = string(s, 0)
-            guard !lowSignalSources.contains(source) else { continue }
-            let ref = string(s, 1)
-            totalHighSignal += 1
-            totalBySource[source, default: 0] += 1
-            if !readRefs.contains(ref) {
-                totalUnread += 1
-                unreadBySource[source, default: 0] += 1
+        try MemoryTools.withReadOnlyDatabase(path: DreamDeltaIndex.physicalPath(file)) { handle in
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(handle, "SELECT source, ref FROM event WHERE is_delta=1", -1, &stmt, nil) == SQLITE_OK,
+                  let s = stmt else { throw MemoryTools.Issue.unavailable }
+            var unreadBySource = [String: Int]()
+            var totalBySource = [String: Int]()
+            var totalUnread = 0
+            var totalHighSignal = 0
+            while sqlite3_step(s) == SQLITE_ROW {
+                let source = string(s, 0)
+                guard !lowSignalSources.contains(source) else { continue }
+                let ref = string(s, 1)
+                totalHighSignal += 1
+                totalBySource[source, default: 0] += 1
+                if !readRefs.contains(ref) {
+                    totalUnread += 1
+                    unreadBySource[source, default: 0] += 1
+                }
             }
+            return (unreadBySource, totalBySource, totalUnread, totalHighSignal)
         }
-        return (unreadBySource, totalBySource, totalUnread, totalHighSignal)
+    }
+
+    static func existingRefs(file: URL, refs: [String], limit: Int = 48) throws -> [String] {
+        let unique = Array(NSOrderedSet(array: refs).compactMap { $0 as? String })
+        guard !unique.isEmpty else { return [] }
+        return try MemoryTools.withReadOnlyDatabase(path: DreamDeltaIndex.physicalPath(file)) { handle in
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(handle, "SELECT ref FROM event WHERE ref=? LIMIT 1", -1, &stmt, nil) == SQLITE_OK,
+                  let s = stmt else { throw MemoryTools.Issue.unavailable }
+            let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            var found = [String]()
+            for ref in unique {
+                sqlite3_reset(s)
+                sqlite3_clear_bindings(s)
+                guard sqlite3_bind_text(s, 1, ref, -1, copy) == SQLITE_OK else { continue }
+                if sqlite3_step(s) == SQLITE_ROW {
+                    found.append(ref)
+                    if found.count >= limit { break }
+                }
+            }
+            return found
+        }
     }
 
     static func activeDeltaConversations(file: URL, limit: Int = 12) throws -> [Object] {
-        var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(file.path, &db, flags, nil) == SQLITE_OK, let handle = db else {
-            if let db { sqlite3_close(db) }
-            throw MemoryTools.Issue.unavailable
+        try MemoryTools.withReadOnlyDatabase(path: DreamDeltaIndex.physicalPath(file)) { handle in
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            let sql = """
+                SELECT topic, source, max(label),
+                       sum(CASE WHEN is_delta=1 THEN 1 ELSE 0 END) AS delta_cnt,
+                       sum(CASE WHEN is_delta=0 THEN 1 ELSE 0 END) AS pre_cnt,
+                       min(CASE WHEN is_delta=1 THEN n END) AS first_n,
+                       max(CASE WHEN is_delta=1 THEN n END) AS last_n
+                FROM event
+                WHERE source NOT IN ('usage', 'apple-weather')
+                GROUP BY topic
+                HAVING delta_cnt > 0
+                ORDER BY delta_cnt DESC, pre_cnt DESC
+                LIMIT ?
+                """
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else {
+                throw MemoryTools.Issue.unavailable
+            }
+            sqlite3_bind_int(s, 1, Int32(max(1, min(limit, 24))))
+            var out = [Object]()
+            while sqlite3_step(s) == SQLITE_ROW {
+                let topicNum = number(s, 0)
+                let src = string(s, 1)
+                let label = String(string(s, 2).prefix(60))
+                let deltaCnt = number(s, 3)
+                let preCnt = number(s, 4)
+                let firstN = number(s, 5)
+                let lastN = number(s, 6)
+                out.append([
+                    "topic": "g\(topicNum)", "source": src, "label": label,
+                    "delta_count": deltaCnt, "pre_window_count": preCnt,
+                    "sample_id": "e\(firstN)", "latest_id": "e\(lastN)",
+                ])
+            }
+            return out
         }
-        defer { sqlite3_close(handle) }
-        var stmt: OpaquePointer?
-        defer { sqlite3_finalize(stmt) }
-        let sql = """
-            SELECT topic, source, max(label),
-                   sum(CASE WHEN is_delta=1 THEN 1 ELSE 0 END) AS delta_cnt,
-                   sum(CASE WHEN is_delta=0 THEN 1 ELSE 0 END) AS pre_cnt,
-                   min(CASE WHEN is_delta=1 THEN n END) AS first_n,
-                   max(CASE WHEN is_delta=1 THEN n END) AS last_n
-            FROM event
-            WHERE source NOT IN ('usage', 'apple-weather')
-            GROUP BY topic
-            HAVING delta_cnt > 0
-            ORDER BY delta_cnt DESC, pre_cnt DESC
-            LIMIT ?
-            """
-        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else {
-            throw MemoryTools.Issue.unavailable
-        }
-        sqlite3_bind_int(s, 1, Int32(max(1, min(limit, 24))))
-        var out = [Object]()
-        while sqlite3_step(s) == SQLITE_ROW {
-            let topicNum = number(s, 0)
-            let src = string(s, 1)
-            let label = String(string(s, 2).prefix(60))
-            let deltaCnt = number(s, 3)
-            let preCnt = number(s, 4)
-            let firstN = number(s, 5)
-            let lastN = number(s, 6)
-            out.append([
-                "topic": "g\(topicNum)", "source": src, "label": label,
-                "delta_count": deltaCnt, "pre_window_count": preCnt,
-                "sample_id": "e\(firstN)", "latest_id": "e\(lastN)",
-            ])
-        }
-        return out
     }
 
     private struct Reader {

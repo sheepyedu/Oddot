@@ -28,6 +28,7 @@ struct DreamCompletion {
         var verifiedCardVersions: [String: String]? = nil
         var supersededFrozenIDs: [String]? = nil
         var deepSeekMode: Bool? = nil
+        var currentHorizon: Date? = nil
     }
     struct Receipt: Codable {
         let key: String
@@ -323,6 +324,7 @@ struct DreamCompletion {
         deepReview: Bool = false, stage: DreamStage? = nil, discovery: FirstDreamRound? = nil,
         deltaMode: Bool? = nil, softDeadlineSeconds: Int? = nil, deltaRefs: [String]? = nil,
         verifiedCardVersions: [String: String]? = nil, supersededFrozenIDs: [String]? = nil,
+        currentHorizon: Date? = nil,
         deltaIndex: DreamDeltaIndex? = nil, allowed: () -> Bool,
         validate: (String, DreamTrace) throws -> T
     ) async throws -> T {
@@ -393,6 +395,7 @@ struct DreamCompletion {
             contract.deltaRefs = deltaRefs
             contract.verifiedCardVersions = verifiedCardVersions
             contract.supersededFrozenIDs = supersededFrozenIDs
+            contract.currentHorizon = currentHorizon
             if let writer=discovery?.writer {
                 contract.plan?.written=writer.catalog.map(\.id)
                 contract.plan?.batches=writer.batches.count
