@@ -27,6 +27,7 @@ struct DreamCompletion {
         var deltaRefs: [String]? = nil
         var verifiedCardVersions: [String: String]? = nil
         var supersededFrozenIDs: [String]? = nil
+        var deepSeekMode: Bool? = nil
     }
     struct Receipt: Codable {
         let key: String

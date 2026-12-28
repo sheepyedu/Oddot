@@ -176,6 +176,9 @@ enum DreamHarness {
         let contract = (try? Data(contentsOf: path.appendingPathComponent("contract.json"))).flatMap {
             try? JSONDecoder().decode(DreamCompletion.Contract.self, from: $0)
         }
+        if contract?.deepSeekMode == true {
+            setenv("ODDOT_DREAM_PROVIDER", "claude-deepseek", 1)
+        }
         var plan=contract?.plan
         let indexed = contract?.indexed == true
         let delta = contract?.deltaMode == true
@@ -305,6 +308,27 @@ enum DreamHarness {
                                 try saveActions(next, contract: contract, audit: inspector.receipt, exposed: exposed, to: stagedURL)
                             }
                             changes = next
+                            if delta && DeepSeekHarness.isActive && (value["needs_fix"] as? Int ?? 0) == 0 && deadlineNotice() == nil {
+                                let indexFile = path.resolvingSymlinksInPath().appendingPathComponent(DreamDeltaIndex.filename)
+                                if let stats = try? DreamDeltaReader.unreadHighSignalDeltas(
+                                    file: indexFile, readRefs: Set(inspector.receipt.readEvents)),
+                                   stats.totalHighSignal > 0
+                                {
+                                    let untouched = stats.totalBySource.filter { src, total in
+                                        total > 0 && (stats.unreadBySource[src] ?? 0) == total
+                                    }.keys.sorted()
+                                    let readRatio = Double(stats.totalHighSignal - stats.totalUnread) / Double(stats.totalHighSignal)
+                                    let ctxCalls = inspector.receipt.calls["timeline_context"] ?? 0
+                                    let evCalls = inspector.receipt.calls["evidence_get"] ?? 0
+                                    if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.88) {
+                                        let remaining = (try? DreamHarness.json(stats.unreadBySource)) ?? "{}"
+                                        value["coverage_warning"] = "尚有未读高信号增量 \(stats.totalUnread)/\(stats.totalHighSignal)（\(remaining)）。提交 dream_complete 前请按 source 并发分页扫完（limit=48, offset=0,48,96...，切勿只按零散 topic 抽查）。"
+                                    }
+                                    if stats.totalHighSignal <= 250 && inspector.receipt.readEvents.count < 150 && (ctxCalls < 4 || evCalls == 0) {
+                                        value["context_warning"] = "当前小窗口仅读 \(inspector.receipt.readEvents.count) 条（ctxCalls=\(ctxCalls), evGetCalls=\(evCalls)）。提交 dream_complete 前请对 active_conversations 中 pre_window_count>0 的 4–6 个核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=8)，并对拟更新历史卡的旧 citations 批量调用 1 次 evidence_get(ids=[...], limit=48)。"
+                                    }
+                                }
+                            }
                         } else if let active=plan,name=="memory_decide",active.review {
                             guard let action=p["arguments"] as? Object,let entries=action["decisions"] as? [Object] else{
                                 throw DreamInspector.Rejection("Use decisions with left, right, action and reason. Include body for merge.")
@@ -418,8 +442,8 @@ enum DreamHarness {
                                            let keepID = item["keep"] as? String, let fromID = item["from"] as? String,
                                            let keepRow = corpusByID[keepID], let fromRow = corpusByID[fromID]
                                         {
-                                            if fromRow.frozen == true || keepRow.frozen == true {
-                                                throw DreamInspector.Rejection("merges[\(i)]: Do not merge frozen archive cards (\(fromID)/\(keepID)). Only merge active cards.")
+                                            if fromRow.frozen != keepRow.frozen {
+                                                throw DreamInspector.Rejection("merges[\(i)]: Do not mix frozen and active cards (\(fromID)/\(keepID)). Merge active+active or frozen+frozen only.")
                                             }
                                             if fromRow.source == "tasks" && keepRow.source == "tasks"
                                                 && fromRow.isOpen == false && keepRow.isOpen != false
@@ -466,12 +490,12 @@ enum DreamHarness {
                                         let readRatio = Double(stats.totalHighSignal - stats.totalUnread) / Double(stats.totalHighSignal)
                                         let ctxCalls = inspector.receipt.calls["timeline_context"] ?? 0
                                         let evCalls = inspector.receipt.calls["evidence_get"] ?? 0
-                                        let needsContext = stats.totalHighSignal <= 250 && inspector.receipt.readEvents.count < 160 && (ctxCalls < 4 || evCalls == 0)
-                                        if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.90) || needsContext {
+                                        let needsContext = stats.totalHighSignal <= 250 && inspector.receipt.readEvents.count < 140 && (ctxCalls < 4 || evCalls == 0)
+                                        if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.85) || needsContext {
                                             nudgedCoverage = true
                                             let remaining = try DreamHarness.json(stats.unreadBySource)
                                             var hint = "coverage_incomplete: High-signal coverage needs one more pass (\(stats.totalHighSignal - stats.totalUnread)/\(stats.totalHighSignal) deltas read, totalRead=\(inspector.receipt.readEvents.count), ctxCalls=\(ctxCalls), evGetCalls=\(evCalls), unread=\(remaining)). "
-                                            if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.90) {
+                                            if !untouched.isEmpty || (stats.totalHighSignal <= 2000 && readRatio < 0.85) {
                                                 hint += "Finish parallel timeline_search(scope=\"delta\", source=..., limit=48, offset=...) on unread sources. "
                                             }
                                             if needsContext {
@@ -495,6 +519,10 @@ enum DreamHarness {
                                 let file = path.resolvingSymlinksInPath().appendingPathComponent(DreamDeltaIndex.filename)
                                 value = try DreamDeltaReader.query(file: file, method: method, args: args)
                                 if method == "timeline_overview" {
+                                    let allMems = corpus.filter { $0.collection == "memory" }
+                                    let memOffsets = stride(from: 0, to: allMems.count, by: 48).map { $0 }
+                                    value["memory_total"] = allMems.count
+                                    value["memory_page_offsets"] = memOffsets
                                     let missing = inspector.required.subtracting(inspector.inspected).sorted()
                                     if !missing.isEmpty {
                                         let memIDs = missing.filter { $0.hasPrefix("m") }
@@ -502,7 +530,19 @@ enum DreamHarness {
                                         value["required_cards"] = missing
                                         if !memIDs.isEmpty { value["required_memory_ids"] = memIDs }
                                         if !todoIDs.isEmpty { value["required_todo_ids"] = todoIDs }
-                                        value["required_cards_hint"] = "优先用 memory_lookup(ids=required_memory_ids, limit=48) 与 todo_lookup(limit=48) 一次性核查必看卡，或分页通览记忆库一次，切勿重复全库重读。"
+                                        value["required_cards_hint"] = "先用 1 轮并发 memory_lookup(offset=..., limit=48)（覆盖 memory_page_offsets 全部页）与 todo_lookup(limit=48) 通览全库一次，可同时覆盖 100% 必看卡与既有主卡且不重读；之后仅用 memory_catalog 定位 ID，切勿重复全库重读。"
+                                    }
+                                    if DeepSeekHarness.isActive {
+                                        let catalog: [String] = allMems.compactMap { row in
+                                            guard row.frozen != true else { return nil }
+                                            let cat = row.source ?? ""
+                                            let open = row.isOpen == false ? "closed" : "open"
+                                            return "\(row.id)|\(cat)|\(open)|\(String(row.label.prefix(48)))"
+                                        }
+                                        if !catalog.isEmpty {
+                                            value["memory_catalog"] = catalog
+                                            value["memory_catalog_hint"] = "全库活跃记忆卡目录（id|类别|状态|标题）。准备新建卡前先核对目录，凡已有主卡覆盖的主题请直接更新原卡，严禁重复建卡。"
+                                        }
                                     }
                                     if let stats = try? DreamDeltaReader.unreadHighSignalDeltas(
                                         file: file, readRefs: Set(inspector.receipt.readEvents)),
@@ -510,7 +550,7 @@ enum DreamHarness {
                                     {
                                         value["unread_high_signal_by_source"] = stats.unreadBySource
                                         value["unread_high_signal_total"] = stats.totalUnread
-                                        value["coverage_hint"] = "按 Wave 1（feishu/github/notion/calendar/just-press-record 等小体量高信号源 -> 立即 dream_changes 暂存）与 Wave 2（wechat-export 全扫 + active_conversations 的 timeline_context）分波推进。"
+                                        value["coverage_hint"] = "按 Wave 1（feishu/github/notion/calendar/just-press-record 等小体量高信号源 -> 立即 dream_changes 暂存）与 Wave 2（wechat-export 按 offset 并发分页全扫 + active_conversations 的 timeline_context）分波推进。"
                                     }
                                     if DeepSeekHarness.isActive,
                                        let convs = try? DreamDeltaReader.activeDeltaConversations(file: file, limit: 12),
@@ -519,55 +559,96 @@ enum DreamHarness {
                                         value["active_conversations"] = convs
                                     }
                                     // Surface ONLY truly tiny, low-evidence, absorbed state=4 stubs (never milestones/reports).
-                                    let retire: [Object] = corpus.compactMap { row in
+                                    let retireRows = corpus.filter { row in
                                         guard row.collection == "memory", row.source == "tasks",
                                               row.isOpen == false, row.paired != true,
                                               !row.body.contains("pinned")
-                                        else { return nil }
+                                        else { return false }
                                         let bLen = row.bodyLength ?? 999
                                         let evCnt = row.evidenceCount ?? 99
                                         let lnkCnt = row.linkCount ?? 0
                                         let isTinyAbsorbed = bLen <= 45 && evCnt <= 1 && lnkCnt >= 1
                                         let isOldFrozenStub = row.frozen == true && bLen <= 50 && evCnt == 0
-                                        guard isTinyAbsorbed || isOldFrozenStub else { return nil }
-                                        return [
+                                        return isTinyAbsorbed || isOldFrozenStub
+                                    }.sorted { a, b in
+                                        let fa = a.frozen == true ? 0 : 1
+                                        let fb = b.frozen == true ? 0 : 1
+                                        if fa != fb { return fa < fb }
+                                        let ea = a.evidenceCount ?? 99
+                                        let eb = b.evidenceCount ?? 99
+                                        if ea != eb { return ea < eb }
+                                        return (a.bodyLength ?? 999) < (b.bodyLength ?? 999)
+                                    }
+                                    let retire: [Object] = retireRows.prefix(6).map { row in
+                                        [
                                             "id": row.id, "title": String(row.label.prefix(80)),
                                             "frozen": row.frozen == true,
-                                            "body_len": bLen, "evidence_count": evCnt,
+                                            "body_len": row.bodyLength ?? 0, "evidence_count": row.evidenceCount ?? 0,
                                         ] as Object
                                     }
                                     if !retire.isEmpty {
-                                        value["retire_candidates"] = Array(retire.prefix(5))
-                                        value["retire_candidates_hint"] = "以上仅为极短、低证据、已被主项目卡吸收的已完结(state=4)旧存根候选。每轮通常只需审慎清理 0–4 张确实无独立检索价值的旧存根；凡涉及研究评测/版本发布/近期交付或仍有跟进的完结卡一律保留，严禁大面积清空。"
+                                        value["retire_candidates"] = retire
+                                        value["retire_candidates_hint"] = "以上仅为极短、低证据、已被主项目卡吸收的已完结(state=4)旧存根候选（已按证据最少与正文最短排序）。每轮通常只需审慎清理 0–5 张确实无独立检索价值的旧存根；凡研究评测/版本发布/近期交付或仍有跟进的完结卡一律保留，严禁大面积清空。"
                                     }
-                                    // Surface active-only same-openness duplicate pairs (never frozen archive cards).
-                                    let memRows = corpus.filter { $0.collection == "memory" && $0.frozen != true }
-                                    var dupPairs = [Object]()
-                                    for i in 0..<memRows.count {
-                                        let a = memRows[i]
+                                    // Surface same-category same-frozen duplicate pairs (active+active & frozen+frozen) using title score + bigram containment + body overlap.
+                                    func titleBigrams(_ s: String) -> Set<String> {
+                                        let chars = Array(s)
+                                        guard chars.count >= 2 else { return [] }
+                                        var out = Set<String>()
+                                        for k in 0..<(chars.count - 1) { out.insert(String(chars[k...(k + 1)])) }
+                                        return out
+                                    }
+                                    var scoredDups = [(rank: Double, obj: Object)]()
+                                    for i in 0..<allMems.count {
+                                        let a = allMems[i]
                                         let ka = MemoryMatch.Key(a.label)
                                         guard ka.compact.count >= 2 else { continue }
-                                        for j in (i + 1)..<memRows.count {
-                                            let b = memRows[j]
-                                            guard a.source == b.source else { continue }
+                                        let ga = titleBigrams(ka.compact)
+                                        for j in (i + 1)..<allMems.count {
+                                            let b = allMems[j]
+                                            guard a.source == b.source, a.frozen == b.frozen else { continue }
                                             if a.source == "tasks" && a.isOpen != b.isOpen { continue }
+                                            if a.source == "people" {
+                                                let comb = a.body + " " + b.body
+                                                if comb.contains("未核实") || comb.contains("存疑") || comb.contains("待本人确认") { continue }
+                                            }
                                             let kb = MemoryMatch.Key(b.label)
                                             guard kb.compact.count >= 2 else { continue }
                                             let sc = ka.score(kb)
-                                            let openTasks = a.source == "tasks" && a.isOpen != false && b.isOpen != false
-                                            if (openTasks && sc >= 62) || sc >= 78 {
-                                                dupPairs.append([
+                                            let gb = titleBigrams(kb.compact)
+                                            let minG = min(ga.count, gb.count)
+                                            let titleContain = minG >= 3 ? Double(ga.intersection(gb).count) / Double(minG) : 0.0
+                                            let bodyOv = OddotMCP.overlapRatio(a.body, b.body)
+                                            let bothFrozen = a.frozen == true && b.frozen == true
+                                            let match: Bool
+                                            if bothFrozen {
+                                                match = sc >= 72 || titleContain >= 0.65
+                                            } else {
+                                                let isTask = a.source == "tasks"
+                                                let isProject = a.source == "projects"
+                                                match = (isTask && sc >= 52)
+                                                    || (isProject && (sc >= 42 || titleContain >= 0.50))
+                                                    || titleContain >= 0.48
+                                                    || bodyOv >= 0.22
+                                            }
+                                            if match {
+                                                let rank = Double(sc) + titleContain * 40.0 + bodyOv * 60.0
+                                                var entry: Object = [
                                                     "left": a.id, "right": b.id, "score": sc,
                                                     "category": a.source ?? "",
                                                     "left_title": String(a.label.prefix(60)),
                                                     "right_title": String(b.label.prefix(60)),
                                                     "left_paired": a.paired == true, "right_paired": b.paired == true,
-                                                ] as Object)
+                                                ]
+                                                if bothFrozen { entry["both_frozen"] = true }
+                                                scoredDups.append((rank, entry))
                                             }
                                         }
                                     }
-                                    if !dupPairs.isEmpty {
-                                        value["duplicate_candidates"] = Array(dupPairs.prefix(8))
+                                    if !scoredDups.isEmpty {
+                                        let topDups = scoredDups.sorted { $0.rank > $1.rank }.prefix(10).map(\.obj)
+                                        value["duplicate_candidates"] = topDups
+                                        value["duplicate_candidates_hint"] = "以上为同类别同态重复候选卡（已排除跨态混并及未核实人物）。请核对正文：凡确认指向同一项目（含非冷冻的已归档旧项目快照并入主项目卡）、同一件事的同状态任务卡、或同一主题的两张冻结旧卡（both_frozen=true），请主动用 merges(keep, from, body, reason) 合并，优先保留绑定待办或标题简洁的主卡。"
                                     }
                                 } else {
                                     for row in value["items"] as? [Object] ?? [] {
@@ -898,7 +979,8 @@ enum DreamHarness {
                 atPath: dir.appendingPathComponent("corpus.json").path, contents: bytes,
                 attributes: [.posixPermissions: 0o600])
         else { throw WorkIssue.tooLarge }
-        if let contract {
+        if var contract {
+            if DeepSeekHarness.isActive { contract.deepSeekMode = true }
             try JSONEncoder().encode(contract).write(
                 to: dir.appendingPathComponent("contract.json"), options: .atomic)
         }

@@ -87,18 +87,20 @@ def score_run(run_dir: pathlib.Path, codex_dir: pathlib.Path = CODEX_VERIFY) -> 
     # Check semantic coverage of Codex's key C1+C2 new topics & actionable commitments:
     # (1) Jarvis Mac/trial, (2) 专利交底书/杨天培, (3) LongWorkMem-Bench / S15 ablation,
     # (4) 王子欢 / 元旦游园 / 王昊退出 / 三餐二楼
-    all_changed_blob = "\n".join(
+    mem_changed_blob = "\n".join(
         [(after[m]["title"] + " " + after[m]["body"]) for m in (R["ins"] | R["upd"]) if m in after]
-        + [t.get("text", "") for t in R["new_todos"]]
     )
+    all_changed_blob = mem_changed_blob + "\n" + "\n".join([t.get("text", "") for t in R["new_todos"]])
+    # Durable knowledge/project topics must live in a memory card (not merely an expired todo);
+    # wangzihuan_tables can live in memory or todo.
     key_topics = {
-        "jarvis_trial": ("Jarvis", "Mac", "首版", "试用", "0.99"),
-        "patent_3w": ("专利交底书", "杨天培"),
-        "longworkmem": ("LongWorkMem", "消融", "FBC", "ICML", "S15"),
-        "wangzihuan_tables": ("王子欢", "搬桌", "王昊", "三餐二楼"),
+        "jarvis_trial": (("Jarvis", "Mac", "首版", "试用", "0.99"), mem_changed_blob),
+        "patent_3w": (("专利交底书", "杨天培"), mem_changed_blob),
+        "longworkmem": (("LongWorkMem", "消融", "FBC", "ICML", "S15"), mem_changed_blob),
+        "wangzihuan_tables": (("王子欢", "搬桌", "王昊", "三餐二楼"), all_changed_blob),
     }
     topics_hit = {
-        k: any(tok.lower() in all_changed_blob.lower() for tok in toks) for k, toks in key_topics.items()
+        k: any(tok.lower() in blob.lower() for tok in toks) for k, (toks, blob) in key_topics.items()
     }
     venue_fix_hit = "三餐二楼" in all_changed_blob
     todo_blob = " ".join(t.get("text", "") for t in R["new_todos"])

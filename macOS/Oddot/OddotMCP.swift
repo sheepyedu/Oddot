@@ -208,6 +208,12 @@ enum OddotMCP {
         let union = sa.union(sb).count
         return union > 0 ? Double(inter) / Double(union) : 0
     }
+    static func containmentRatio(_ a: String, _ b: String) -> Double {
+        let sa = trigrams(a), sb = trigrams(b)
+        let denom = min(sa.count, sb.count)
+        guard denom >= 6 else { return 0 }
+        return Double(sa.intersection(sb).count) / Double(denom)
+    }
     static let personalSources: Set<String> = ["wechat-export", "wechat", "just-press-record", "feishu", "messages", "whatsapp"]
     static func checkCleanProse(_ text: String, field: String) throws {
         let forbiddenTokens = [
@@ -297,7 +303,13 @@ struct DreamActions {
                 if let k = args["discard"] as? String { entries.removeAll { $0.key == k } }
                 return ["pending": entries.map { ["key": $0.key, "tool": $0.name, "arguments": $0.value] as Object }]
             }
-            guard Set(args.keys).isSubset(of: OddotMCP.writes), args.values.allSatisfy({ $0 is [Any] }) else {
+            var normalizedArgs = args
+            if DeepSeekHarness.isActive && Set(args.keys).isSubset(of: OddotMCP.writes) {
+                for (k, v) in args where v is Object {
+                    normalizedArgs[k] = [v]
+                }
+            }
+            guard Set(normalizedArgs.keys).isSubset(of: OddotMCP.writes), normalizedArgs.values.allSatisfy({ $0 is [Any] }) else {
                 throw Reject(
                     "Use an array per operation, e.g. memory_update: [{id, appendBody, evidence}]. Use discard separately."
                 )
@@ -305,7 +317,7 @@ struct DreamActions {
             var results = [Object]()
             var failures = 0
             for operation in OddotMCP.writes {
-                guard let rows = args[operation] as? [Any] else { continue }
+                guard let rows = normalizedArgs[operation] as? [Any] else { continue }
                 for (index, raw) in rows.enumerated() {
                     var row: Object = ["tool": operation, "index": index]
                     do {
@@ -435,13 +447,17 @@ struct DreamActions {
                     let newCombined = newTitle + " " + body
                     // Prevent creating a duplicate card whose prose repeats an existing or staged card.
                     for item in corpus where item.collection == "memory" && item.frozen != true {
-                        if OddotMCP.overlapRatio(body, item.body) >= 0.26 || OddotMCP.overlapRatio(newCombined, item.label + " " + item.body) >= 0.28 {
+                        if OddotMCP.overlapRatio(body, item.body) >= 0.26
+                            || OddotMCP.overlapRatio(newCombined, item.label + " " + item.body) >= 0.28
+                            || OddotMCP.containmentRatio(body, item.body) >= 0.45
+                        {
                             throw Reject("body: Overlaps heavily with existing card \(item.id) (\(item.label)). Update that existing card instead of creating a duplicate.")
                         }
                     }
                     for entry in entries where entry.name == "memory_update" || entry.name == "memory_create" {
                         if let stagedBody = (entry.value["body"] ?? entry.value["appendBody"]) as? String,
                            OddotMCP.overlapRatio(body, stagedBody) >= 0.24
+                            || OddotMCP.containmentRatio(body, stagedBody) >= 0.40
                         {
                             let label = (entry.value["id"] ?? entry.value["title"]) as? String ?? "staged card"
                             throw Reject("body: Repeats prose already staged on \(label). Keep one canonical home per topic.")
