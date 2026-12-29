@@ -143,8 +143,8 @@ import SwiftUI
             guard access == .full, text == confirmedEdit, !Self.isSuggestion(text)
             else { return }
         }
-        guard app.account?.signedIn != false else {
-            app.showLogin = true
+        guard app.homeProviderReady else {
+            app.openHomeProviderSetup()
             return
         }
         guard app.assistantLibrary === memory, !memory.error, !app.storageProblem else {
@@ -161,7 +161,7 @@ import SwiftUI
         #if ODDOT_MEMORY_TEST
             client.fixture = root
         #endif
-        let turn = Entry(user: true, text: text, scope: access.rawValue)
+        let turn = Entry(user: true, text: text, scope: access.rawValue, provider: client.executedProvider, model: client.executedModel, providerDestination: client.deepSeek?.destination)
         let old = entries(access)
         guard let prompt = try? client.prompt(question: text, history: old, attachments: [], english: app.english)
         else {
@@ -213,7 +213,7 @@ import SwiftUI
                 guard !Task.isCancelled, active() else { return }
                 let answer = Entry(
                     user: false, text: reply.text, scope: access.rawValue, tools: reply.tools,
-                    activity: stream.finish())
+                    provider: client.executedProvider, model: client.executedModel, providerDestination: client.deepSeek?.destination, activity: stream.finish())
                 self.history[access.rawValue] = old + [turn, answer]
                 self.edits[access.rawValue] = ""
                 do { try self.save(self.history) } catch { self.issue = .unsaved }

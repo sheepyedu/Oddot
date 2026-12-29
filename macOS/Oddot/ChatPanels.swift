@@ -11,6 +11,7 @@ extension WorkSession {
         removeFiles(accepted, cleanup: false)
     }
     func presentCommand(_ id: String) -> Bool {
+        if usesSettingsModel && (!ChatCommand.homeAllowed(id) || ["usage", "login"].contains(id)) { return false }
         switch id {
         case "model", "speed", "effort": panel = .models
         case "usage", "login": panel = .usage
@@ -52,6 +53,8 @@ private struct ChatDialogs: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(item: $work.panel, onDismiss: { work.requestFocus() }) { panel in
             switch panel {
+            case .models where work.usesSettingsModel, .usage where work.usesSettingsModel:
+                Button(app.t("模型与 API", "Model & API")) { work.panel = nil; app.openHomeProviderSetup() }.padding()
             case .models:
                 if work.configurationLocked {
                     ConversationSettingsDetail(work: work, en: app.english)
@@ -88,7 +91,7 @@ private struct ChatToolSheet: View {
             HStack {
                 Text("/" + panel.rawValue).font(.system(.title3, design: .monospaced, weight: .semibold))
                     .foregroundStyle(Aizuri.ink)
-                Text(work.agent.title).foregroundStyle(.secondary)
+                Text(work.usesSettingsModel ? app.homeProviderDestination : work.agent.title).foregroundStyle(.secondary)
                 Spacer()
                 Button(t("完成", "Done")) { dismiss() }.buttonStyle(ConnectorPrimary()).keyboardShortcut(.defaultAction).onExitCommand { dismiss() }
             }
@@ -108,7 +111,7 @@ private struct ChatToolSheet: View {
                             }.buttonStyle(.plain).disabled(work.active)
                         }
                     case .context:
-                        Text(work.modelName).font(.headline)
+                        Text(work.usesSettingsModel ? app.homeProviderDestination : work.modelName).font(.headline)
                         Text(work.folder?.path ?? "—").textSelection(.enabled)
                         Text(t("本次附件", "Attachments") + " · \(work.files.count)")
                         ForEach(work.files, id: \.self) { url in Text(verbatim: url.lastPathComponent) }

@@ -1,6 +1,4 @@
 import Foundation
-import LocalAuthentication
-import Security
 
 /// Scheme 1 DeepSeek Harness: drives Oddot's Dreaming, Home, and lightweight
 /// assistant workflows through Claude Code CLI pointed at a DeepSeek / DSH
@@ -17,14 +15,10 @@ enum DeepSeekHarness {
     static var dreamToolPrefix: String { "mcp__\(dreamMCPServerName)__" }
     private static var scratchPrefix: String { OddotEdition.tempDirPrefix + (OddotEdition.isDeepSeek ? "-Claude-" : "-DeepSeek-") }
 
-    static let enabledKey = "oddot.deepseek.harness.enabled.v1"
-    static let baseURLKey = "oddot.deepseek.harness.baseURL.v1"
-    static let modelKey = "oddot.deepseek.harness.model.v1"
-    static let modeKey = "oddot.deepseek.harness.mode.v1"  // "dsh" or "custom"
     // Keep the pre-edition Codex account. The other installation must not
     // silently reuse that credential when no provider has been selected.
     static let keychainService = OddotEdition.keychainPrefix + (OddotEdition.isDeepSeek ? ".harness.v1" : ".deepseek.harness")
-    private static let keychainAccount = "default"
+
 
     struct Config: Sendable {
         let baseURL: String
@@ -33,6 +27,23 @@ enum DeepSeekHarness {
         let tunedPrompt: Bool
         let source: String
         var wireFormat: DeepSeekWireFormat = .anthropicMessages
+        var profileID: UUID?
+        var profileName: String?
+        var credentialRevision: UUID?
+
+        var destination: String {
+            let url = URLComponents(string: baseURL)
+            let host = (url?.host ?? "") + (url?.port.map { ":\($0)" } ?? "")
+            return [profileName ?? source, host, model].joined(separator: " · ")
+        }
+        var routeDigest: String {
+            let identity = [source, profileID?.uuidString ?? "", (try? wireFormat.base(baseURL)) ?? "",
+                            wireFormat.rawValue, model, credentialRevision?.uuidString ?? ""]
+            return DreamCompletion.digest((try? JSONEncoder().encode(identity)) ?? Data())
+        }
+        var stillSelected: Bool {
+            source != "profile" || DeepSeekHarness.interactiveConfig?.routeDigest == routeDigest
+        }
 
         func routed(through bridge: DeepSeekProtocolBridge?) -> Self {
             guard let bridge else { return self }
@@ -40,112 +51,64 @@ enum DeepSeekHarness {
         }
     }
 
+    private static var benchmark: Bool {
+        #if ODDOT_MEMORY_TEST
+        return true
+        #else
+        return ProcessInfo.processInfo.environment["ODDOT_DEEPSEEK_BENCHMARK"] == "1"
+        #endif
+    }
     static var isActive: Bool {
-        let env = ProcessInfo.processInfo.environment
-        if let raw = env["ODDOT_DREAM_PROVIDER"]?.lowercased() {
+        if benchmark, let raw = ProcessInfo.processInfo.environment["ODDOT_DREAM_PROVIDER"]?.lowercased() {
             return raw == "claude-deepseek" || raw == "deepseek"
         }
-        return OddotEdition.isDeepSeek || UserDefaults.standard.bool(forKey: enabledKey)
+        return OddotEdition.isDeepSeek
     }
-
-    static var isConfigured: Bool {
-        (try? resolveConfig()) != nil
+    static var claudePath: String? {
+        guard let path = WorkBridge.resolve("claude"), WorkBridge.executable(path) else { return nil }
+        return path
     }
-
-    static var activeModel: String {
-        (try? resolveConfig().model) ?? defaultModel1214
+    static var interactiveConfig: Config? {
+        guard OddotEdition.isDeepSeek, let (profile, raw) = try? DeepSeekProviderStore.shared.activeCredentials(),
+              let key = DeepSeekProviderStore.usableKey(raw), WorkOptions.valid(profile.model),
+              let base = try? profile.wireFormat.base(profile.baseURL) else { return nil }
+        return Config(baseURL: base, apiKey: key, model: profile.model, tunedPrompt: true,
+                      source: "profile", wireFormat: profile.wireFormat, profileID: profile.id,
+                      profileName: profile.name, credentialRevision: profile.credentialRevision)
     }
-
-    /// Save user-supplied DeepSeek API credentials into Keychain + UserDefaults.
-    static func saveCustom(baseURL: String, apiKey: String, model: String) throws {
-        let cleanURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanURL.isEmpty, !cleanKey.isEmpty, !cleanModel.isEmpty else {
-            throw WorkIssue.authorization
+    // Inherit the approved destination through asynchronous hooks, retries and MCP preparation.
+    @TaskLocal static var authorizedRoute: Config?
+    static func checkedRoute() throws -> Config {
+        if let route = authorizedRoute {
+            guard route.stillSelected else { throw WorkIssue.authorization }
+            return route
         }
-        #if ODDOT_MEMORY_TEST || ODDOT_SANDBOX
-        try DeepSeekProviderStore.shared.save(.init(name: "DeepSeek", baseURL: cleanURL, wireFormat: .anthropicMessages,
-                                                  keySource: .custom, model: cleanModel), apiKey: cleanKey, activate: true)
-        #else
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-        ]
-        let payload = [kSecValueData as String: Data(cleanKey.utf8)]
-        var status = SecItemUpdate(query as CFDictionary, payload as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(query.merging(payload) { _, v in v } as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw WorkIssue.authorization }
-        #endif
-        UserDefaults.standard.set(cleanURL, forKey: baseURLKey)
-        UserDefaults.standard.set(cleanModel, forKey: modelKey)
-        UserDefaults.standard.set("custom", forKey: modeKey)
-        UserDefaults.standard.set(true, forKey: enabledKey)
+        return try resolveConfig()
     }
-
-    private static func readKeychainKey() -> String? {
-        #if ODDOT_MEMORY_TEST || ODDOT_SANDBOX
-        return nil
-        #else
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecUseAuthenticationContext as String: context,
-            kSecReturnData as String: true,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let key = String(data: data, encoding: .utf8), !key.isEmpty
-        else { return nil }
-        return key
-        #endif
-    }
-
-    /// Read VOLCENGINE_API_KEY from local DeepSeek Harness (~/.dsh/.credentials.yaml)
-    /// when running in default DSH API mode. Never logs or returns raw file content.
-    private static func readDSHCredentialKey() -> String? {
-        guard let home = DeepSeekProviderStore.localHome else { return nil }
-        return DeepSeekProviderStore.usableKey(DeepSeekProviderStore.dshValues(home: home)["VOLCENGINE_API_KEY"])
-    }
+    static var isInteractiveReady: Bool { interactiveConfig != nil && claudePath != nil }
+    static var isConfigured: Bool { (try? resolveConfig()) != nil }
+    static var activeModel: String { (try? resolveConfig().model) ?? defaultModel1214 }
 
     static func resolveConfig() throws -> Config {
         let env = ProcessInfo.processInfo.environment
-        let tuned = env["ODDOT_DEEPSEEK_PROMPT_MODE"]?.lowercased() != "original"
-        let base = (env["ODDOT_DEEPSEEK_BASE_URL"] ?? UserDefaults.standard.string(forKey: baseURLKey) ?? defaultAnthropicBaseURL)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = (env["ODDOT_DEEPSEEK_MODEL"] ?? UserDefaults.standard.string(forKey: modelKey) ?? defaultModel1214)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let envKey = env["ODDOT_DEEPSEEK_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envKey.isEmpty {
-            return Config(baseURL: base, apiKey: envKey, model: model, tunedPrompt: tuned, source: "env")
-        }
-        if OddotEdition.isDeepSeek {
-            do {
-                if let (profile, key) = try DeepSeekProviderStore.shared.activeCredentials() {
-                    return Config(baseURL: profile.baseURL, apiKey: key, model: profile.model,
-                                  tunedPrompt: tuned, source: "profile", wireFormat: profile.wireFormat)
+        if benchmark {
+            let tuned = env["ODDOT_DEEPSEEK_PROMPT_MODE"]?.lowercased() != "original"
+            if let key = DeepSeekProviderStore.usableKey(env["ODDOT_DEEPSEEK_API_KEY"]) {
+                let base = try DeepSeekWireFormat.anthropicMessages.base(env["ODDOT_DEEPSEEK_BASE_URL"] ?? defaultAnthropicBaseURL)
+                return Config(baseURL: base, apiKey: key, model: env["ODDOT_DEEPSEEK_MODEL"] ?? defaultModel1214,
+                              tunedPrompt: tuned, source: "env")
+            }
+            if env["ODDOT_DEEPSEEK_USE_DSH"] == "1", let home = DeepSeekProviderStore.localHome {
+                let values = DeepSeekProviderStore.dshValues(home: home)
+                if let key = DeepSeekProviderStore.usableKey(values["VOLCENGINE_API_KEY"]) {
+                    let base = try DeepSeekWireFormat.anthropicMessages.base(values["VOLCENGINE_BASE_URL"] ?? defaultAnthropicBaseURL)
+                    return Config(baseURL: base, apiKey: key, model: values["VOLCENGINE_MODEL"] ?? defaultModel1214,
+                                  tunedPrompt: tuned, source: "dsh")
                 }
-            } catch {
-                // A locked or missing profile credential must not silently route to another provider.
-                throw WorkIssue.authorization
             }
         }
-        if let saved = readKeychainKey() {
-            return Config(baseURL: base, apiKey: saved, model: model, tunedPrompt: tuned, source: "keychain")
-        }
-        if env["ODDOT_DEEPSEEK_USE_DSH"] == "1" || UserDefaults.standard.string(forKey: modeKey) == "dsh" || isActive,
-           let dshKey = readDSHCredentialKey()
-        {
-            return Config(baseURL: base, apiKey: dshKey, model: model, tunedPrompt: tuned, source: "dsh")
-        }
-        throw WorkIssue.authorization
+        guard let selected = interactiveConfig else { throw WorkIssue.authorization }
+        return selected
     }
 
     /// DeepSeek + Claude Code tuned system prompt. Replaces Claude Code's coding-agent
@@ -157,7 +120,7 @@ enum DeepSeekHarness {
                 ? """
                 You are Oddot's local daily/weekly review writer. You are NOT a coding assistant.
                 Only use the provided `\(dreamToolPrefix)*` tools (never attempt shell or file tools).
-                Write a crisp, natural, grounded review directly for the user (350–500 words) in second person ("you"):
+                Write a crisp, natural, grounded review directly for the user in second person ("you"). \(DreamHarness.ReviewPolicy(english: true).guidance)
                 - Open with 1 crisp sentence naming the single most notable thing that happened.
                 - Organize the body into 2–3 concrete event-themed sections (`## ...`) with short, readable prose paragraphs (avoid mechanical headings like "Verified Progress / Observations / Uncertain" and avoid long bullet dumps).
                 - NEVER expose internal memory/todo IDs (like `m1`, `m62`, `t3`) or write meta-logs about how many cards the memory store merged or created.
@@ -168,10 +131,10 @@ enum DeepSeekHarness {
                 你是奇异点（Oddot）的本地复盘撰写助手，不是代码开发助手。你只能使用已挂载的 `\(dreamToolPrefix)*` 工具，绝不要尝试任何终端或文件读写命令。
 
                 日报/复盘写作规范（直接面向用户本人阅读）：
-                1. **严格篇幅与自然精炼**：全文**严格控制在 400–520 字（含标点与标题绝不超过 550 字，超限会被系统拒收）**；每个小节写 2–3 句精华，省去琐碎时间戳和重复背景，用第二人称「你」像一位清醒克制的私人幕僚口头复盘。
+                1. **严格篇幅与自然精炼**：\(DreamHarness.ReviewPolicy(english: false).guidance)每个小节写 2–3 句精华，省去琐碎时间戳和重复背景，用第二人称「你」像一位清醒克制的私人幕僚口头复盘。
                 2. **叙事型主题小标题**：开头 1 句话点出今天最核心的一件事；主体按当天 **2–3 个真实事件主题**起具体小标题（例如 `## 返校与班务收尾`、`## 科研周报与项目讨论`），用凝练的自然段落叙述，**严禁**使用「有证据的进展」「观察」「仍不确定」这类工程模板标题，也不要堆砌冗长的项目符号清单。
                 3. **绝不泄露内部系统信息**：**严禁**在正文中出现内部编号（如 `m1`、`m62`、`t3`），也不要汇报「记忆库合并了几张卡、新增了几条待办」这类系统运维日志。
-                4. **有据可查、平台/主语/工作线严格自洽**：所有时间均以 `local_time`（北京时间）为准；提及微信群、飞书群时明确区分平台与群名，**绝不把微信群和飞书群混写成「同群」**；严格区分不同工作线的归属（例如科研实验/论文进展与个人工具/副业项目各自归属对应线程，切勿张冠李戴）以及动作主语（谁赴约、谁出发/离开、哪笔款项对应哪个项目，避免指代歧义）；全文控制在 **420–525 字** 内，提交前核对时间线前后自洽。来源缺口在末尾一句如实说明即可。
+                4. **有据可查、平台/主语/工作线严格自洽**：所有时间均以 `local_time`（北京时间）为准；提及微信群、飞书群时明确区分平台与群名，**绝不把微信群和飞书群混写成「同群」**；严格区分不同工作线的归属（例如科研实验/论文进展与个人工具/副业项目各自归属对应线程，切勿张冠李戴）以及动作主语（谁赴约、谁出发/离开、哪笔款项对应哪个项目，避免指代歧义）；提交前核对时间线前后自洽。来源缺口在末尾一句如实说明即可。
                 5. **必须通过工具提交**：将完整 Markdown 复盘填入 `\(dreamToolPrefix)dream_complete` 的 `body` 参数提交，直到返回 `received: true` 后再简短确认结束。仅输出文字不会完成任务。
                 """
         }
@@ -483,6 +446,8 @@ enum DeepSeekHarness {
         {
             return WorkIssue.authorization
         }
+        if combined.contains("model_not_found") || combined.contains("invalid_model") || combined.contains("unknown model")
+            || combined.contains("provider http 404") { return WorkIssue.dshModel }
         if combined.contains("429") || combined.contains("rate_limit") || combined.contains("quota")
             || combined.contains("insufficient")
         {
@@ -509,10 +474,11 @@ enum DeepSeekHarness {
         contract: DreamCompletion.Contract?,
         delta: Bool,
         timeout: Double?,
+        english: Bool,
         makeTrace: () -> DreamTrace
     ) async throws -> DreamHarness.Reply {
-        guard let claudePath = WorkBridge.resolve("claude") else { throw DreamInterruption.startup }
-        let upstream = try resolveConfig()
+        guard let claudePath = Self.claudePath else { throw DreamInterruption.startup }
+        let upstream = try checkedRoute()
         let bridge = try await DeepSeekProtocolBridge.start(upstream)
         defer { bridge?.stop() }
         let config = upstream.routed(through: bridge)
@@ -544,7 +510,7 @@ enum DeepSeekHarness {
             "--allowedTools", "\(dreamToolPrefix)*",
         ]
         if config.tunedPrompt {
-            args += ["--system-prompt", systemPrompt(for: contract, delta: delta, english: OddotLanguage.english)]
+            args += ["--system-prompt", systemPrompt(for: contract, delta: delta, english: english)]
         }
 
         let env = childEnvironment(dir: dir, cfgDir: cfgDir, config: config, claudePath: claudePath)
@@ -569,6 +535,7 @@ enum DeepSeekHarness {
                     }
                 }
             } onCancel: {
+                bridge?.stop()
                 runner.abort(CancellationError())
             }
         } catch {
@@ -626,7 +593,7 @@ enum DeepSeekHarness {
     }
 
     static func runHomeChat(_ upstream: Config, driver: WorkRPC, arguments: [String], input: String, cwd: URL) async throws {
-        guard let claudePath = WorkBridge.resolve("claude") else { throw WorkIssue.notInstalled }
+        guard let claudePath = Self.claudePath else { throw WorkIssue.notInstalled }
         let bridge = try await DeepSeekProtocolBridge.start(upstream)
         defer { bridge?.stop() }
         let config = upstream.routed(through: bridge)
@@ -648,6 +615,7 @@ enum DeepSeekHarness {
                 }
             }
         } onCancel: {
+            bridge?.stop()
             runner.abort(CancellationError())
         }
         try Task.checkCancellation()
@@ -656,8 +624,8 @@ enum DeepSeekHarness {
 
     static func ask(prompt: String) async throws -> String {
         guard !prompt.isEmpty, prompt.utf8.count <= 512_000 else { throw WorkIssue.tooLarge }
-        guard let claudePath = WorkBridge.resolve("claude") else { throw WorkIssue.notInstalled }
-        let upstream = try resolveConfig()
+        guard let claudePath = Self.claudePath else { throw WorkIssue.notInstalled }
+        let upstream = try checkedRoute()
         let bridge = try await DeepSeekProtocolBridge.start(upstream)
         defer { bridge?.stop() }
         let config = upstream.routed(through: bridge)
@@ -698,6 +666,7 @@ enum DeepSeekHarness {
                 }
             }
         } onCancel: {
+            bridge?.stop()
             runner.abort(CancellationError())
         }
         try Task.checkCancellation()

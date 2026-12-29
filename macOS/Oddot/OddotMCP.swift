@@ -201,6 +201,67 @@ enum OddotMCP {
         }
         return out
     }
+    // Each posting and the candidate set per card are bounded, including when
+    // thousands of titles or bodies contain the same boilerplate.
+    static func duplicateCandidates(_ rows: [DreamRow]) -> [Object] {
+        guard DeepSeekHarness.isActive else { return [] }
+        struct Features {
+            let title: MemoryMatch.Key
+            let pairs: Set<String>
+            let body: Set<String>
+            let group: String
+        }
+        var features = [Features](), postings = [String: [Int]]()
+        var best = [(rank: Double, object: Object)]()
+        for (index, row) in rows.enumerated() {
+            let title = MemoryMatch.Key(row.label)
+            let chars = Array(title.compact)
+            let pairs = Set(zip(chars, chars.dropFirst()).map { String($0.0) + String($0.1) })
+            let people = row.source == "people"
+            let group = [row.source ?? "", String(describing: row.frozen),
+                         row.source == "tasks" ? String(describing: row.isOpen) : ""].joined(separator: "/") + "/"
+            let body = !people && row.frozen != true && (row.bodyLength ?? row.body.count) >= 25 ? trigrams(row.body) : []
+            features.append(Features(title: title, pairs: pairs, body: body, group: group))
+            guard chars.count >= 2, !(people && ["未核实", "存疑", "待本人确认"].contains(where: row.body.contains)) else { continue }
+            var votes = [Int: Int]()
+            func consider(_ term: String, weight: Int) {
+                for other in postings[term] ?? [] { votes[other, default: 0] += weight }
+                if postings[term]?.count == 4 { postings[term]?.removeFirst() }
+                postings[term, default: []].append(index)
+            }
+            consider(group + "=" + title.compact, weight: 10000)
+            for token in pairs { consider(group + "t" + token, weight: 8) }
+            for token in body { consider(group + "b" + token, weight: 1) }
+            let nearest = votes.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(8)
+            for (other, _) in nearest {
+                let prior = features[other], left = rows[other]
+                guard prior.group == group else { continue }
+                let score = prior.title.score(title)
+                let minimum = min(prior.pairs.count, pairs.count)
+                let containment = !people && minimum >= 3 ? Double(pairs.intersection(prior.pairs).count) / Double(minimum) : 0
+                let shared = body.intersection(prior.body).count
+                let overlap = Double(shared) / Double(max(1, body.count + prior.body.count - shared))
+                let match: Bool
+                if people { match = score >= 75 }
+                else if row.frozen == true { match = score >= 72 || containment >= 0.65 }
+                else {
+                    match = (row.source == "tasks" && score >= 52) || (row.source == "projects" && score >= 42)
+                        || containment >= 0.48 || overlap >= 0.22
+                }
+                let rank = Double(score) + containment * 40 + overlap * 60
+                guard match, best.count < 10 || rank > (best.last?.rank ?? 0) else { continue }
+                var item: Object = ["left": left.id, "right": row.id, "score": score, "category": row.source ?? "",
+                    "left_title": String(left.label.prefix(60)), "right_title": String(row.label.prefix(60)),
+                    "left_paired": left.paired == true, "right_paired": row.paired == true]
+                if row.frozen == true { item["both_frozen"] = true }
+                best.append((rank, item))
+                best.sort { $0.rank > $1.rank }
+                if best.count > 10 { best.removeLast() }
+            }
+        }
+        return best.map(\.object)
+    }
+
     static func overlapRatio(_ a: String, _ b: String) -> Double {
         let sa = trigrams(a), sb = trigrams(b)
         guard !sa.isEmpty, !sb.isEmpty else { return 0 }

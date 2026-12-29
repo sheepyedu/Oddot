@@ -597,9 +597,6 @@ enum WorkBridge {
     }
 
     static func ask(prompt: String, agent: WorkAgent = .codex, web: Bool = false) async throws -> String {
-        if DeepSeekHarness.isActive && agent == .codex {
-            return try await DeepSeekHarness.ask(prompt: prompt)
-        }
         #if ODDOT_SANDBOX
         let dir = SandboxRuntime.scratchDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-QA-" + UUID().uuidString)
         #else
@@ -635,7 +632,13 @@ enum WorkBridge {
         event: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         guard !prompt.isEmpty, prompt.utf8.count <= 512_000 else { throw WorkIssue.tooLarge }
-        let prompt = try await ModelInputHooks(assistant ? .assistant : .work, agent)?.apply(prompt) ?? prompt
+        let usesDeepSeek = assistant && agent == .codex && DeepSeekHarness.isActive
+        let route = usesDeepSeek ? try DeepSeekHarness.checkedRoute() : nil
+        let prompt = try await ModelInputHooks(assistant ? .assistant : .work, usesDeepSeek ? .claude : agent)?.apply(prompt) ?? prompt
+        if let route {
+            guard !web else { throw WorkIssue.failed }
+            return try await DeepSeekHarness.$authorizedRoute.withValue(route) { try await DeepSeekHarness.ask(prompt: prompt) }
+        }
         var command = arguments(agent, access: access, assistant: assistant)
         if assistant && web && agent == .codex, let i=command.firstIndex(of:"web_search=\"disabled\"") {
             command[i]="web_search=\"live\""

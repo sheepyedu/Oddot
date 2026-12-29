@@ -35,7 +35,7 @@ struct DreamFirstProgress: View {
     var body: some View {
         if let setup = app.firstDream, let days = setup.days, runtime.history.cursor == nil {
             VStack(alignment: .leading, spacing: 12) {
-                if !hideWaiting && (app.account?.signedIn != true || app.homeAccess != .full) {
+                if !hideWaiting && (!app.homeProviderReady || app.homeAccess != .full) {
                     DreamWelcomeCard(
                         connected: hub.items.filter { $0.dreamEnabled }.count, waiting: true,
                         onConnect: { app.navigate(.page(.connectors)) }, onStart: { _ in },
@@ -52,8 +52,8 @@ struct DreamFirstProgress: View {
                         : app.t("首次整理 · \(days) 天", "First pass · \(days) days"), systemImage: "moon.stars.fill")
                         .font(.headline).foregroundStyle(Aizuri.accent)
                     Spacer()
-                    if app.account?.signedIn != true {
-                        Button(app.t("登录 Codex", "Sign in to Codex")) { app.showLogin = true }
+                    if !app.homeProviderReady {
+                        Button(app.t("设置模型服务", "Set up model provider")) { app.openHomeProviderSetup() }
                     } else if app.homeAccess != .full {
                         Button(app.t("返回首页设置权限", "Change access on Home")) { app.mode = .chat }
                     } else if runtime.paused {

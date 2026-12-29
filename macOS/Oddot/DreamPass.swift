@@ -75,7 +75,10 @@ enum DreamPromptBudget {
         self.rows = rows
         self.history = history
         self.answer = answer
-        self.allowed = allowed
+        let stamp = app.dreamAccountStamp
+        self.allowed = {
+            allowed() && (!OddotEdition.isDeepSeek || replay || (app.dreamRouteAuthorized && app.dreamAccountStamp == stamp))
+        }
         // Only a historical replay is restricted to the simulated initial window.
         let initialOnly = replay && (firstWindow || stage == .initial)
         let prior = Set(
@@ -159,6 +162,14 @@ enum DreamPromptBudget {
     }
 
     func generate() async throws -> Draft {
+        let route = DeepSeekHarness.interactiveConfig
+        if OddotEdition.isDeepSeek && !replay {
+            guard let route, allowed(), route.routeDigest == app.dreamAccountStamp else { throw WorkIssue.authorization }
+        }
+        return try await DeepSeekHarness.$authorizedRoute.withValue(route) { try await generateOnRoute() }
+    }
+
+    private func generateOnRoute() async throws -> Draft {
         var index = [String: DreamEvidence]()
         var corpus = [DreamRow]()
         var lines = [String]()
@@ -850,13 +861,6 @@ extension DreamPass {
                                 && key.score(MemoryMatch.Key($0.title)) >= minScore
                         }
                         if let first = fuzzy.first { return (first, fuzzy.count == 1) }
-                        if cat == "tasks" || cat == "knowledge" {
-                            let cross = library.records.filter {
-                                !$0.isFrozen && ($0.category == .tasks || $0.category == .knowledge)
-                                    && key.score(MemoryMatch.Key($0.title)) >= 68
-                            }
-                            if let first = cross.first { return (first, cross.count == 1) }
-                        }
                     }
                     return nil
                 }()
@@ -880,9 +884,16 @@ extension DreamPass {
                 if stage == .late && DeepSeekHarness.isActive && (row.body.count + body.count + 2) > 280 {
                     let noteKey = (row.category == .projects || row.category == .life) ? "2" : "4"
                     var mergedFields = (patch["fields"] as? [String: String]) ?? [:]
-                    let prev = mergedFields[noteKey] ?? row.fields[noteKey] ?? ""
-                    let combined = prev.isEmpty ? body : (prev.contains(body) ? prev : prev + "；" + body)
-                    mergedFields[noteKey] = String(combined.prefix(400))
+                    var notes = [String]()
+                    for part in [row.fields[noteKey], mergedFields[noteKey], body].compactMap({ $0 })
+                        where !part.isEmpty && !notes.contains(where: { $0.contains(part) }) { notes.append(part) }
+                    let combined = notes.joined(separator: "；")
+                    if combined.count <= 400 { mergedFields[noteKey] = combined }
+                    else {
+                        // Preserve all new material in the body when the structured field is full.
+                        mergedFields[noteKey] = row.fields[noteKey]
+                        patch["appendBody"] = notes.dropFirst(row.fields[noteKey]?.isEmpty == false ? 1 : 0).joined(separator: "；")
+                    }
                     patch["fields"] = mergedFields
                 } else {
                     patch["appendBody"] = body

@@ -160,7 +160,8 @@ private final class VoicePipe: @unchecked Sendable {
     @Published var liveUserTranscript = ""
     @Published var liveAssistantText = ""
     @Published var statusDetail = ""
-    @Published var activeEngine: VoiceEngineKind = .codex
+    @Published var activeEngine: VoiceEngineKind = OddotEdition.isDeepSeek ? .local : .codex
+    private var voiceRoute: DeepSeekHarness.Config?
     @Published var activeChatID: UUID?
     @Published private(set) var turnChatID: UUID?
     @Published var liveChat: ChatFrame?
@@ -282,7 +283,7 @@ private final class VoicePipe: @unchecked Sendable {
         #if !ODDOT_MEMORY_TEST && !ODDOT_VOICE_CHECKS
         // The controller is created with the Home store. Defer launches until after
         // the first render and never open the microphone or a Codex thread on standby.
-        settings.$engine.combineLatest(settings.$codexVoice)
+        settings.$selectedEngine.combineLatest(settings.$codexVoice)
             .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 }
             .receive(on: DispatchQueue.main)
             .sink { [weak self] engine, _ in
@@ -342,6 +343,7 @@ private final class VoicePipe: @unchecked Sendable {
     }
 
     func warmUpIfIdle(engine: VoiceEngineKind) {
+        if OddotEdition.isDeepSeek && engine != .local { return }
         #if ODDOT_SANDBOX
         if SandboxRuntime.enabled { return }
         #endif
@@ -366,6 +368,7 @@ private final class VoicePipe: @unchecked Sendable {
     }
 
     private func launch(_ engine: VoiceEngineKind, warming: Bool = false, repair: Bool = false) throws -> VoicePipe {
+        guard !OddotEdition.isDeepSeek || engine == .local else { throw WorkIssue.authorization }
         guard let scripts = VoiceSettings.bundledScriptsDir else { throw WorkIssue.launch }
         let root = VoiceSettings.voiceSupportRoot.appendingPathComponent(engine == .local ? "local" : "codex-rt")
         var python = root.appendingPathComponent("venv/bin/python")
@@ -470,6 +473,8 @@ private final class VoicePipe: @unchecked Sendable {
             return
         }
         guard !active, app.chatID == nil || app.pending != app.chatID, app.mode == .chat, app.section == .oddot else { return }
+        voiceRoute = DeepSeekHarness.interactiveConfig
+        if OddotEdition.isDeepSeek && (voiceRoute == nil || !app.homeProviderReady) { app.openHomeProviderSetup(); return }
         #if ODDOT_SANDBOX
         if SandboxRuntime.enabled {
             do { try SandboxRuntime.shared.startVoice(app: app, memories: memory, engine: settings.engine) }
@@ -480,7 +485,7 @@ private final class VoicePipe: @unchecked Sendable {
         store = app
         library = memory
         let origin = app.chatID
-        activeEngine = settings.engine
+        activeEngine = OddotEdition.isDeepSeek ? .local : settings.engine
         access = app.effectiveHomeAccess
         activeChatID = app.activeChat?.id
         active = true
@@ -597,9 +602,10 @@ private final class VoicePipe: @unchecked Sendable {
         pipe = link
         var home = HomeChat(access: access, sources: ConnectorHub.shared.items.filter {
             $0.dreamEnabled && !$0.issue
-        }.map(\.id), directory: app.chatInput.folder ?? app.projectRoot)
+        }.map(\.id), directory: app.chatInput.folder ?? app.projectRoot, deepSeek: voiceRoute)
+        guard !OddotEdition.isDeepSeek || voiceRoute?.stillSelected == true else { throw WorkIssue.authorization }
         home.languageEnglish = app.english
-        home.provider = activeEngine == .codex ? .codex : app.chatInput.agent
+        home.provider = OddotEdition.isDeepSeek ? .claude : (activeEngine == .codex ? .codex : app.chatInput.agent)
         var options = app.chatInput.options
         if activeEngine == .codex {
             let preferred = settings.codexBackingModel
@@ -609,7 +615,7 @@ private final class VoicePipe: @unchecked Sendable {
         } else if home.provider == .codex {
             options = Self.localOptions(options, model: app.chatInput.currentModel)
         }
-        home.settings = options
+        home.settings = voiceRoute.map { WorkOptions(model: $0.model, effort: "", tier: "") } ?? options
         home.useEnvironment = activeEngine == .local && home.provider == .codex && !ConnectorAI.enabled
             && WorkDiscovery.shared.accounts[.codex]?.inheritedAPI == true
         #if ODDOT_MEMORY_TEST
@@ -974,7 +980,7 @@ private final class VoicePipe: @unchecked Sendable {
                 do { try channel.open() } catch { return }
                 self.channel = channel
                 let token = turn
-                let work = WorkChain(chat: id, question: row.id, app: app, session: .shared)
+                let work = WorkChain(chat: id, question: row.id, app: app, session: .shared, route: client?.deepSeek)
                 plan = work
                 service = Task { [weak self] in
                     await channel.serve(app: app, memories: library, work: work) { [weak self] in
@@ -1582,6 +1588,7 @@ private final class VoicePipe: @unchecked Sendable {
     }
 
     private func releaseSession() {
+        voiceRoute = nil
         let reconnect = audioReady && backendReady
         nativeFenced = false
         nativeHeard = false
@@ -1631,20 +1638,23 @@ private final class VoicePipe: @unchecked Sendable {
 
     private func append(_ row: Entry, chat index: Int, app: OddotStore) {
         var chat = app.desk.chats[index]
-        if chat.entries.isEmpty {
+        if let route = client?.deepSeek {
+            chat.configuration = ConversationConfiguration(.claude, .init(model: route.model, effort: "", tier: ""))
+        } else if chat.entries.isEmpty {
             chat.configuration = ConversationConfiguration(app.chatInput.agent, app.chatInput.options)
         }
         chat.archivedAt = nil
         chat.entries.append(row)
         app.desk.chats[index] = chat
-        if chat.entries.count == 1 { app.chatInput.bindConfiguration(chat.boundConfiguration) }
+        if chat.entries.count == 1 { app.chatInput.bindConfiguration(chat.homeConfiguration) }
     }
 
     private func makeVoiceEntry(user: Bool, text: String, activity: ChatActivity? = nil,
                                 interrupted: Bool = false) -> Entry {
         var entry = Entry(user: user, text: text, scope: access.rawValue, tools: activity?.completedTools,
-                          provider: client?.provider.rawValue ?? "codex",
-                          model: client?.settings?.model ?? settings.codexBackingModel, activity: activity)
+                          provider: client?.executedProvider ?? (OddotEdition.isDeepSeek ? "deepseek" : "codex"),
+                          model: client?.executedModel ?? (OddotEdition.isDeepSeek ? voiceRoute?.model : settings.codexBackingModel),
+                          providerDestination: client?.deepSeek?.destination, activity: activity)
         entry.voice = true
         entry.interrupted = interrupted ? true : nil
         return entry
@@ -1659,6 +1669,7 @@ private final class VoicePipe: @unchecked Sendable {
     // Substitute only the microphone and bridge. Keep the production turn lifecycle,
     // scoped ChatHost, ChatStream watcher and (for local speech) HomeChat.run.
     func openFixture(app: OddotStore, memory: MemoryStore, engine: VoiceEngineKind) throws {
+        guard !OddotEdition.isDeepSeek || engine == .local else { throw WorkIssue.authorization }
         precondition(!active && (app.chatID == nil || app.pending != app.chatID))
         store = app
         library = memory
@@ -1801,7 +1812,7 @@ private final class VoicePipe: @unchecked Sendable {
                     guard plan.accepts(app), let i = app.desk.chats.firstIndex(where: { $0.id == plan.chat }) else { return }
                     let delivered = plan.deliveredTickets
                     var row = Entry(user: false, text: reply.text, scope: HomeAccess.full.rawValue, tools: reply.tools,
-                                    provider: callback.provider.rawValue, model: callback.settings?.model,
+                                    provider: callback.executedProvider, model: callback.executedModel, providerDestination: callback.deepSeek?.destination,
                                     activity: reply.activity, workReceipts: delivered.isEmpty ? nil : delivered, team: reply.team)
                     row.voice = true
                     app.desk.chats[i].entries.append(row)

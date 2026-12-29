@@ -4,9 +4,20 @@ import Foundation
 enum ChatFailure: String, Codable, Sendable {
     case notInstalled, launch, authorization, timeout, tooLarge, declined, noAnswer, failed
     case dshCredentials, dshQuota, dshConnection, dshWorkspace, dshModel, dshPermission
-    case hookBlocked
-    init(_ error: Error) {
+    case hookBlocked, providerQuota, providerOffline, providerModel, claudeMissing, providerAuth
+    init(_ error: Error) { self.init(error, deepSeekHome: false) }
+    init(_ error: Error, deepSeekHome: Bool) {
         if error is ModelInputHooks.Blocked { self = .hookBlocked; return }
+        if deepSeekHome {
+            switch error {
+            case DreamInterruption.offline: self = .providerOffline; return
+            case DreamInterruption.quota, DreamInterruption.busy: self = .providerQuota; return
+            case WorkIssue.dshModel: self = .providerModel; return
+            case WorkIssue.notInstalled, DreamInterruption.startup: self = .claudeMissing; return
+            case WorkIssue.authorization: self = .providerAuth; return
+            default: break
+            }
+        }
         switch error as? WorkIssue {
         case .notInstalled: self = .notInstalled
         case .launch: self = .launch
@@ -32,6 +43,11 @@ enum ChatFailure: String, Codable, Sendable {
     }
     func message(_ en: Bool) -> String {
         switch self {
+        case .providerQuota: return en ? "Provider quota or rate limit reached. Check usage or retry later." : "模型服务额度不足或已限流，请检查用量或稍后重试。"
+        case .providerOffline: return en ? "Cannot reach the model provider. Check the endpoint and network." : "无法连接模型服务，请检查端点和网络。"
+        case .providerModel: return en ? "Check the selected model ID and access." : "请检查所选模型 ID 和访问权限。"
+        case .providerAuth: return en ? "Check the active profile and key in Model & API." : "请在「模型与 API」检查当前配置和密钥。"
+        case .claudeMissing: return en ? "Install Claude Code and make the claude CLI executable." : "请安装 Claude Code 并确保 claude 命令可执行。"
         case .authorization: return en ? "Check sign-in and permissions." : "请检查账号登录和访问权限。"
         case .launch: return en ? "The client could not start." : "客户端未能启动。"
         case .notInstalled: return en ? "Client not found." : "未找到所选客户端。"

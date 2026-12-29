@@ -67,6 +67,10 @@ struct ChatCommand: Identifiable, Hashable {
                                  with: "$1/\u{200b}", options: .regularExpression)
     }
 
+    static let lockedHomeCommands: Set<String> = ["model", "speed", "effort", "goal"]
+    static func homeAllowed(_ id: String) -> Bool {
+        !lockedHomeCommands.contains(aliases[id.lowercased()] ?? id.lowercased())
+    }
     static func palette(home: Bool, agent: WorkAgent) -> [Self] {
         var rows: [Self] = [
             .init("side", "在独立分支中提问，保留当前对话", "Ask a question in a separate branch", "arrow.triangle.branch", "问题"),
@@ -151,6 +155,10 @@ struct ChatCommand: Identifiable, Hashable {
             .init("connectors", "管理数据来源与授权", "Manage sources and permissions", "cable.connector"),
             .init("settings", "打开奇异点设置", "Open settings", "gearshape"),
         ]
+        if home && OddotEdition.isDeepSeek {
+            rows.removeAll { !homeAllowed($0.id) || ["usage", "login"].contains($0.id) }
+            rows += ["usage", "login"].map { .init($0, "打开模型与 API", "Open Model & API", "slider.horizontal.3") }
+        }
         return rows
     }
     static let aliases = [
@@ -259,7 +267,7 @@ extension WorkSession {
         let current=providerFolder==folder && providerCatalogAgent==agent ? providerCatalog : []
         let localSkills = remoteServerID == nil ? installedSkills : []
         return (ChatCommand.palette(home:homeEditor,agent:agent)+current+localSkills)
-            .filter{used.insert($0.id.lowercased()).inserted}
+            .filter{(!usesSettingsModel || ChatCommand.homeAllowed($0.id)) && used.insert($0.id.lowercased()).inserted}
     }
     var skillCatalog: [ChatCommand] { catalog.filter(\.skill) }
     func branch(into destination: WorkSession) {
@@ -278,6 +286,19 @@ extension WorkSession {
 }
 
 extension OddotStore {
+    func handleHomeProviderCommand(_ text: String) -> Bool {
+        guard OddotEdition.isDeepSeek,
+              let (name, _) = ChatCommand.parts(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        if name == "login" || name == "usage" {
+            draft = ""
+            openHomeProviderSetup()
+            return true
+        }
+        guard !ChatCommand.homeAllowed(name) else { return false }
+        flash(name == "goal" ? t("首页不支持持续目标。", "Persistent goals are unavailable in Home.")
+                             : t("请在「设置 → 模型与 API」选择首页模型。", "Choose the Home model in Settings → Model & API."))
+        return true
+    }
     func commandNavigation(_ name: String, _ rest: String) -> Bool {
         switch name {
         case "todo": tasks(rest)

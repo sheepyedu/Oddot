@@ -12,7 +12,7 @@ enum VoiceEngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .local: return en ? "Local Pulse" : "本地极速流"
         }
     }
-    var recommended: Bool { self == .codex }
+    var recommended: Bool { self == (OddotEdition.isDeepSeek ? .local : .codex) }
 
     func summary(_ en: Bool) -> String {
         switch self {
@@ -191,7 +191,14 @@ final class VoiceSettings: ObservableObject {
         static let speed = "oddot.voice.meloSpeed.v1"
     }
 
-    @Published var engine: VoiceEngineKind { didSet { defaults.set(engine.rawValue, forKey: Key.engine) } }
+    @Published private(set) var selectedEngine: VoiceEngineKind
+    var engine: VoiceEngineKind {
+        get { selectedEngine }
+        set {
+            selectedEngine = OddotEdition.isDeepSeek ? .local : newValue
+            defaults.set(selectedEngine.rawValue, forKey: Key.engine)
+        }
+    }
     @Published var codexVoice: String { didSet { defaults.set(codexVoice, forKey: Key.voice) } }
     @Published var codexBackingModel: String { didSet { defaults.set(codexBackingModel, forKey: Key.model) } }
     @Published var inputDeviceUID: String { didSet { defaults.set(inputDeviceUID, forKey: Key.input) } }
@@ -234,7 +241,7 @@ final class VoiceSettings: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        engine = defaults.string(forKey: Key.engine).flatMap(VoiceEngineKind.init(rawValue:)) ?? .codex
+        selectedEngine = OddotEdition.isDeepSeek ? .local : (defaults.string(forKey: Key.engine).flatMap(VoiceEngineKind.init(rawValue:)) ?? .codex)
         codexVoice = defaults.string(forKey: Key.voice) ?? "marin"
         codexBackingModel = defaults.string(forKey: Key.model) ?? "gpt-6.3-astra"
         inputDeviceUID = defaults.string(forKey: Key.input) ?? ""
@@ -313,7 +320,7 @@ final class VoiceSettings: ObservableObject {
     }
 
     func refreshCodexVoices() async {
-        guard let binary = WorkBridge.binary(.codex) else { return }
+        guard !OddotEdition.isDeepSeek, let binary = WorkBridge.binary(.codex) else { return }
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = ["app-server", "--listen", "stdio://"]
@@ -433,7 +440,7 @@ final class VoiceSettings: ObservableObject {
         checkingLocal = true
         defer { checkingLocal = false }
         await runLocal("--uninstall")
-        if engine == .local && !localReady { engine = .codex }
+        if !OddotEdition.isDeepSeek && engine == .local && !localReady { engine = .codex }
     }
 
     private struct Event: Decodable {

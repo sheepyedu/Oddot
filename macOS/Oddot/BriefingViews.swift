@@ -155,12 +155,12 @@ private struct BriefingPreview: View {
                 BriefingGlyph(symbol: "sparkles", color: Aizuri.accent)
                 Text(request.key.kind.name(app.english)).font(.title2.weight(.semibold))
                 Spacer()
-                Text("Codex").font(.callout).foregroundStyle(Aizuri.secondary)
+
             }
             Text(
                 app.t(
-                    "确认后将下方文本发给已登录的 Codex，生成结果保存在这台 Mac。",
-                    "Only the text below goes to your signed-in Codex account. The result stays on this Mac.")
+                    "确认后将下方文本发给 \(request.route?.destination ?? app.homeProviderDestination)，生成结果保存在这台 Mac。",
+                    "Only the text below goes to \(request.route?.destination ?? app.homeProviderDestination). The result stays on this Mac.")
             )
             .foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
             if replacing {
@@ -182,6 +182,11 @@ private struct BriefingPreview: View {
                 Button(app.t("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(QuietPill(compact: true))
                 Button(app.t("确认并发送", "Confirm and send")) {
                     dismiss()
+                    if OddotEdition.isDeepSeek && request.route?.stillSelected != true {
+                        app.flash(app.t("模型服务已变化，请重新预览确认。", "Provider changed. Review the preview again."))
+                        return
+                    }
+                    if !app.homeProviderReady { app.openHomeProviderSetup(); return }
                     BriefingStore.shared.start(request)
                 }.buttonStyle(SheetPrimary())
             }

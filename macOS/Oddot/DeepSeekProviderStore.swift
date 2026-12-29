@@ -38,7 +38,11 @@ enum DeepSeekWireFormat: String, Codable, CaseIterable, Identifiable, Sendable {
         else { throw DeepSeekProfileError.endpoint }
         if value.hasSuffix(route) { value.removeLast(route.count) }
         if self == .anthropicMessages && value.hasSuffix("/v1") { value.removeLast(3) }
-        return value
+        guard var canonical = URLComponents(string: value) else { throw DeepSeekProfileError.endpoint }
+        canonical.host = host.lowercased()
+        if canonical.port == (canonical.scheme == "https" ? 443 : 80) { canonical.port = nil }
+        guard let base = canonical.string else { throw DeepSeekProfileError.endpoint }
+        return base
     }
 
     func endpoint(_ raw: String) throws -> URL {
@@ -84,6 +88,19 @@ struct DeepSeekProviderProfile: Codable, Identifiable, Equatable, Sendable {
     var importedOrigin: String?
     var createdAt = Date()
     var updatedAt = Date()
+    // Opaque revision, unrelated to the credential bytes. Legacy records start at nil.
+    var credentialRevision: UUID?
+
+    mutating func selectWire(_ next: DeepSeekWireFormat) {
+        defer { wireFormat = next }
+        guard let presetID, let preset = DeepSeekPreset(rawValue: presetID), preset != .custom else { return }
+        func defaultURL(_ wire: DeepSeekWireFormat) -> String {
+            let ark = preset == .ark || preset == .responses
+            return (ark ? (wire == .anthropicMessages ? DeepSeekPreset.ark : .responses)
+                        : (wire == .anthropicMessages ? DeepSeekPreset.deepseek : .chat)).profile().baseURL
+        }
+        if baseURL == defaultURL(wireFormat) { baseURL = defaultURL(next) }
+    }
 }
 
 enum DeepSeekPreset: String, CaseIterable, Identifiable {
@@ -166,6 +183,8 @@ final class DeepSeekProviderStore: @unchecked Sendable {
     static let profileDefaults = UserDefaults.standard
     #endif
     static let shared = DeepSeekProviderStore()
+    static let changed = Notification.Name("OddotDeepSeekProviderChanged")
+    private func notify() { NotificationCenter.default.post(name: Self.changed, object: self) }
     static let service = OddotEdition.keychainPrefix + ".profiles.v1"
     static let metadataKey = "oddot.deepseek.profiles.v1"
     struct Snapshot: Codable, Sendable {
@@ -254,8 +273,9 @@ final class DeepSeekProviderStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func save(_ input: DeepSeekProviderProfile, apiKey: String? = nil, activate: Bool = false) throws -> DeepSeekProviderProfile {
-        try lock.withLock {
+    func save(_ input: DeepSeekProviderProfile, apiKey: String? = nil, activate: Bool = false,
+              importing: Bool = false) throws -> DeepSeekProviderProfile {
+        let saved = try lock.withLock { () -> DeepSeekProviderProfile in
             var profile = input
             profile.name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
             profile.model = input.model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -267,18 +287,27 @@ final class DeepSeekProviderStore: @unchecked Sendable {
                     .contains(where: { $0.contains(key) })
             else { throw DeepSeekProfileError.invalid }
             var state = load()
+            let firstManualProfile = state.profiles.isEmpty && !importing
+            if importing, let existing = state.profiles.first(where: {
+                $0.importedOrigin == profile.importedOrigin && $0.wireFormat == profile.wireFormat
+                    && (try? $0.wireFormat.base($0.baseURL)) == profile.baseURL && $0.model == profile.model
+            }) { return existing }
+            profile.credentialRevision = apiKey?.isEmpty == false ? UUID()
+                : state.profiles.first(where: { $0.id == profile.id })?.credentialRevision
             if let index = state.profiles.firstIndex(where: { $0.id == profile.id }) {
                 profile.createdAt = state.profiles[index].createdAt
                 state.profiles[index] = profile
             } else {
                 state.profiles.append(profile)
             }
-            if state.activeID == nil || activate { state.activeID = profile.id }
+            if firstManualProfile || activate { state.activeID = profile.id }
             let data = try JSONEncoder().encode(state)
             if apiKey?.isEmpty == false { try write(key, for: profile.id) }
             defaults.set(data, forKey: Self.metadataKey)
             return profile
         }
+        notify()
+        return saved
     }
     func activate(_ id: UUID) throws {
         try lock.withLock {
@@ -288,6 +317,7 @@ final class DeepSeekProviderStore: @unchecked Sendable {
             state.activeID = id
             defaults.set(try JSONEncoder().encode(state), forKey: Self.metadataKey)
         }
+        notify()
     }
     @discardableResult
     func duplicate(_ id: UUID, english: Bool = false) throws -> DeepSeekProviderProfile {
@@ -305,15 +335,20 @@ final class DeepSeekProviderStore: @unchecked Sendable {
             var state = load()
             guard let index = state.profiles.firstIndex(where: { $0.id == id }) else { throw DeepSeekProfileError.missing }
             state.profiles.remove(at: index)
-            if state.activeID == id { state.activeID = state.profiles.first?.id }
+            if state.activeID == id { state.activeID = nil }
             let data = try JSONEncoder().encode(state)
             try write(nil, for: id)
             defaults.set(data, forKey: Self.metadataKey)
         }
+        notify()
+    }
+    func alreadyImported(_ value: DiscoveredAPIConfig) -> Bool {
+        snapshot.profiles.contains { $0.importedOrigin == value.source && $0.wireFormat == value.wireFormat
+            && (try? $0.wireFormat.base($0.baseURL)) == value.baseURL && $0.model == value.model }
     }
     func importConfig(_ value: DiscoveredAPIConfig) throws {
         try save(.init(name: value.source, baseURL: value.baseURL, wireFormat: value.wireFormat,
-                       keySource: .imported, model: value.model, importedOrigin: value.source), apiKey: value.key)
+                       keySource: .imported, model: value.model, importedOrigin: value.source), apiKey: value.key, importing: true)
     }
 }
 
@@ -458,7 +493,7 @@ struct DeepSeekConnectionResult: Sendable {
     var passed: Bool { status == .success }
     func message(_ en: Bool) -> String {
         let summary = switch status {
-        case .success: en ? "Connected" : "连接成功"
+        case .success: en ? "API returned model text" : "API 已返回模型正文"
         case .authorization: en ? "Check key and permissions" : "认证失败，请检查密钥或权限"
         case .model: en ? "Check model ID and access" : "模型不可用，请检查模型 ID 和权限"
         case .network: en ? "Check network or timeout" : "网络异常或连接超时"
@@ -498,8 +533,26 @@ extension DeepSeekProviderStore {
                 if detail.contains("model") || detail.contains("模型") { return result(.model, http) }
                 return result([400, 404, 405, 422].contains(http) ? .endpoint : .response, http)
             }
-            let field = responses ? "output" : (profile.wireFormat == .openaiChat ? "choices" : "content")
-            return result(json?[field] is [Any] ? .success : .response, http)
+            typealias Object = [String: Any]
+            func nonempty(_ value: Any?) -> Bool {
+                (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            }
+            let valid: Bool
+            switch profile.wireFormat {
+            case .anthropicMessages:
+                valid = ["end_turn", "stop_sequence", "max_tokens"].contains(json?["stop_reason"] as? String ?? "")
+                    && (json?["content"] as? [Object])?.contains { $0["type"] as? String == "text" && nonempty($0["text"]) } == true
+            case .openaiResponses:
+                valid = json?["status"] as? String == "completed" && (json?["output"] as? [Object])?.contains {
+                    ($0["content"] as? [Object])?.contains { $0["type"] as? String == "output_text" && nonempty($0["text"]) } == true
+                } == true
+            case .openaiChat:
+                valid = (json?["choices"] as? [Object])?.contains {
+                    ["stop", "length"].contains($0["finish_reason"] as? String ?? "")
+                        && nonempty(($0["message"] as? Object)?["content"])
+                } == true
+            }
+            return result(valid ? .success : .response, http)
         } catch DeepSeekProfileError.endpoint { return result(.endpoint) }
         catch is DeepSeekProfileError { return result(.key) }
         catch { return result(.network) }

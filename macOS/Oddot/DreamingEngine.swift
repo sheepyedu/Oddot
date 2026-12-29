@@ -142,6 +142,7 @@ enum OddotModel {
             saved.status != "waiting" || saved.processed > 0 || !saved.seen.isEmpty
         {
             let authorization=try DreamSetup.load(home)
+            if OddotEdition.isDeepSeek && !replay { return authorization }
             if authorization.runID != nil || (authorization.stage == .deferred && saved.status != "completed") {return authorization}
             return DreamSetup(
                 stage: .authorized, days: DreamSetup.days(from: saved.start, to: saved.end), chosenAt: saved.end)
@@ -159,7 +160,7 @@ enum OddotModel {
         return choice
     }
     func startIfReady(app: OddotStore, memories: MemoryStore) {
-        guard app.homeAccess == .full, app.account?.signedIn == true, app.pending == nil,
+        guard app.homeAccess == .full, app.homeProviderReady, app.dreamRouteAuthorized, app.pending == nil,
             ConnectorHub.shared.lastRefresh != nil, !ConnectorHub.shared.refreshing,
             job == nil, clock() >= retryAfter
         else { return }
@@ -174,6 +175,9 @@ enum OddotModel {
     {
         guard app.homeAccess == .full else { throw MemoryTools.Issue.unavailable }
         try AssistantChannel.validate(name, args)
+        if OddotEdition.isDeepSeek && !replay && ["dream_first", "review_generate"].contains(name) {
+            guard app.homeProviderReady, app.dreamRouteAuthorized else { throw WorkIssue.authorization }
+        }
         if name == "review_generate" || name == "review_status" {
             return try review(name, args, app, memories, through: through)
         }
@@ -511,7 +515,7 @@ enum OddotModel {
         guard flock(lock,LOCK_EX | LOCK_NB)==0, job==nil else{throw DreamCompletion.Problem.busy}
         let history=try DreamHistory.read(home)
         var setup=try DreamSetup.load(home)
-        guard setup.runID != nil,setup.stage == .authorized, history.cursor != nil,
+        guard setup.runID != nil,setup.stage == .authorized, history.cursor != nil, app.dreamRouteAuthorized,
               app.homeAccess == .full,!library.error,!app.storageProblem,app.pending==nil,
               history.entries.last(where:{$0.stage == .initial})?.id==original.id,
               !scope.isEmpty,scope==loadSources().intersection(Set(setup.confirmedIDs ?? [])) else{
@@ -522,7 +526,7 @@ enum OddotModel {
         let root=sourceRoot ?? home.deletingLastPathComponent()
         let project=app.evidenceProject, sessions=sessionRoot
         setup.scopeRevision=DreamSetup.fingerprint(scope,root:home.deletingLastPathComponent())
-        setup.accountStamp=app.dreamAccountStamp
+        if !OddotEdition.isDeepSeek { setup.accountStamp=app.dreamAccountStamp }
         var state=Checkpoint(start:original.end.addingTimeInterval(-DreamSetup.span(30)),end:original.end)
         state.status="running"
         state.discovery=FirstDreamProgress()
@@ -911,6 +915,7 @@ enum OddotModel {
                 unchangedReviews[key] = prior.id
                 return response
             }
+            let approvedStamp = app.dreamAccountStamp
             unchangedReviews[key] = nil
             reviews.insert(key)
             Task {
@@ -920,7 +925,7 @@ enum OddotModel {
                         root: root, sources: sources, start: day, end: end, project: project, sessionRoot: sessionRoot
                     )
                 }.value
-                guard app.homeAccess == .full, loadSources() == sources, book.pages[key]?.id == oldPage else {
+                guard app.homeAccess == .full, app.dreamAccountStamp == approvedStamp, loadSources() == sources, book.pages[key]?.id == oldPage else {
                     return
                 }
                 guard let history = try? DreamHistory.read(app.home) else { return }
@@ -935,7 +940,7 @@ enum OddotModel {
                 let revisionCount = firstEdition ? 0 : (prior?.revisionCount ?? 0) + 1
                 let text = input.text
                 let permission: @MainActor () -> Bool = {
-                    app.homeAccess == .full && self.loadSources() == sources && self.book.pages[key]?.id == oldPage
+                    app.homeAccess == .full && app.dreamAccountStamp == approvedStamp && self.loadSources() == sources && self.book.pages[key]?.id == oldPage
                         && (through == nil
                             || !FileManager.default.fileExists(
                                 atPath: DreamHistory.file(app.home).deletingLastPathComponent()

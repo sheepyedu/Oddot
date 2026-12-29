@@ -108,7 +108,7 @@ struct DreamImports: Sendable {
     }
 
     private func stillAuthorized(_ sources: Set<String>, app: OddotStore) -> Bool {
-        guard !paused, app.homeAccess == .full, sources == engine.loadSources() else { return false }
+        guard !paused, app.dreamRouteAuthorized, app.homeAccess == .full, sources == engine.loadSources() else { return false }
         guard !activeChatScopes.isEmpty else { return true }
         let root = engine.sourceRoot ?? app.home.deletingLastPathComponent()
         return (!sources.contains("wechat") || WeChatSnapshot.permitted(root))
@@ -120,7 +120,15 @@ struct DreamImports: Sendable {
         self.hub = hub ?? .shared
     }
 
+    func cancelForProviderChange(_ app: OddotStore) {
+        guard profile == app.home else { return }
+        task?.cancel()
+        engine.job?.cancel()
+        lastTick = .distantPast
+    }
+
     func runNow(app: OddotStore, memories: MemoryStore) {
+        guard app.homeProviderReady else { app.openHomeProviderSetup(); return }
         if app.needsFirstDream { app.returnToFirstDream(); return }
         guard app.homeAccess == .full else {
             app.flash(app.t("请先在首页允许完全访问。", "Allow Full Access on Home first."))
@@ -188,8 +196,10 @@ struct DreamImports: Sendable {
 
     @Published private(set) var supplementing=false
     func supplement(_ original:DreamEntry,scope:Set<String>,app:OddotStore,library:MemoryStore) {
-        guard !paused,task==nil,engine.job==nil,app.account?.signedIn==true,app.homeAccess == .full else {
-            app.flash(app.t("请确认已登录、允许完全访问，并等待当前整理结束。","Sign in, allow Full Access and wait for the current run to finish."))
+        guard app.homeProviderReady else { app.openHomeProviderSetup(); return }
+        guard app.dreamRouteAuthorized else { app.returnToFirstDream(); return }
+        guard !paused,task==nil,engine.job==nil,app.homeAccess == .full else {
+            app.flash(app.t("请确认已允许完全访问，并等待当前整理结束。","Allow Full Access and wait for the current run to finish."))
             return
         }
         supplementing=true
@@ -230,6 +240,7 @@ struct DreamImports: Sendable {
               app.pending == nil, hub.lastRefresh != nil, !hub.refreshing, !app.storageProblem, !memories.error
         else { return }
         if let setup = app.firstDream, setup.stage != .authorized { return }
+        guard app.dreamRouteAuthorized else { app.requireDreamConfirmation(); return }
         let imports = DreamImports(hub.items)
         let changed = imports.changes(since: history)
         let newImport = changed.contains { imports.revisions[$0] != lastRequestedImports[$0] }
@@ -299,21 +310,14 @@ struct DreamImports: Sendable {
         }
         // At login the app may start before Codex. Probe again on the
         // minute clock, even when the first account snapshot was nil.
-        if app.account?.signedIn != true || history.retry != nil || issue == "authorization" {
+        if !app.homeProviderReady || history.retry != nil || issue == "authorization" {
             await app.loadAccount()
         }
         guard !Task.isCancelled, !paused, app.homeAccess == .full, app.pending == nil else { return }
-        if DeepSeekHarness.isActive {
-            guard DeepSeekHarness.isConfigured, WorkBridge.resolve("claude") != nil else {
-                recordFailure(DreamInterruption.startup.rawValue, app: app)
-                return
-            }
-        } else {
-            guard app.account?.signedIn == true else {
-                let unavailable = app.account?.signedIn == nil || WorkBridge.resolve("codex") == nil
-                recordFailure(unavailable ? DreamInterruption.startup.rawValue : "authorization", app: app)
-                return
-            }
+        guard app.homeProviderReady, app.dreamRouteAuthorized else {
+            let missingCLI = OddotEdition.isDeepSeek ? DeepSeekHarness.claudePath == nil : WorkBridge.resolve("codex") == nil
+            recordFailure(missingCLI ? DreamInterruption.startup.rawValue : "authorization", app: app)
+            return
         }
         if !manual, history.retry?.code == DreamInterruption.quota.rawValue,
            let account = app.account, !account.unlimited, !account.apiLogin,

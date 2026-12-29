@@ -412,6 +412,7 @@ struct WorkEditor: View {
         focused = true
     }
     private func pickCommand(_ command: ChatCommand, complete: Bool = false) {
+        guard !work.usesSettingsModel || ChatCommand.homeAllowed(command.id) else { return }
         let leading = (command.skill && work.agent == .codex ? "$" : "/") + command.id
         let fill = complete || !command.hint.isEmpty || command.skill
         let result = leading + (fill ? " " : "")

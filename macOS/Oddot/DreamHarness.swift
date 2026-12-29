@@ -160,6 +160,36 @@ enum DreamHarness {
         exposed = ids
     }
 
+    struct ReviewPolicy {
+        let english: Bool
+        var maxCharacters: Int { english ? 3800 : 540 }
+        var guidance: String {
+            english ? "Aim for 350–500 words. Maximum 520 words and 3,800 characters including headings."
+                    : "建议 400–520 字，含标点与标题最多 540 字。"
+        }
+        func validate(_ body: String) throws {
+            let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            let words = english ? text.split(whereSeparator: \.isWhitespace).count : 0
+            guard text.count <= maxCharacters && words <= 520 else {
+                throw DreamInspector.Rejection(english
+                    ? "body: This review has \(words) words and \(text.count) characters. \(guidance) Shorten it and resubmit."
+                    : "body: 复盘当前 \(text.count) 字。\(guidance)请精简后重新提交。")
+            }
+        }
+        func definition(_ contract: DreamCompletion.Contract) -> Object {
+            var tool = DreamCompletion.definition(contract)
+            guard DeepSeekHarness.isActive, contract.kind == .report,
+                  var schema = tool["inputSchema"] as? Object else { return tool }
+            schema["properties"] = ["body": ["type": "string", "minLength": 1, "maxLength": maxCharacters,
+                                             "description": guidance] as Object]
+            tool["inputSchema"] = schema
+            return tool
+        }
+    }
+    static func timeout(delta: Bool, discovery: Bool) -> Double? {
+        delta ? nil : (discovery ? 2400 : 780)
+    }
+
     @MainActor static func runIfRequested() {
         guard CommandLine.arguments.dropFirst().first == "--dream-mcp" else { return }
         guard CommandLine.arguments.count == 3, let id = UUID(uuidString: CommandLine.arguments[2]) else { exit(64) }
@@ -173,12 +203,16 @@ enum DreamHarness {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard var corpus = try? decoder.decode([DreamRow].self, from: file) else { exit(65) }
-        let contract = (try? Data(contentsOf: path.appendingPathComponent("contract.json"))).flatMap {
+        let contractData = try? Data(contentsOf: path.appendingPathComponent("contract.json"))
+        let reviewEnglish = contractData.flatMap { WorkBridge.dict($0)?["reviewEnglish"] as? Bool }
+        let review = ReviewPolicy(english: reviewEnglish ?? OddotLanguage.english)
+        let contract = contractData.flatMap {
             try? JSONDecoder().decode(DreamCompletion.Contract.self, from: $0)
         }
         if contract?.deepSeekMode == true {
             setenv("ODDOT_DREAM_PROVIDER", "claude-deepseek", 1)
         }
+        var duplicateCache: [Object]?
         var plan=contract?.plan
         let indexed = contract?.indexed == true
         let delta = contract?.deltaMode == true
@@ -284,7 +318,7 @@ enum DreamHarness {
                 case "ping": reply["result"] = Object()
                 case "tools/list":
                     reply["result"] = [
-                        "tools": OddotMCP.publish(availableTools + (contract.map { [DreamCompletion.definition($0)] } ?? []))
+                        "tools": OddotMCP.publish(availableTools + (contract.map { [review.definition($0)] } ?? []))
                     ]
                 case "tools/call":
                     do {
@@ -607,12 +641,7 @@ enum DreamHarness {
                                let args = submission["arguments"] as? Object,
                                let body = args["body"] as? String
                             {
-                                let count = body.trimmingCharacters(in: .whitespacesAndNewlines).count
-                                if count > 540 {
-                                    throw DreamInspector.Rejection(
-                                        "body: 复盘当前 \(count) 字，超出 380–540 字上限。请压缩次要时间戳、重复背景与括号细枝末节，精简至 420–525 字内（保留开头一句、2–3 个叙事主题小标题及核心事实与待核项）后重新提交。"
-                                    )
-                                }
+                                try review.validate(body)
                             }
                             var fetched = Set(inspector.receipt.readEvents)
                             if !delta { fetched.formUnion(contract.inherited?.values.map { $0 } ?? []) }
@@ -624,7 +653,7 @@ enum DreamHarness {
                             if delta && DreamDeltaReader.toolNames.contains(method) {
                                 let file = path.resolvingSymlinksInPath().appendingPathComponent(DreamDeltaIndex.filename)
                                 value = try DreamDeltaReader.query(file: file, method: method, args: args)
-                                if method == "timeline_overview" {
+                                if method == "timeline_overview" && DeepSeekHarness.isActive {
                                     let allMems = corpus.filter { $0.collection == "memory" }
                                     let memOffsets = stride(from: 0, to: allMems.count, by: 48).map { $0 }
                                     value["memory_total"] = allMems.count
@@ -656,7 +685,6 @@ enum DreamHarness {
                                     {
                                         value["unread_high_signal_by_source"] = stats.unreadBySource
                                         value["unread_high_signal_total"] = stats.totalUnread
-                                        value["coverage_hint"] = "按 Wave 1（feishu/github/notion/calendar/just-press-record 等小体量高信号源 -> 立即 dream_changes 暂存）与 Wave 2（按 large_source_page_offsets 逐页并发全扫大源、绝不跳页 + active_conversations 的 timeline_context + historical_citation_batches 批量 evidence_get）分波推进。"
                                         if DeepSeekHarness.isActive {
                                             var largeOffsets = [String: [Int]]()
                                             for (src, cnt) in stats.unreadBySource where cnt > 96 {
@@ -686,7 +714,7 @@ enum DreamHarness {
                                                 }
                                                 value["historical_citation_batches"] = batches
                                                 value["historical_citation_ids"] = batches.first ?? []
-                                                value["small_window_history_hint"] = "请同步核查历史脉络：① 对 active_conversations 中 pre_window_count>0 的核心会话并发调用 timeline_context(id=sample_id, scope=\"topic\", radius=12)；② 对 historical_citation_batches 中的全部批次并发调用 evidence_get(ids=batch, limit=48) 复核活跃/必看卡的历史引证。"
+                                                value["small_window_history_hint"] = "用 evidence_get(ids=batch, limit=48) 逐批复核 historical_citation_batches 中的历史引证。"
                                             }
                                         }
                                     }
@@ -695,6 +723,13 @@ enum DreamHarness {
                                        !convs.isEmpty
                                     {
                                         value["active_conversations"] = convs
+                                    }
+                                    if value["unread_high_signal_total"] != nil {
+                                        var steps = ["Wave 1：先核查高信号来源，及时用 dream_changes 暂存。"]
+                                        if value["large_source_page_offsets"] != nil { steps.append("Wave 2：按 large_source_page_offsets 逐页检查。") }
+                                        if value["active_conversations"] != nil { steps.append("用 timeline_context 核对 active_conversations。") }
+                                        if value["historical_citation_batches"] != nil { steps.append("用 evidence_get 核对 historical_citation_batches。") }
+                                        value["coverage_hint"] = steps.joined()
                                     }
                                     // Surface ONLY truly tiny, non-empty, low-evidence, absorbed state=4 stubs (never empty unlinked frozen snapshots or milestones/reports).
                                     let retireRows = corpus.filter { row in
@@ -729,71 +764,12 @@ enum DreamHarness {
                                         value["retire_candidates"] = retire
                                         value["retire_candidates_hint"] = "以上仅为极短、低证据、已被主项目卡吸收的已完结(state=4)旧存根候选（已按证据最少与正文最短排序）。每轮通常只需审慎清理 0–5 张确实无独立检索价值的旧存根；凡研究评测/版本发布/近期交付或仍有跟进的完结卡一律保留，严禁大面积清空。"
                                     }
-                                    // Surface same-category same-frozen duplicate pairs (active+active & frozen+frozen) using title score + bigram containment + body overlap (excluding boilerplate people body matches).
-                                    func titleBigrams(_ s: String) -> Set<String> {
-                                        let chars = Array(s)
-                                        guard chars.count >= 2 else { return [] }
-                                        var out = Set<String>()
-                                        for k in 0..<(chars.count - 1) { out.insert(String(chars[k...(k + 1)])) }
-                                        return out
-                                    }
-                                    var scoredDups = [(rank: Double, obj: Object)]()
-                                    for i in 0..<allMems.count {
-                                        let a = allMems[i]
-                                        let ka = MemoryMatch.Key(a.label)
-                                        guard ka.compact.count >= 2 else { continue }
-                                        let ga = titleBigrams(ka.compact)
-                                        for j in (i + 1)..<allMems.count {
-                                            let b = allMems[j]
-                                            guard a.source == b.source, a.frozen == b.frozen else { continue }
-                                            if a.source == "tasks" && a.isOpen != b.isOpen { continue }
-                                            let isPeople = a.source == "people"
-                                            if isPeople {
-                                                let comb = a.body + " " + b.body
-                                                if comb.contains("未核实") || comb.contains("存疑") || comb.contains("待本人确认") { continue }
-                                            }
-                                            let kb = MemoryMatch.Key(b.label)
-                                            guard kb.compact.count >= 2 else { continue }
-                                            let sc = ka.score(kb)
-                                            let gb = titleBigrams(kb.compact)
-                                            let minG = min(ga.count, gb.count)
-                                            let titleContain = (!isPeople && minG >= 3) ? Double(ga.intersection(gb).count) / Double(minG) : 0.0
-                                            let hasSubstantiveBody = (a.bodyLength ?? a.body.count) >= 25 && (b.bodyLength ?? b.body.count) >= 25
-                                            let bodyOv = (!isPeople && hasSubstantiveBody) ? OddotMCP.overlapRatio(a.body, b.body) : 0.0
-                                            let bothFrozen = a.frozen == true && b.frozen == true
-                                            let match: Bool
-                                            if isPeople {
-                                                match = sc >= 75
-                                            } else if bothFrozen {
-                                                match = sc >= 72 || titleContain >= 0.65
-                                            } else {
-                                                let isTask = a.source == "tasks"
-                                                let isProject = a.source == "projects"
-                                                match = (isTask && sc >= 52)
-                                                    || (isProject && (sc >= 42 || titleContain >= 0.50))
-                                                    || titleContain >= 0.48
-                                                    || bodyOv >= 0.22
-                                            }
-                                            if match {
-                                                let rank = Double(sc) + titleContain * 40.0 + bodyOv * 60.0
-                                                var entry: Object = [
-                                                    "left": a.id, "right": b.id, "score": sc,
-                                                    "category": a.source ?? "",
-                                                    "left_title": String(a.label.prefix(60)),
-                                                    "right_title": String(b.label.prefix(60)),
-                                                    "left_paired": a.paired == true, "right_paired": b.paired == true,
-                                                ]
-                                                if bothFrozen { entry["both_frozen"] = true }
-                                                scoredDups.append((rank, entry))
-                                            }
-                                        }
-                                    }
-                                    if !scoredDups.isEmpty {
-                                        let topDups = scoredDups.sorted { $0.rank > $1.rank }.prefix(10).map(\.obj)
+                                    if duplicateCache == nil { duplicateCache = OddotMCP.duplicateCandidates(allMems) }
+                                    if let topDups = duplicateCache, !topDups.isEmpty {
                                         value["duplicate_candidates"] = topDups
                                         value["duplicate_candidates_hint"] = "以上为同类别同态重复候选卡（已排除跨态混并及未核实人物）。请核对正文：凡确认指向同一项目（含非冷冻的已归档旧项目快照并入主项目卡）、同一件事的同状态任务卡、或同一主题的两张冻结旧卡（both_frozen=true），请主动用 merges(keep, from, body, reason) 合并，优先保留绑定待办或标题简洁的主卡。"
                                     }
-                                } else {
+                                } else if method != "timeline_overview" {
                                     for row in value["items"] as? [Object] ?? [] {
                                         if let id = row["id"] as? String, let ref = row["ref"] as? String {
                                             exposed[id] = ref
@@ -1128,10 +1104,13 @@ enum DreamHarness {
                 atPath: dir.appendingPathComponent("corpus.json").path, contents: bytes,
                 attributes: [.posixPermissions: 0o600])
         else { throw WorkIssue.tooLarge }
+        let reviewEnglish = OddotLanguage.english
         if var contract {
             if DeepSeekHarness.isActive { contract.deepSeekMode = true }
-            try JSONEncoder().encode(contract).write(
-                to: dir.appendingPathComponent("contract.json"), options: .atomic)
+            let encoded = try JSONEncoder().encode(contract)
+            guard var fields = try JSONSerialization.jsonObject(with: encoded) as? Object else { throw WorkIssue.failed }
+            if contract.kind == .report && DeepSeekHarness.isActive { fields["reviewEnglish"] = reviewEnglish }
+            try JSONSerialization.data(withJSONObject: fields).write(to: dir.appendingPathComponent("contract.json"), options: .atomic)
         }
         let watcher:Task<Void,Never>?=discovery?.writer.map{ writer in
             Task { @MainActor in
@@ -1144,11 +1123,11 @@ enum DreamHarness {
         defer {watcher?.cancel()}
         if DeepSeekHarness.isActive {
             if let activity=discovery?.activity {await activity.begin(dir.appendingPathComponent("audit.json"),attempt:contract?.attempt ?? 1,prior:carry?.audit)}
-            let timeout: Double? = delta ? 900 : (discovery == nil ? 780 : 2400)
+            let timeout = Self.timeout(delta: delta, discovery: discovery != nil)
             return try await withTaskCancellationHandler(operation: {
                 try await DeepSeekHarness.runDream(
                     prompt: prompt, dir: dir, binary: binary, jobID: id,
-                    contract: contract, delta: delta, timeout: timeout, makeTrace: makeTrace)
+                    contract: contract, delta: delta, timeout: timeout, english: reviewEnglish, makeTrace: makeTrace)
             }, onCancel: { watcher?.cancel() })
         }
         var args = WorkBridge.arguments(.codex, access: .restricted, assistant: true)
@@ -1165,7 +1144,7 @@ enum DreamHarness {
         do {
             if let activity=discovery?.activity {await activity.begin(dir.appendingPathComponent("audit.json"),attempt:contract?.attempt ?? 1,prior:carry?.audit)}
             // Delta deadlines are advisory. Explicit cancellation still stops the child.
-            let timeout: Double? = delta ? nil : (discovery == nil ? 780 : 2400)
+            let timeout = Self.timeout(delta: delta, discovery: discovery != nil)
             payload = try await withTaskCancellationHandler(operation:{try await WorkBridge.invoke("codex", args, at: dir, input: prompt + "\n",
                 timeout:timeout,assistantProvider:true,compactToolLog:delta || discovery != nil)},onCancel:{watcher?.cancel()})
         } catch WorkIssue.contentRestricted { throw WorkIssue.contentRestricted } catch WorkIssue.authorization {

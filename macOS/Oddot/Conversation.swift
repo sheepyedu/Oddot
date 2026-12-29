@@ -571,14 +571,11 @@ struct Conversation: View {
         }
         // A typed turn takes over the same log. Voice has no text queue to drain.
         if voiceVisible { app.voice.stop() }
+        if app.handleHomeProviderCommand(app.draft) { return }
         if busy { app.enqueueHome(); return }
         let raw = app.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if let (name, rest) = ChatCommand.parts(raw), input.catalog.contains(where: { $0.id == name && !$0.skill }) {
             app.draft = ""
-            if input.usesSettingsModel && ["model", "speed", "effort"].contains(name) {
-                app.flash(app.t("请在设置中更改主对话模型。", "Change the Home model in Settings."))
-                return
-            }
             if input.presentCommand(name) || app.commandNavigation(name, rest) { return }
             switch name {
             case "timer", "schedule":
@@ -802,7 +799,10 @@ struct ChatEntryView: View {
                 HStack {
                     Prism().frame(width: 25, height: 25)
                     Text(app.t("奇异点", "Oddot")).font(.headline)
-                    if let provider = item.provider.flatMap(WorkAgent.init(rawValue:)) {
+                    if item.provider == "deepseek" {
+                        Text(verbatim: item.providerDestination ?? ["DeepSeek", item.model].compactMap { $0 }.joined(separator: " · "))
+                            .foregroundStyle(Aizuri.secondary).font(.caption).textSelection(.enabled)
+                    } else if let provider = item.provider.flatMap(WorkAgent.init(rawValue:)) {
                         Text(
                             verbatim: provider.title
                                 + (item.model?.isEmpty == false ? " · " + (item.model ?? "") : "")
@@ -844,7 +844,9 @@ struct ChatEntryView: View {
                         app.composing = true
                         app.chatInput.requestFocus()
                     }
-                    if issue == .authorization {
+                    if OddotEdition.isDeepSeek && item.provider == "deepseek" {
+                        Button(app.t("模型与 API", "Model & API")) { app.openHomeProviderSetup() }
+                    } else if issue == .authorization {
                         Button(app.t("账户", "Account")) { app.chatInput.panel = .usage }
                     }
                 }.font(.callout).foregroundStyle(Aizuri.secondary)

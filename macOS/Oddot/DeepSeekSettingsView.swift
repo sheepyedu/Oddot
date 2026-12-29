@@ -27,6 +27,7 @@ struct DeepSeekSettingsView: View {
                 }.padding(3).frame(maxWidth: .infinity, alignment: .leading)
             }
             .onAppear { state = store.snapshot }
+            .onReceive(NotificationCenter.default.publisher(for: DeepSeekProviderStore.changed).receive(on: DispatchQueue.main)) { _ in state = store.snapshot }
             .sheet(item: $editing, onDismiss: reload) { profile in
                 DeepSeekProfileEditor(profile: profile, existing: state.profiles.contains { $0.id == profile.id }, en: app.english)
             }
@@ -37,7 +38,8 @@ struct DeepSeekSettingsView: View {
                 Button(t("删除", "Delete"), role: .destructive) { update { try store.delete(value.id) } }
                 Button(t("取消", "Cancel"), role: .cancel) {}
             } message: { value in
-                Text(t("将同时删除“\(value.name)”在钥匙串中的密钥。", "This also removes the Keychain entry for \(value.name)."))
+                Text(t("将同时删除“\(value.name)”在钥匙串中的密钥。", "This also removes the Keychain entry for \(value.name).")
+                     + (state.activeID == value.id ? t("首页和整理将暂停，直到你启用其他配置。", " Home and Dreaming will pause until you select another profile.") : ""))
             }
         }
     }
@@ -58,7 +60,7 @@ struct DeepSeekSettingsView: View {
                     Text(verbatim: active.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                     DeepSeekBadge(value: active.wireFormat.badge)
                 } else {
-                    Text(t("尚未添加配置", "No saved profile")).foregroundStyle(Aizuri.secondary)
+                    Text(t("尚未启用配置", "No active profile")).foregroundStyle(Aizuri.secondary)
                 }
             }
             if let active = state.active {
@@ -67,13 +69,22 @@ struct DeepSeekSettingsView: View {
                     revised.model = model
                     update { try store.save(revised) }
                 }.id(active.id)
-                Text(verbatim: active.model).font(.system(.caption, design: .monospaced))
+                Text(verbatim: t("当前使用 · ", "In use · ") + active.model).font(.system(.caption, design: .monospaced))
                     .foregroundStyle(Aizuri.secondary).textSelection(.enabled)
             }
-            VStack(alignment: .leading, spacing: 5) {
-                Label(t("推荐使用 DeepSeek 1214", "Recommended · DeepSeek 1214"), systemImage: "star.fill")
-                    .font(.callout.weight(.semibold)).foregroundStyle(Aizuri.jade)
-                Text(verbatim: DeepSeekHarness.defaultModel1214).font(.system(.caption, design: .monospaced))
+            if DeepSeekHarness.claudePath == nil {
+                Label(t("未找到可执行的 claude 命令。请安装 Claude Code CLI，首页和整理需要该客户端。",
+                        "Install the Claude Code CLI. Home and Dreaming require an executable claude command."),
+                      systemImage: "exclamationmark.circle").foregroundStyle(Aizuri.warning)
+            } else {
+                Label(t("本机 Claude Code CLI 已就绪", "Local Claude Code CLI is ready"), systemImage: "checkmark.circle")
+            }
+            if state.active != nil && !DeepSeekHarness.isConfigured {
+                Text(t("无法读取所选配置的密钥，请检查钥匙串。", "Check Keychain access for the selected profile."))
+                    .foregroundStyle(Aizuri.warning)
+            }
+            DisclosureGroup(t("推荐使用 DeepSeek 1214", "Recommended · DeepSeek 1214")) {
+                Text(verbatim: DeepSeekHarness.defaultModel1214).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 Text(t("该版本已针对 Oddot 记忆整理（Dreaming 2.0）与对话工具调用专项优化。在这里切换模型后，主对话固定使用所选模型，Work 内可独立切换。",
                        "Tuned for Oddot memory organization (Dreaming 2.0) and tool calls. Choose the Home model here. You can switch models independently in Work."))
                     .font(.callout).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
@@ -182,6 +193,9 @@ private struct DeepSeekModelSelector: View {
                 Text(en ? "Custom model ID" : "自定义模型 ID").tag("")
             }.accessibilityIdentifier("deepseek.model")
             if custom != nil || !DeepSeekModel.choices.contains(where: { $0.id == model }) {
+                if !draft && custom != nil && custom != model {
+                    Text(en ? "Pending · Apply before leaving this page" : "待应用 · 离开此页前请点击应用").font(.caption).foregroundStyle(Aizuri.warning)
+                }
                 HStack {
                     TextField(en ? "Model ID" : "模型 ID", text: Binding(get: { custom ?? model }, set: {
                         custom = $0
@@ -189,8 +203,9 @@ private struct DeepSeekModelSelector: View {
                     })).insetField()
                     if !draft {
                         Button(en ? "Apply" : "应用") {
-                            if let custom { select(custom); self.custom = nil }
-                        }.disabled(custom == nil || !WorkOptions.valid(custom ?? ""))
+                            if let custom { select(custom) }
+                        }.disabled(custom == nil || custom == model || !WorkOptions.valid(custom ?? ""))
+                            .onChange(of: model) { _, next in if next == custom { custom = nil } }
                     }
                 }
             }
@@ -245,18 +260,25 @@ private struct DeepSeekProfileEditor: View {
                 LabeledContent(t("名称", "Name")) {
                     TextField(t("服务名称", "Provider name"), text: $profile.name).insetField()
                 }
-                Picker(t("协议", "Protocol"), selection: $profile.wireFormat) {
+                Picker(t("协议", "Protocol"), selection: Binding(get: { profile.wireFormat }, set: { profile.selectWire($0) })) {
                     ForEach(DeepSeekWireFormat.allCases) { format in Text(verbatim: format.title).tag(format) }
                 }
                 LabeledContent(t("地址", "Base URL")) {
                     TextField("https://…", text: $profile.baseURL).insetField()
                 }
                 if let url = try? profile.wireFormat.endpoint(profile.baseURL) {
+                    if let host = url.host {
+                        Text(t("密钥接收主机 · ", "Key recipient · ") + host).textSelection(.enabled)
+                        if profile.wireFormat != .anthropicMessages && url.path.contains("/anthropic/") {
+                            Text(t("地址含 Messages 路径，请核对协议。", "Check the protocol. This URL contains a Messages path."))
+                                .foregroundStyle(Aizuri.warning)
+                        }
+                    }
                     Text(verbatim: "POST  " + url.absoluteString).font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Aizuri.caption).lineLimit(2).truncationMode(.middle)
                 }
                 Divider()
-                Picker(t("密钥来源", "Key source"), selection: $profile.keySource) {
+                Picker(t("密钥来源（仅备注）", "Key source (label only)"), selection: $profile.keySource) {
                     ForEach(DeepSeekKeySource.allCases.filter { $0 != .imported || profile.importedOrigin != nil }, id: \.self) {
                         Text(verbatim: $0.title(en)).tag($0)
                     }
@@ -319,7 +341,7 @@ private struct DeepSeekImportSheet: View {
                                     .font(.system(.caption, design: .monospaced)).foregroundStyle(Aizuri.caption)
                             }
                             Spacer(minLength: 2)
-                            if imported.contains(entry.id) {
+                            if imported.contains(entry.id) || DeepSeekProviderStore.shared.alreadyImported(entry) {
                                 Label(t("已导入", "Added"), systemImage: "checkmark").foregroundStyle(Aizuri.jade)
                             } else {
                                 Button(t("导入", "Import")) {

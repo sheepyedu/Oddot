@@ -90,6 +90,7 @@ struct Entry: Codable, Identifiable {
     var replaySample: Bool? = nil
     var provider: String? = nil
     var model: String? = nil
+    var providerDestination: String? = nil
     var attachments: [String]? = nil
     var activity: ChatActivity? = nil
     var workReceipts: [UUID]? = nil
@@ -107,6 +108,15 @@ struct ChatLog: Codable, Identifiable {
     var entries: [Entry] = []
     var peerGroup: WorkPeerGroup?
     var configuration: ConversationConfiguration?
+    // WorkAgent stores the executable transport. Old Home logs may still carry
+    // a Codex configuration alongside entries that actually ran on DeepSeek.
+    var homeConfiguration: ConversationConfiguration? {
+        if OddotEdition.isDeepSeek, let model = entries.last(where: { $0.provider == "deepseek" })?.model,
+           WorkOptions.valid(model) {
+            return ConversationConfiguration(.claude, .init(model: model, effort: "", tier: ""))
+        }
+        return boundConfiguration
+    }
     var customTitle: String?
     var pinnedAt: Date?
     var archivedAt: Date?
@@ -426,7 +436,7 @@ struct PersonalDesk: Codable {
                 chatChanging.send(newValue)
                 sidebarState.chatID = newValue
             }
-            chatInput.bindConfiguration(activeChat?.boundConfiguration)
+            chatInput.bindConfiguration(activeChat?.homeConfiguration)
         }
     }
     @Published var homeAccess: HomeAccess {
@@ -449,14 +459,48 @@ struct PersonalDesk: Codable {
     @Published var editTodo: JournalTodo?
     @Published var workApproval: String?
     @Published private var localAccount: WorkAccount?
+    @Published private(set) var homeProviderRevision = 0
+    var homeProviderReady: Bool {
+        if OddotEdition.isDeepSeek { return DeepSeekHarness.isInteractiveReady }
+        return account?.signedIn == true || ConnectorAI.enabled || WorkDiscovery.shared.accounts[.codex]?.inheritedAPI == true
+    }
+    var homeProviderDestination: String {
+        if OddotEdition.isDeepSeek {
+            return DeepSeekHarness.interactiveConfig?.destination ?? t("尚未启用模型服务", "No active model provider")
+        }
+        if ConnectorAI.enabled, let config = try? ConnectorAI.read(), let host = URL(string: config.url)?.host {
+            return "Codex · " + host + " · " + config.model
+        }
+        return "Codex"
+    }
+    func openHomeProviderSetup() {
+        if OddotEdition.isDeepSeek {
+            openDeepSeekSettings = true
+            showSettings = true
+        } else { showLogin = true }
+    }
+    private func providerChanged() {
+        homeProviderRevision &+= 1
+        let selected = DeepSeekHarness.interactiveConfig?.routeDigest
+        for i in followUps.indices where followUps[i].route?.routeDigest != selected || selected == nil {
+            followUps[i].uncertain = true
+            followUps[i].route = nil
+            pausedChats.insert(followUps[i].chat)
+        }
+        if let setup = firstDream, setup.stage == .authorized, setup.accountStamp != selected {
+            requireDreamConfirmation()
+        }
+    }
+
     var account: WorkAccount? {
         get {
+            guard !OddotEdition.isDeepSeek else { return nil }
             if ConnectorAI.enabled {
                 return WorkAccount(signedIn: WorkBridge.resolve("codex") != nil, plan: "Responses API")
             }
             return localAccount
         }
-        set { localAccount = newValue }
+        set { if !OddotEdition.isDeepSeek { localAccount = newValue } }
     }
     private var adoptingDesk = false
     var taskObserver: AnyCancellable?
@@ -502,6 +546,7 @@ struct PersonalDesk: Codable {
         let text: String
         let files: [URL]
         let memories: [UUID]
+        var route: DeepSeekHarness.Config? = nil
         var guiding = false
         var uncertain = false
     }
@@ -510,8 +555,9 @@ struct PersonalDesk: Codable {
     @Published private(set) var waitingForWork: Date?
     var upNext: [FollowUp] { followUps.filter { $0.chat == chatID } }
     private func sameContext(_ card: FollowUp) -> Bool {
-        chatID == card.chat && effectiveHomeAccess == card.access && chatInput.agent == card.provider
-            && chatInput.folder == card.directory && chatInput.options == card.model
+        guard chatID == card.chat, effectiveHomeAccess == card.access, chatInput.folder == card.directory else { return false }
+        if OddotEdition.isDeepSeek { return card.route?.stillSelected == true && homeProviderReady }
+        return chatInput.agent == card.provider && chatInput.options == card.model
     }
     var canQueue: Bool {
         pending == chatID && pending != nil && upNext.count < 24 && chatInput.pendingTransfers == 0
@@ -520,10 +566,16 @@ struct PersonalDesk: Codable {
     @discardableResult func enqueueHome() -> Bool {
         let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canQueue, let chatID, !body.isEmpty || !chatInput.files.isEmpty else { return false }
+        guard !handleHomeProviderCommand(body) else { return false }
+        let route = DeepSeekHarness.interactiveConfig
+        if OddotEdition.isDeepSeek {
+            guard route != nil, DeepSeekHarness.claudePath != nil else { openHomeProviderSetup(); return false }
+            guard (try? WorkFiles(chatInput.files, .claude)) != nil else { chatInput.error = attachmentError; return false }
+        }
         if let issue = chatInput.imageInputIssue(chatInput.files,english:english) { chatInput.error=issue; return false }
         followUps.append(FollowUp(chat:chatID, access:effectiveHomeAccess, model:chatInput.options,
                                   provider:chatInput.agent, directory:chatInput.folder, text:body,
-                                  files:chatInput.files, memories:chosen))
+                                  files:chatInput.files, memories:chosen, route:route))
         chatInput.files = []
         chosen = []
         draft = ""
@@ -533,10 +585,10 @@ struct PersonalDesk: Codable {
     // Keep it separate from any unsent text, attached files, or newly selected chat.
     func retainVoiceFollowUp(_ text: String, chat: UUID, client: HomeChat, uncertain: Bool = false) {
         guard !text.isEmpty, let source = desk.chats.first(where: { $0.id == chat }),
-              let config = source.boundConfiguration, let agent = config.agent,
+              let config = source.homeConfiguration, let agent = config.agent,
               agent == client.provider, client.access == effectiveHomeAccess else { return }
         var card = FollowUp(chat: chat, access: client.access, model: config.options, provider: agent,
-                            directory: client.directory, text: text, files: [], memories: [])
+                            directory: client.directory, text: text, files: [], memories: [], route: client.deepSeek)
         card.uncertain = uncertain
         followUps.append(card)
     }
@@ -565,7 +617,7 @@ struct PersonalDesk: Codable {
         let composing = (draft,chosen,chatInput.files)
         defer { (draft,chosen,chatInput.files) = composing }
         (draft,chosen,chatInput.files) = (item.text,item.memories,item.files)
-        send(records:assistantLibrary?.records ?? [])
+        send(records:assistantLibrary?.records ?? [], route: item.route)
         if pending == chat {
             pausedChats.remove(chat)
             followUps.removeAll { $0.id == item.id }
@@ -587,7 +639,7 @@ struct PersonalDesk: Codable {
                     self.followUps.remove(at:index)
                     if let t = self.desk.chats.firstIndex(where: { $0.id == item.chat }) {
                         self.desk.chats[t].entries.append(Entry(user:true,text:item.text,scope:item.access.rawValue,
-                                                              provider:item.provider.rawValue,model:item.model.model,guidance:true))
+                                                              provider:item.route == nil ? item.provider.rawValue : "deepseek",model:item.route?.model ?? item.model.model,providerDestination:item.route?.destination,guidance:true))
                     }
 
                 } else {
@@ -639,6 +691,7 @@ struct PersonalDesk: Codable {
         tour = TourFlow(defaults:sessionDefaults)
         inputSession = WorkSession(defaults:sessionDefaults)
         inputSession.homeEditor = true
+        if OddotEdition.isDeepSeek { inputSession.agent = .claude }
         self.sidebarDefaults = defaults
         homeAccess = defaults?.string(forKey: HomeAccess.key).flatMap(HomeAccess.init(rawValue:)) ?? .full
         sidebar = SidebarLayout(ids: defaults?.stringArray(forKey: SidebarLayout.key))
@@ -646,6 +699,13 @@ struct PersonalDesk: Codable {
             dataFolder
             ?? OddotEdition.appSupportURL.appendingPathComponent("desktop", isDirectory: true)
         chatInput.folder = home.deletingLastPathComponent().appendingPathComponent("Workspace", isDirectory: true)
+        if OddotEdition.isDeepSeek {
+            NotificationCenter.default.publisher(for: DeepSeekProviderStore.changed)
+                .sink { [weak self] _ in
+                    if Thread.isMainThread { MainActor.assumeIsolated { self?.providerChanged() } }
+                    else { Task { @MainActor in self?.providerChanged() } }
+                }.store(in: &voiceChanges)
+        }
         chatChanges = inputSession.objectWillChange.sink { [weak self] _ in self?.sidebarState.editorRevision &+= 1 }
         voice.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &voiceChanges)
@@ -693,6 +753,7 @@ struct PersonalDesk: Codable {
     }
     func loadAccount() async {
         guard !OddotEdition.isDeepSeek else {
+            homeProviderRevision &+= 1
             localAccount = nil
             return
         }
@@ -760,7 +821,7 @@ struct PersonalDesk: Codable {
         let item=chat.entries[index]
         var prefix=Array(chat.entries.prefix(index+(item.user ? 0:1)))
         for i in prefix.indices { prefix[i].id=UUID(); prefix[i].workReceipts=nil }
-        let fork=ChatLog(entries:prefix,configuration:chat.boundConfiguration,customTitle:t("分支 · ","Fork · ")+String(chat.title.prefix(39)))
+        let fork=ChatLog(entries:prefix,configuration:chat.homeConfiguration,customTitle:t("分支 · ","Fork · ")+String(chat.title.prefix(39)))
         desk.chats.insert(fork,at:0)
         openChat(fork.id)
         if item.user {draft=item.text}
@@ -788,7 +849,7 @@ struct PersonalDesk: Codable {
         if draft != (restore?.text ?? "") { draft = restore?.text ?? "" }
         if chosen != (restore?.memories ?? []) { chosen = restore?.memories ?? [] }
         if let files = restore?.files, !files.isEmpty { chatInput.files = files }
-        if !chatInput.configurationLocked, let prior = restore?.provider {
+        if !OddotEdition.isDeepSeek, !chatInput.configurationLocked, let prior = restore?.provider {
             chatInput.agent = prior
         }
         if mode != .chat { mode = .chat }
@@ -985,6 +1046,7 @@ struct PersonalDesk: Codable {
         for i in followUps.indices where followUps[i].guiding {
             followUps[i].guiding = false
             followUps[i].uncertain = true
+            followUps[i].route = nil
         }
         liveChat = nil
         liveGoal = nil
@@ -997,21 +1059,30 @@ struct PersonalDesk: Codable {
         runningTool = nil
         pending = nil
     }
-    func send(records: [MemoryRecord],singleAction:Bool = false) {
+    private var attachmentError: String {
+        OddotEdition.isDeepSeek
+            ? t("请检查附件读取权限。每张图片最多 5 MB，合计最多 20 MB。草稿和附件已保留。",
+                "Check file access. Images are limited to 5 MB each and 20 MB total. Draft and attachments retained.")
+            : t("请检查附件大小或读取权限，已保留草稿。", "Attachment too large or inaccessible. Draft retained.")
+    }
+    func send(records: [MemoryRecord],singleAction:Bool = false, route: DeepSeekHarness.Config? = nil) {
         let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = raw.isEmpty && !chatInput.files.isEmpty ? t("请查看所选附件。", "Please inspect the attachments.") : raw
         guard pending == nil, !text.isEmpty, chatInput.pendingTransfers == 0 else { return }
         voice.stop()
-        let bound = activeChat?.boundConfiguration
+        let bound = activeChat?.homeConfiguration
         if chatInput.configuration != bound { chatInput.bindConfiguration(bound) }
-        let agent = chatInput.agent
-        let selection = chatInput.options
+        guard !handleHomeProviderCommand(raw) else { return }
+        let selected = route ?? DeepSeekHarness.interactiveConfig
+        let agent: WorkAgent = OddotEdition.isDeepSeek ? .claude : chatInput.agent
+        let selection = selected.map { WorkOptions(model: $0.model, effort: "", tier: "") } ?? chatInput.options
         if let issue = chatInput.imageInputIssue(chatInput.files,english:english) { chatInput.error=issue; return }
         if OddotEdition.isDeepSeek {
-            guard DeepSeekHarness.isConfigured else {
-                openDeepSeekSettings = true
-                showSettings = true
-                flash(t("请先在「设置 → 模型与 API」配置或导入 API Key。", "Configure or import an API key in Settings → Model & API first."))
+            guard selected?.stillSelected == true, DeepSeekHarness.claudePath != nil else {
+                openHomeProviderSetup()
+                chatInput.error = selected == nil
+                    ? t("请先在「模型与 API」启用配置。草稿已保留。", "Select a profile in Model & API. Draft retained.")
+                    : t("请安装 Claude Code CLI 并检查所选配置。草稿已保留。", "Install the Claude Code CLI and check the selected profile. Draft retained.")
                 return
             }
         } else if agent == .codex && account?.signedIn == false && WorkDiscovery.shared.accounts[agent]?.inheritedAPI != true
@@ -1033,14 +1104,18 @@ struct PersonalDesk: Codable {
             ? AssistantChannel(root: home.deletingLastPathComponent(), id: request) : nil
         var client = HomeChat(
             access: access, sources: hub.items.filter { $0.dreamEnabled && !$0.issue }.map(\.id),
-            directory: chatInput.folder ?? projectRoot)
+            directory: chatInput.folder ?? projectRoot, deepSeek: selected)
         client.provider = agent
         client.settings = selection
         client.useEnvironment =
             agent == .codex && !ConnectorAI.enabled && WorkDiscovery.shared.accounts[agent]?.inheritedAPI == true
         let fileURLs = chatInput.files
-        do { client.files = try WorkFiles(fileURLs, agent) } catch {
-            chatInput.error = t("请检查附件大小或读取权限，已保留草稿。", "Attachment too large or inaccessible. Draft retained.")
+        do {
+            var files = try WorkFiles(fileURLs, agent)
+            if selected != nil { try files.prepareClaudeImages() }
+            client.files = files
+        } catch {
+            chatInput.error = attachmentError
             return
         }
         #if ODDOT_MEMORY_TEST
@@ -1093,11 +1168,11 @@ struct PersonalDesk: Codable {
                 client.goalScope=scope
             }
         }
-        let effectiveProvider = OddotEdition.isDeepSeek ? "deepseek" : agent.rawValue
-        let effectiveModel = OddotEdition.isDeepSeek ? DeepSeekHarness.activeModel : selection.model
+        let effectiveProvider = client.executedProvider
+        let effectiveModel = client.executedModel ?? selection.model
         let question = Entry(
             user: true, text: text, contextCount: attached.count, scope: access.rawValue, provider: effectiveProvider,
-            model: effectiveModel,
+            model: effectiveModel, providerDestination: selected?.destination,
             attachments: fileURLs.map {
                 chatInput.temporaryFiles.contains($0) ? t("粘贴图片", "Pasted image") : $0.lastPathComponent
             })
@@ -1116,7 +1191,7 @@ struct PersonalDesk: Codable {
         failed = nil
         draft = ""
         chosen = []
-        let plan = channel == nil ? nil : WorkChain(chat: id, question: question.id, app: self, session: .shared)
+        let plan = channel == nil ? nil : WorkChain(chat: id, question: question.id, app: self, session: .shared, route: selected)
         workChain = plan
         let language = english
         // One pair per user's request, including all returning Work rounds.
@@ -1169,7 +1244,8 @@ struct PersonalDesk: Codable {
                     desk.chats[index].entries.append(
                         Entry(
                             user: false, text: answer.text, scope: access.rawValue, tools: tools,
-                            provider: effectiveProvider, model: effectiveModel, activity: answer.activity,
+                            provider: next.executedProvider, model: next.executedModel,
+                            providerDestination: next.deepSeek?.destination, activity: answer.activity,
                             workReceipts:receiptsSeen.isEmpty ? nil : receiptsSeen, team:answer.team,goal:answer.goal,scheduleReceipts:answer.schedules))
                     if !storageProblem {for ticket in receiptsSeen {WorkHandoff.remove(ticket,home)}}
                     guard let plan, plan.hasWork else { success = true; return }
@@ -1216,7 +1292,7 @@ struct PersonalDesk: Codable {
                 } else {
                     if let i = desk.chats.firstIndex(where: { $0.id == id }),
                        let j = desk.chats[i].entries.lastIndex(where: { $0.id == question.id }) {
-                        desk.chats[i].entries[j].failure = ChatFailure(error)
+                        desk.chats[i].entries[j].failure = ChatFailure(error, deepSeekHome: next.deepSeek != nil)
                     }
                     failed = id
                 }
@@ -1301,7 +1377,7 @@ struct PersonalDesk: Codable {
         do {
             if OddotHookRegistry.shared.hasHandlers(.chatBeforeSend) {
                 _ = try await OddotHookRegistry.shared.run(point: .chatBeforeSend,
-                    payload: .init(source: client.provider.rawValue, scope: client.access.rawValue,
+                    payload: .init(source: client.executedProvider, scope: client.access.rawValue,
                                    metadata: ["turn": turn.uuidString]))
                 try Task.checkCancellation()
                 guard currentRequest == request, activeHomeTurn == turn else { throw CancellationError() }

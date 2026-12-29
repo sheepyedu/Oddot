@@ -125,6 +125,20 @@ struct HomeChat: Sendable {
     var memoryOnly = false
     var generalCleanup = false
     var provider: WorkAgent = .codex
+    let deepSeek: DeepSeekHarness.Config?
+    init(access: HomeAccess, sources: [String], directory: URL,
+         deepSeek: DeepSeekHarness.Config? = DeepSeekHarness.interactiveConfig) {
+        self.access = access
+        self.sources = sources
+        self.directory = directory
+        self.deepSeek = deepSeek
+        if let deepSeek {
+            provider = .claude
+            settings = WorkOptions(model: deepSeek.model, effort: "", tier: "")
+        }
+    }
+    var executedProvider: String { deepSeek == nil ? provider.rawValue : "deepseek" }
+    var executedModel: String? { deepSeek?.model ?? settings?.model }
     var settings: WorkOptions?
     var files: WorkFiles?
     var useEnvironment = false
@@ -148,7 +162,7 @@ struct HomeChat: Sendable {
     }
     func memoryArguments() throws -> [String] {
         guard access != .selected else { return [] }
-        let known = Set(ConnectorInfo.catalog.map(\.id)).union(access == .full ? ExtraSource.ids.union(["wechat"]) : [])
+        let known = Set(ConnectorInfo.allCatalog.map(\.id)).union(access == .full ? ExtraSource.ids.union(["wechat"]) : [])
         let ids = workFeedback == nil && !memoryOnly ? Set(sources).filter { known.contains($0) || ConnectorAccount($0) != nil }.sorted() : []
         var server = ["--memory-mcp", "--sources=" + ids.joined(separator: ",")]
         if memoryOnly { server.append("--memory-only") }
@@ -326,7 +340,7 @@ struct HomeChat: Sendable {
         }
         stream?.observe(progress)
         if provider != .codex {
-            let deepSeek = OddotEdition.isDeepSeek ? try DeepSeekHarness.resolveConfig() : nil
+            if OddotEdition.isDeepSeek && deepSeek?.stillSelected != true { throw WorkIssue.authorization }
             if deepSeek != nil && memoryOnly && (access == .selected || workFeedback != nil || (access == .full && channelID == nil)) {
                 throw WorkIssue.authorization
             }
@@ -407,6 +421,7 @@ struct HomeChat: Sendable {
             }
             onDriver?(client)
             if let deepSeek {
+                guard deepSeek.stillSelected else { throw WorkIssue.authorization }
                 try await DeepSeekHarness.runHomeChat(deepSeek, driver: client, arguments: args, input: input, cwd: cwd)
             } else {
                 _ = try await WorkBridge.invoke(
