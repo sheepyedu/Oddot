@@ -321,7 +321,10 @@ extension WorkSession {
                 "message_sent":false,"next":"Only send the explicitly requested text via work_send with target_id and request_id."]
     }
 
-    init(chat: UUID, question: UUID, app: OddotStore, session: WorkSession) {
+    private let homeRoute: DeepSeekHarness.Config?
+    init(chat: UUID, question: UUID, app: OddotStore, session: WorkSession,
+         route: DeepSeekHarness.Config? = DeepSeekHarness.interactiveConfig) {
+        homeRoute = route
         self.chat = chat
         self.question = question
         defaultAgent = WorkAgent.dispatchDefault(session.defaults)
@@ -337,7 +340,7 @@ extension WorkSession {
     func accepts(_ app: OddotStore) -> Bool {
         let spokenCallback = app.voice.workCallbacks.owns(self)
         guard policyValid, app.home == home, app.isChatPending(chat) || spokenCallback, app.homeAccess == .full,
-            app.account?.signedIn != false, !app.storageProblem,
+            app.homeProviderReady, (!OddotEdition.isDeepSeek || homeRoute?.stillSelected == true), !app.storageProblem,
             let thread = app.desk.chats.first(where: { $0.id == chat })
         else { return false }
         if spokenCallback {

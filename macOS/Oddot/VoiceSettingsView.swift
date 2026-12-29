@@ -58,11 +58,18 @@ struct VoiceSettingsView: View {
     private func engines(_ proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(app.t("语音方案", "Voice engine")).font(.headline)
+            if OddotEdition.isDeepSeek {
+                Text(app.t("识别和播报在本机完成，文字交给首页模型（\(app.homeProviderDestination)）。实时语音引擎无法使用所选服务，因此已停用。",
+                           "Speech recognition and playback run locally. Transcripts go to \(app.homeProviderDestination). Realtime voice is disabled because it cannot use that provider."))
+                    .font(.callout).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack(alignment: .top, spacing: 10) {
-                engineCard(.codex) {
-                    withAnimation(reduce ? nil : .smooth(duration: 0.25)) {
-                        wantsLocal = false
-                        settings.engine = .codex
+                if !OddotEdition.isDeepSeek {
+                    engineCard(.codex) {
+                        withAnimation(reduce ? nil : .smooth(duration: 0.25)) {
+                            wantsLocal = false
+                            settings.engine = .codex
+                        }
                     }
                 }
                 engineCard(.local) {
@@ -310,7 +317,7 @@ struct VoiceSettingsView: View {
     }
 
     @ViewBuilder private var options: some View {
-        if settings.engine == .codex && !wantsLocal {
+        if !OddotEdition.isDeepSeek && settings.engine == .codex && !wantsLocal {
             codexOptions
         } else if settings.engine == .local || (showLocalPanel && settings.localReady) {
             localOptions

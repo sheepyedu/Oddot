@@ -36,11 +36,12 @@ struct DreamDesk: View {
         if h.retry != nil { return t("等待接续", "Waiting to resume") }
         if runtime.issue != nil { return t("需要处理", "Needs attention") }
         if app.homeAccess != .full { return t("需要完全访问", "Full access required") }
-        if app.account?.signedIn != true { return t("等待登录", "Sign in") }
+        if !app.homeProviderReady { return t("检查模型服务", "Check provider") }
         if let progress = runtime.displayProgress { return progress.summaryText(app.english) }
         return h.intervalLabel(app.english)
     }
     private func issueLabel(_ code: String) -> String {
+        if OddotEdition.isDeepSeek && code == DreamInterruption.startup.rawValue { return ChatFailure.claudeMissing.message(app.english) }
         if let problem = DreamInterruption(rawValue: code) { return problem.message(app.english) }
         switch code {
         case "hook_blocked": return ChatFailure.hookBlocked.message(app.english)
@@ -168,7 +169,7 @@ struct DreamDesk: View {
         runtime.running != nil || app.memoryReadOnly
             || (!requiresSetup
                 && (hub.lastRefresh == nil || hub.refreshing || app.homeAccess != .full
-                    || (!resuming && app.account?.signedIn != true) || app.pending != nil))
+                    || !app.homeProviderReady || app.pending != nil))
     }
     private func startNow() {
         setup = false
@@ -186,16 +187,19 @@ struct DreamDesk: View {
             DreamIntervalPicker()
             Text(
                 t(
-                    "已授权来源导入新资料后自动整理。「立即整理」也会检查微信等导入来源中遗漏的旧记录。每天 21:30 归纳，22:00 生成复盘，周日和月末进行长期整理。",
-                    "New imports from authorized sources trigger Dreaming. Run now also checks older imports, including WeChat. Daily synthesis starts at 21:30 and review at 22:00. Longer reviews run on Sundays and at month-end."
+                    "已授权来源导入新资料后自动整理。「立即整理」也会检查导入来源中遗漏的旧记录。每天 21:30 归纳，22:00 生成复盘，周日和月末进行长期整理。",
+                    "New imports from authorized sources trigger Dreaming. Run now also checks older imports. Daily synthesis starts at 21:30 and review at 22:00. Longer reviews run on Sundays and at month-end."
                 )
             )
             .font(.callout).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
             Text(
                 t(
-                    "完全访问时，会将已启用来源的资料提交给登录的 Codex 处理。",
-                    "With full access, selected source material is processed by the signed-in Codex account.")
+                    "完全访问时，会将已启用来源的资料提交给 \(app.homeProviderDestination) 处理。",
+                    "With full access, selected source material is processed by \(app.homeProviderDestination).")
             ).font(.caption).fixedSize(horizontal: false, vertical: true)
+            if !app.homeProviderReady {
+                Button(t("检查模型服务和客户端", "Check provider and CLI")) { setup = false; app.openHomeProviderSetup() }
+            }
             if let error = runtime.issue {
                 Text(issueLabel(error)).font(.caption).fixedSize(horizontal: false, vertical: true).foregroundStyle(Aizuri.warning)
             }
@@ -214,7 +218,7 @@ struct DreamDesk: View {
                     }
                 }.disabled(
                     runtime.paused || runtime.running != nil || app.homeAccess != .full
-                        || (!resuming && app.account?.signedIn != true) || app.pending != nil)
+                        || !app.homeProviderReady || app.pending != nil)
             }
             Divider()
             DreamNotificationSettings(english: app.english)
@@ -227,7 +231,7 @@ struct DreamDesk: View {
             Text("Dreaming").font(.system(size: 22, weight: .semibold))
             if runtime.running != nil {
                 ProgressView().controlSize(.small)
-            } else if !runtime.paused && (runtime.issue != nil || app.account?.signedIn != true || app.homeAccess != .full) {
+            } else if !runtime.paused && (runtime.issue != nil || !app.homeProviderReady || app.homeAccess != .full) {
                 Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(Aizuri.warning)
                     .accessibilityHidden(true)
             }
@@ -462,7 +466,7 @@ struct DreamDesk: View {
     }
     private var canReply:Bool {
         !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && app.pending==nil
-            && app.homeAccess == .full && app.account?.signedIn==true
+            && app.homeAccess == .full && app.homeProviderReady
     }
     private func sendReply(_ msg:DreamMessage) {
         guard canReply else{return}
@@ -481,6 +485,9 @@ struct DreamDesk: View {
         VStack(alignment: .leading, spacing: 15) {
             Text(msg.title).font(.title2.weight(.medium))
             Text(msg.text).fixedSize(horizontal: false, vertical: true)
+            if !app.homeProviderReady {
+                Button(t("设置模型服务", "Set up model provider")) { selectedMessage = nil; app.openHomeProviderSetup() }
+            }
             TextField(t("告诉奇异点你的决定", "Your answer"), text: $text, axis: .vertical).lineLimit(3...8)
                 .chatReturn(enabled:canReply) {sendReply(msg)}
             HStack {

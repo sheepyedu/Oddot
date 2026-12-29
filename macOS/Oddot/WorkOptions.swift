@@ -274,11 +274,21 @@ struct WorkFiles: Sendable {
         guard data.count == size else { throw WorkIssue.failed }
         return ("image/" + (ext == "jpg" ? "jpeg" : ext), data)
     }
+    private var preparedImages: [(type: String, bytes: Data)]?
+    mutating func prepareClaudeImages() throws {
+        var total = 0
+        preparedImages = try images.map { file in
+            let image = try Self.imageData(file)
+            total += image.bytes.count
+            guard total <= 20_000_000 else { throw WorkIssue.tooLarge }
+            return image
+        }
+    }
     func claude(_ text: String) throws -> String {
         var content: [WorkBridge.Dict] = [["type": "text", "text": text]]
         var total = 0
-        for file in images {
-            let data = try Self.imageData(file)
+        for (index, file) in images.enumerated() {
+            let data = try preparedImages?[index] ?? Self.imageData(file)
             total += data.bytes.count
             guard total <= 20_000_000 else { throw WorkIssue.tooLarge }
             content.append([

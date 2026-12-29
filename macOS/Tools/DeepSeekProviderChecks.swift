@@ -15,6 +15,7 @@ import SwiftUI
     static let key = "sk-fixture-only-provider-7312"
 
     static func main() async {
+        setbuf(stdout, nil)
         defer { DeepSeekProviderStore.profileDefaults.removePersistentDomain(forName: DeepSeekProviderStore.isolatedDomain) }
         do {
             let home = FileManager.default.homeDirectoryForCurrentUser
@@ -25,6 +26,9 @@ import SwiftUI
             if ProcessInfo.processInfo.environment["ODDOT_DEEPSEEK_API_KEY"] != nil {
                 _ = try store.save(DeepSeekPreset.chat.profile(), apiKey: key, activate: true)
                 let value = try DeepSeekHarness.resolveConfig()
+                if OddotEdition.isDeepSeek {
+                    try expect(DeepSeekHarness.interactiveConfig?.apiKey == key, "interactive Home ignores injected benchmark credentials")
+                }
                 try expect(value.source == "env" && value.model == "benchmark-model" && value.apiKey == "benchmark-fixture"
                            && !value.tunedPrompt && value.wireFormat == .anthropicMessages && !DeepSeekHarness.isActive,
                            "explicit benchmark variables and activation override")
@@ -32,9 +36,11 @@ import SwiftUI
                 return
             }
             try edition()
+            try reviewPolicy()
             if OddotEdition.isCodex { return }
             try crud()
             try discovery(home)
+            try await readiness(home)
             try await withServer { url in
                 try await connection(url)
                 for format in [DeepSeekWireFormat.openaiChat, .openaiResponses] {
@@ -112,7 +118,9 @@ import SwiftUI
         copy.baseURL = "https://different.example"
         do { try store.save(copy); throw Failure(check: "reused key across endpoints") } catch DeepSeekProfileError.key {}
         try store.delete(copy.id)
-        try expect(try store.activeCredentials()?.1 == key, "restore other key")
+        try expect(try store.activeCredentials() == nil, "deletion pauses routing")
+        try store.activate(first.id)
+        try expect(try store.activeCredentials()?.1 == key, "explicit restore")
         try store.delete(first.id)
         try expect(store.snapshot.profiles.isEmpty && !DeepSeekHarness.isConfigured, "remove last profile")
         try expect(try DeepSeekWireFormat.openaiChat.endpoint("https://api.deepseek.com/v1/chat/completions").path == "/v1/chat/completions", "endpoint normalization")
@@ -156,12 +164,114 @@ import SwiftUI
                    "masked previews")
         guard let dsh = list.first(where: { $0.source.contains("VOLCENGINE") }) else { throw Failure(check: "DSH") }
         try store.importConfig(dsh)
+        guard let rescanned = store.discoverLocalConfigs(home: home, environment: env).first(where: { $0.source == dsh.source })
+        else { throw Failure(check: "DSH re-scan") }
+        try store.importConfig(rescanned)
+        try expect(store.snapshot.active == nil && store.snapshot.profiles.count == 1 && store.alreadyImported(dsh), "idempotent import remains inactive")
+        try store.activate(store.snapshot.profiles[0].id)
         let credentials = try store.activeCredentials()
         try expect(credentials?.0.keySource == .imported && credentials?.1 == "sk-dsh-test-long-1111", "import")
         for (path, contents) in files {
             try expect(try String(contentsOf: home.appendingPathComponent(path), encoding: .utf8) == contents, "read-only discovery")
         }
+        try expect(credentials?.0.model == dsh.model && credentials?.0.baseURL == dsh.baseURL, "paired DSH endpoint")
+        try store.delete(store.snapshot.profiles[0].id)
+        try expect(!DeepSeekHarness.isConfigured && DeepSeekHarness.interactiveConfig == nil, "no silent DSH after deletion")
+        print("PASS explicit import, deduplication and no silent DSH fallback")
         print("PASS synthetic DSH, Claude, Codex, environment discovery and one-click import")
+    }
+
+    static func reviewPolicy() throws {
+        let en = DreamHarness.ReviewPolicy(english: true), zh = DreamHarness.ReviewPolicy(english: false)
+        try en.validate(Array(repeating: "project", count: 350).joined(separator: " "))
+        try en.validate(Array(repeating: "a", count: 520).joined(separator: " "))
+        try en.validate(String(repeating: "x", count: 3800))
+        try zh.validate(String(repeating: "文", count: 540))
+        for (rule, body) in [(en, String(repeating: "a ", count: 521)), (en, String(repeating: "x", count: 3801)),
+                             (zh, String(repeating: "文", count: 541))] {
+            do { try rule.validate(body); throw Failure(check: "review limit") } catch is DreamInspector.Rejection {}
+        }
+        try expect(DreamHarness.timeout(delta: true, discovery: false) == nil, "no delta timeout")
+        let rows = (0..<300).map { DreamRow(id: "m\($0)", collection: "memory", label: "Project example \($0)",
+            body: "A shared sample of synthetic project notes for a regression.", source: "projects") }
+        let pairs = OddotMCP.duplicateCandidates(rows)
+        try expect(pairs.count == (OddotEdition.isDeepSeek ? 10 : 0), "bounded provider-only candidates")
+        print("PASS language-specific review limits, advisory delta deadline and \(OddotEdition.current.rawValue) overview policy")
+    }
+
+    static func readiness(_ home: URL) async throws {
+        let app = OddotStore(dataFolder: home.appendingPathComponent("desktop"))
+        let engine = DreamingEngine(sources: { ["audio"] })
+        app.prepareFirstDream(engine: engine)
+        app.account = WorkAccount(signedIn: true, plan: "Work-only")
+        try expect(!app.homeProviderReady && app.account == nil, "Work cannot authorize Home")
+        let first = try store.save(DeepSeekPreset.chat.profile(), apiKey: key, activate: true)
+        app.draft = "retain me"
+        app.send(records: [])
+        try expect(!app.homeProviderReady && app.pending == nil && app.draft == "retain me" && app.openDeepSeekSettings, "CLI preflight retains draft")
+        let cli = URL(fileURLWithPath: WorkBridge.resolve("claude")!)
+        try mockClaude.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        try await Task.sleep(for: .milliseconds(40))
+        try expect(app.homeProviderReady && app.homeProviderRevision > 0 && app.homeProviderDestination.contains("api.deepseek.com")
+                   && !app.homeProviderDestination.contains(key), "observable profile readiness and destination")
+        try expect(app.confirmFirstScope(["audio"], engine: engine) && app.chooseFirstDream(30, engine: engine)
+                   && app.dreamRouteAuthorized, "first Dream authorization without Codex")
+        let frozen = HomeChat(access: .selected, sources: [], directory: home)
+        let original = app.dreamAccountStamp
+        try expect(app.chatInput.agent == .claude && app.chatInput.catalog.allSatisfy { ChatCommand.homeAllowed($0.id) },
+                   "Home transport and command catalog")
+        try expect(ChatFailure(DreamInterruption.quota, deepSeekHome: true) == .providerQuota
+                   && ChatFailure(DreamInterruption.offline, deepSeekHome: true) == .providerOffline
+                   && ChatFailure(WorkIssue.notInstalled, deepSeekHome: true) == .claudeMissing, "Home diagnostics")
+        let large = home.appendingPathComponent("paste.png")
+        try Data(repeating: 42, count: 6_000_000).write(to: large)
+        app.chatInput.files = [large]
+        app.chatInput.temporaryFiles.insert(large)
+        app.send(records: [])
+        try expect(app.pending == nil && app.draft == "retain me" && app.chatInput.files == [large]
+                   && app.chatInput.temporaryFiles.contains(large), "oversized pasted image retained")
+        try Data(repeating: 42, count: 4_500_000).write(to: large)
+        do { _ = try WorkFiles(Array(repeating: large, count: 5), .claude); throw Failure(check: "aggregate image limit") }
+        catch WorkIssue.tooLarge {}
+        app.chatInput.removeFiles()
+        let message = Entry(user: true, text: "fixture", scope: "full")
+        let chat = ChatLog(entries: [message])
+        app.desk.chats = [chat]
+        app.chatID = chat.id
+        app.pending = chat.id
+        let chain = WorkChain(chat: chat.id, question: message.id, app: app, session: app.chatInput)
+        try expect(chain.accepts(app), "Work callback accepted on original profile")
+        for command in ["model", "speed", "effort", "goal", "models", "reasoning", "fast", "provider", "login", "usage"] {
+            app.draft = "/" + command
+            try expect(!app.enqueueHome() && app.upNext.isEmpty, "unavailable command bypassed queue")
+        }
+        app.draft = "queued content"
+        try expect(app.enqueueHome() && app.upNext.first?.route?.routeDigest == original, "queued immutable route")
+        let second = try store.save(DeepSeekPreset.ark.profile(), apiKey: key, activate: true)
+        try await Task.sleep(for: .milliseconds(40))
+        try expect(!chain.accepts(app) && !app.dreamRouteAuthorized && app.needsFirstDream && app.dreamAccountStamp != original
+                   && app.upNext.first?.uncertain == true && frozen.deepSeek?.profileID == first.id, "route change pauses Dream, callbacks and queue")
+        do { _ = try await frozen.run("never delivered") { _ in }; throw Failure(check: "stale callback ran") }
+        catch WorkIssue.authorization {}
+        let revision = app.dreamAccountStamp
+        try store.save(second, apiKey: "sk-new-test-key")
+        try expect(app.dreamAccountStamp != revision, "credential replacement invalidates consent")
+        let voice = VoiceSettings(defaults: DeepSeekProviderStore.profileDefaults)
+        voice.engine = .codex
+        try expect(voice.engine == .local, "voice policy")
+        do { try MobileVoiceBridge.validateHomePolicy(["provider": "codex"]); throw Failure(check: "mobile override") }
+        catch MobileError.invalid_access {}
+        var preset = DeepSeekPreset.deepseek.profile()
+        preset.selectWire(.openaiChat)
+        try expect(preset.baseURL == "https://api.deepseek.com/v1", "preset wire correction")
+        preset.baseURL = "https://custom.example/api"
+        preset.selectWire(.anthropicMessages)
+        try expect(preset.baseURL == "https://custom.example/api", "manual URL preserved")
+        try store.delete(second.id)
+        try store.delete(first.id)
+        try expect(!app.homeProviderReady, "deleted profile disables Home")
+        print("PASS First Dream, observable readiness, CLI and image preflight, route freeze, queue, Work callback, voice and mobile policy")
     }
 
     static func withServer(_ action: (String) async throws -> Void) async throws {
@@ -181,6 +291,9 @@ import SwiftUI
             var profile = DeepSeekProviderProfile(name: "test", baseURL: url + "/v1", wireFormat: wire)
             let passed = await store.testConnection(profile: profile, apiKey: key)
             try expect(passed.passed && passed.httpStatus == 200 && passed.latencyMS >= 0, "ping \(wire)")
+            profile.model = "empty"
+            let empty = await store.testConnection(profile: profile, apiKey: key)
+            try expect(!empty.passed && empty.status == .response, "empty model output")
             profile.model = "missing"
             let badModel = await store.testConnection(profile: profile, apiKey: key)
             try expect(badModel.status == .model && badModel.httpStatus == 404, "model diagnostics")
@@ -254,6 +367,64 @@ import SwiftUI
         try expect(deltas.compactMap { $0["partial_json"] as? String }.joined() == #"{"q":9}"#, "stream args")
         let usage = events.first { $0["type"] as? String == "message_delta" }?["usage"] as? Object
         try expect(usage?["output_tokens"] as? Int == 8 && usage?["input_tokens"] as? Int == 12, "stream usage")
+        func result(_ name: String, stream: Bool = false) async throws -> (Int, String) {
+            let (data, response) = try await session.data(for: request(stream, bridge.token, name))
+            return ((response as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data, as: UTF8.self))
+        }
+        for invalid in ["in_progress", "queued", "failed", "cancelled", "unknown", "filtered", "unfinished"] {
+            let (status, payload) = try await result(invalid)
+            try expect(status >= 400 && !payload.contains("end_turn"), "reject \(invalid) \(format)")
+        }
+        let refused = try await result("refusal")
+        try expect(refused.0 == 200 && refused.1.contains("declined safely"), "refusal-only output")
+        let limit = try await result("limited")
+        try expect(limit.0 == 200 && limit.1.contains("max_tokens"), "max token distinction")
+        let partial = try await result("unterminated", stream: true)
+        try expect(!partial.1.contains("message_stop") && partial.1.contains("error"), "framing alone is not completion")
+        let mixed = try await result("interleaved", stream: true)
+        let frames = mixed.1.components(separatedBy: "\n").filter { $0.hasPrefix("data: ") }.compactMap { WorkBridge.dict(Data($0.dropFirst(6).utf8)) }
+        let fragments = frames.compactMap { ($0["delta"] as? Object)?["partial_json"] as? String }
+        try expect(fragments == [#"{"q":9}"#, #"{"q":8}"#] && mixed.1.contains("世界") && mixed.1.contains("message_stop"),
+                   "multiline CRLF, comments, interleaved tool args and text \(format)")
+        if format == .openaiResponses {
+            let parts = try await result("parts")
+            try expect(parts.0 == 200 && parts.1.contains("firstsecond") && parts.1.contains("onetwo"), "all done-only parts")
+        }
+        for media in ["image", "document"] {
+            var value = try request(false, bridge.token, "typed")
+            var body = WorkBridge.dict(value.httpBody!)!
+            var history = body["messages"] as! [Object]
+            var prior = history[1]["content"] as! [Object]
+            prior.insert(["type": "thinking", "thinking": "previous reasoning"], at: 0)
+            history[1]["content"] = prior
+            let image: Object = ["type": media, "source": ["type": "base64", "media_type": "image/png", "data": "QUJD"]]
+            history[2]["content"] = [["type": "tool_result", "tool_use_id": "prior", "is_error": true,
+                                      "content": [["type": "text", "text": "found"], image]] as Object]
+            body["messages"] = history
+            body["thinking"] = ["type": "enabled", "budget_tokens": 4096] as Object
+            value.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (_, response) = try await session.data(for: value)
+            try expect((response as? HTTPURLResponse)?.statusCode == (media == "image" ? 200 : 400), "typed tool result \(media)")
+        }
+        print("PASS \(format.badge) terminal states, SSE framing and tool interleaving, media, reasoning and refusal")
+        for mode in ["before", "during", "stop"] {
+            let ticket = "cancel-" + mode + "-" + format.badge
+            let value = try request(true, bridge.token, ticket)
+            let waiting = Task { try await session.data(for: value) }
+            func observed(_ state: String) async throws -> Bool {
+                for _ in 0..<50 {
+                    let (data, _) = try await session.data(from: URL(string: url + "/" + ticket)!)
+                    if WorkBridge.dict(data)?["state"] as? String == state { return true }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                return false
+            }
+            try expect(try await observed("waiting"), "upstream pending \(mode)")
+            if mode == "stop" { bridge.stop() } else { waiting.cancel() }
+            try expect(try await observed("closed"), "upstream cancelled \(mode)")
+            _ = try? await waiting.value
+        }
+        print("PASS \(format.badge) upstream cancellation before headers, during SSE and on stop")
         print("PASS \(format.badge) real loopback HTTP, JSON, live SSE, tools, usage, token and errors")
     }
 
@@ -331,7 +502,8 @@ send(type="result", result="answer [1]", is_error=False)
 """#
 
     static let mockServer = #"""
-import http.server, json, threading
+import http.server, json, threading, select
+cancellations = {}
 gate = threading.Event()
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -344,7 +516,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
     def do_GET(self):
         if self.path == '/release': gate.set()
-        self.reply(200, {})
+        self.reply(200, {"state":cancellations.get(self.path[1:])})
     def event(self, event):
         self.wfile.write(('data: '+json.dumps(event)+'\n\n').encode())
         self.wfile.flush()
@@ -361,9 +533,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert limit == 16 and body['stream'] == False
             if not chat and not responses:
                 assert self.path == '/v1/messages' and self.headers.get('anthropic-version') == '2023-06-01'
-            return self.reply(200, {"output" if responses else "choices" if chat else "content":[{"text":"ok"}]})
+            if body["model"] == "empty": return self.reply(200, {"output":[],"choices":[],"content":[]})
+            if responses: return self.reply(200, {"status":"completed","output":[{"content":[{"type":"output_text","text":"ok"}]}]})
+            if chat: return self.reply(200, {"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]})
+            return self.reply(200, {"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]})
         assert responses or chat
         assert body['model'] == 'fixed-model' and limit == 57 and body['temperature'] == 0.3
+        question = messages[0 if responses else 1]["content"]
+        if question == "typed":
+            encoded = json.dumps(messages)
+            assert "previous reasoning" in encoded and "Tool error" in encoded and "QUJD" in encoded and "found" in encoded
+            assert body.get("reasoning" if responses else "thinking")
+            if responses: return self.reply(200, {"status":"completed","output":[{"type":"message","content":[{"text":"typed"}]}]})
+            return self.reply(200, {"choices":[{"message":{"content":"typed"},"finish_reason":"stop"}]})
         tool = body["tools"][0]
         if responses:
             assert body["instructions"] == 'personal assistant' and body['store'] == False
@@ -385,6 +567,72 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    {"type":"message","content":[{"type":"output_text","text":"hello"}]},call]
         usage = {"input_tokens":12, "output_tokens":8}
         response = {"output":outline,"status":"completed","usage":usage}
+        def start_stream():
+            self.send_response(200)
+            self.send_header('Content-Type','text/event-stream')
+            self.end_headers()
+        def send_partial():
+            if responses: self.event({"type":"response.output_text.delta","output_index":0,"delta":"partial"})
+            else: self.event({"choices":[{"delta":{"content":"partial"}}]})
+        if question.startswith("cancel-"):
+            if "during" in question:
+                start_stream()
+                send_partial()
+            cancellations[question] = "waiting"
+            if select.select([self.connection],[],[],8)[0]:
+                try: self.connection.recv(1)
+                except OSError: pass
+                cancellations[question] = "closed"
+            return
+        if question == "unterminated":
+            start_stream()
+            send_partial()
+            self.wfile.write(b'data: [DONE]\n\n')
+            return
+        if question == "interleaved":
+            start_stream()
+            def send(obj):
+                data = json.dumps(obj,ensure_ascii=False).replace(", ",",\r\ndata: ",1)
+                self.wfile.write((': keepalive\r\ndata: '+data+'\r\n\r\n').encode())
+                self.wfile.flush()
+            def tool_part(i, args, first=False):
+                if responses:
+                    if first: send(dict(type="response.output_item.added",output_index=i,item=dict(type="function_call",call_id="c"+str(i),name="lookup",arguments="")))
+                    send(dict(type="response.function_call_arguments.delta",output_index=i,delta=args))
+                else:
+                    item = dict(index=i,function=dict(arguments=args))
+                    if first: item.update(id="c"+str(i),function=dict(name="lookup",arguments=args))
+                    send({"choices":[{"delta":{"tool_calls":[item]}}]})
+            tool_part(0,'{"q":',True)
+            if responses: send(dict(type="response.output_text.delta",output_index=2,delta="世界"))
+            else: send({"choices":[{"delta":{"content":"世界"}}]})
+            tool_part(1,'{"q":',True)
+            tool_part(1,'8}')
+            tool_part(0,'9}')
+            if responses: send(dict(type="response.completed",response={"status":"completed"}))
+            else:
+                send({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})
+                self.wfile.write(b'data: [DONE]\n\n')
+            return
+        if question == "parts":
+            start_stream()
+            for i,text in enumerate(["one","two"]):
+                self.event(dict(type="response.reasoning_summary_text.done",item_id="r",output_index=0,summary_index=i,text=text))
+            for i,text in enumerate(["first","second"]):
+                self.event(dict(type="response.output_text.done",item_id="m",output_index=1,content_index=i,text=text))
+            self.event(dict(type="response.completed",response=dict(status="completed",output=[
+                dict(type="reasoning",id="r",summary=[dict(text="one"),dict(text="two")]),
+                dict(type="message",id="m",content=[dict(text="first"),dict(text="second")])])))
+            return
+        if question not in ("question", "error"):
+            if responses:
+                status = {"filtered":"incomplete","unfinished":"incomplete","limited":"incomplete","refusal":"completed"}.get(question,question)
+                reason = {"filtered":"content_filter","limited":"max_output_tokens"}.get(question,"other")
+                block = {"type":"refusal","refusal":"declined safely"} if question=="refusal" else {"text":"partial"}
+                return self.reply(200,dict(status=status,output=[dict(type="message",content=[block])],incomplete_details=dict(reason=reason)))
+            reason = {"refusal":"stop","limited":"length","filtered":"content_filter","unfinished":None}.get(question,question)
+            message = {"refusal":"declined safely"} if question=="refusal" else {"content":"partial"}
+            return self.reply(200,{"choices":[dict(message=message,finish_reason=reason)]})
         if not body["stream"]:
             if responses: return self.reply(200, response)
             message = {"reasoning_content":"summary","content":"hello","tool_calls":[{"id":"next","function":call}]}

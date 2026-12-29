@@ -37,8 +37,8 @@ struct DreamWelcomeCard: View {
             if waiting {
                 Text(
                     app.t(
-                        "已启用首次自动追溯。请登录 Codex，将首页权限设为「完全访问」。资料就绪后，奇异点会自动开始整理。",
-                        "Your first pass is enabled. Sign in to Codex and set Home to Full access. Oddot will start when your records are ready."
+                        "已启用首次自动追溯。请检查模型服务（\(app.homeProviderDestination)），将首页权限设为「完全访问」。资料就绪后，奇异点会自动开始整理。",
+                        "Your first pass is enabled. Check your model provider (\(app.homeProviderDestination)) and set Home to Full access. Oddot will start when your records are ready."
                     )
                 )
                 .fixedSize(horizontal: false, vertical: true).lineSpacing(3)
@@ -55,8 +55,8 @@ struct DreamWelcomeCard: View {
             Label {
                 Text(
                     app.t(
-                        "近 30 天和更早的已授权资料片段会提交给当前登录的 Codex，可能消耗账户用量。",
-                        "Excerpts from the last 30 days and earlier authorized records go to your signed-in Codex account and may count toward your usage."
+                        "近 30 天和更早的已授权资料片段会提交给 \(app.homeProviderDestination)，可能消耗账户用量。",
+                        "Excerpts from the last 30 days and earlier authorized records go to \(app.homeProviderDestination) and may count toward your usage."
                     )
                 )
                 .fixedSize(horizontal: false, vertical: true)

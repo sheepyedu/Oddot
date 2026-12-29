@@ -677,6 +677,9 @@ private final class MobileRelayPolicy: NSObject, URLSessionTaskDelegate {
                 defer { peer.jobs -= 1 }
                 var result: MobileJSON
                 do {
+                    if OddotEdition.isDeepSeek && ["chat.send", "chat.steer", "voice.start"].contains(op) {
+                        try MobileVoiceBridge.validateHomePolicy(body)
+                    }
                     result = try await self.sync.handle(request, device: device, sid: auth.cipher.sid)
                     if try result.mobileData().count > 390000 { throw MobileError.oversized }
                 } catch { result = ["ok": false, "error": (error as? MobileError)?.rawValue ?? "unavailable"] }
@@ -771,6 +774,9 @@ private final class MobileVoiceProcess: @unchecked Sendable {
         var audio = Data()
         var transcript = [String: String]()
         var utterance = UUID().uuidString
+        let route = DeepSeekHarness.interactiveConfig
+        var provider = "codex"
+        var model: String?
         init(sid: String, deviceID: String, chat: UUID, engine: String, rate: Int) {
             self.sid = sid
             self.deviceID = deviceID
@@ -788,8 +794,20 @@ private final class MobileVoiceProcess: @unchecked Sendable {
     var onHangup: ((String, Bool) -> Void)?
     func bind(_ app: OddotStore) { self.app = app }
 
+    static func validateHomePolicy(_ body: MobileJSON) throws {
+        guard OddotEdition.isDeepSeek else { return }
+        guard let route = DeepSeekHarness.interactiveConfig, DeepSeekHarness.claudePath != nil else { throw MobileError.unavailable }
+        for field in ["provider", "agent"] where body[field] != nil {
+            guard body.mobileString(field) == "deepseek" else { throw MobileError.invalid_access }
+        }
+        if body["model"] != nil && body.mobileString("model") != route.model { throw MobileError.invalid_access }
+        if let text = body.mobileString("text"), let (command, _) = ChatCommand.parts(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+           !ChatCommand.homeAllowed(command) || ["login", "usage"].contains(command) { throw MobileError.invalid_access }
+    }
     func start(_ body: MobileJSON, sid: String, deviceID: String) throws -> MobileJSON {
-        let engine = body.mobileString("engine") ?? "codex"
+        try Self.validateHomePolicy(body)
+        let engine = body.mobileString("engine") ?? (OddotEdition.isDeepSeek ? "local" : "codex")
+        if OddotEdition.isDeepSeek && engine != "local" { throw MobileError.invalid_access }
         let rate = Int(body.mobileInt("sample_rate") ?? (engine == "local" ? 16000 : 24000))
         guard ["codex", "local"].contains(engine), [16000, 24000].contains(rate),
               ["pcm16", "adpcm"].contains(body.mobileString("codec") ?? "pcm16"),
@@ -805,6 +823,9 @@ private final class MobileVoiceProcess: @unchecked Sendable {
     private func begin(_ call: Call) throws {
         guard let app else { call.ready = true; call.phase = "listening"; return }
         let local = call.engine == "local"
+        guard !OddotEdition.isDeepSeek || (local && call.route?.stillSelected == true) else { throw MobileError.unavailable }
+        call.provider = call.route != nil ? "deepseek" : (local ? app.chatInput.agent.rawValue : "codex")
+        call.model = call.route?.model ?? app.chatInput.options.model
         let binary = local ? nil : WorkBridge.resolve("codex")
         guard local || binary != nil else { throw MobileError.unavailable }
         let process = MobileVoiceProcess(), turn = call.currentTurnID
@@ -820,6 +841,7 @@ private final class MobileVoiceProcess: @unchecked Sendable {
             let prompt = HomeVoiceController.voicePolicy(.selected)
             let model = settings.codexBackingModel
             let modelName = model.isEmpty || model == "home" ? WorkOptions.load(.codex, .standard, home: true).model : model
+            call.model = modelName
             process.send(["op": "start", "binary": binary, "voice": settings.codexVoice, "model": modelName,
                           "allowWeb": false, "tools": [], "prompt": prompt, "instructions": prompt,
                           "history": history.map { ["role": $0.role, "text": $0.text] }])
@@ -975,9 +997,12 @@ private final class MobileVoiceProcess: @unchecked Sendable {
         guard final else { return }
         call.submitted = role == "user"
         if let app, !app.storageProblem {
-            let entry = Entry(user: role == "user", text: text, scope: "selected", provider: "codex", voice: true)
+            let entry = Entry(user: role == "user", text: text, scope: "selected", provider: call.provider, model: call.model, providerDestination: call.route?.destination, voice: true)
             if let i = app.desk.chats.firstIndex(where: { $0.id == call.chat }) { app.desk.chats[i].entries.append(entry) }
             else { app.desk.chats.insert(ChatLog(id: call.chat, entries: [entry]), at: 0) }
+            if let route = call.route, let i = app.desk.chats.firstIndex(where: { $0.id == call.chat }) {
+                app.desk.chats[i].configuration = ConversationConfiguration(.claude, .init(model: route.model, effort: "", tier: ""))
+            }
         }
         if call.detached, role == "assistant" {
             backgroundDone?(call.deviceID, call.chat)
@@ -992,11 +1017,14 @@ private final class MobileVoiceProcess: @unchecked Sendable {
         call.task = Task { [weak self, weak call] in
             guard let self, let call else { return }
             do {
-                var client = HomeChat(access: .selected, sources: [], directory: app.projectRoot)
-                client.provider = app.chatInput.agent
+                var client = HomeChat(access: .selected, sources: [], directory: app.projectRoot, deepSeek: call.route)
+                client.provider = call.route == nil ? app.chatInput.agent : .claude
                 let original = app.chatInput.options
                 client.settings = client.provider == .codex
                     ? HomeVoiceController.localOptions(original, model: app.chatInput.currentModel) : original
+                if let route = call.route { client.settings = .init(model: route.model, effort: "", tier: "") }
+                call.provider = client.executedProvider
+                call.model = client.executedModel
                 client.languageEnglish = app.english
                 let history = app.desk.chats.first { $0.id == call.chat }?.entries ?? []
                 let prompt = try client.prompt(question: question, history: Array(history.dropLast()), attachments: [], english: app.english)

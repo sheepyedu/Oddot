@@ -82,7 +82,7 @@ struct DreamWeChatNotice: View {
     @EnvironmentObject private var app: OddotStore
     @ObservedObject private var hub = ConnectorHub.shared
     var body: some View {
-        if let wx = hub.items.first(where: { $0.id == "wechat" }), wx.connected && !wx.dreamEnabled {
+        if OddotEdition.current.supportsWeChatImport, let wx = hub.items.first(where: { $0.id == "wechat" }), wx.connected && !wx.dreamEnabled {
             HStack {
                 Label(app.t("微信快照未参与整理。请在微信连接器中核对会话范围和「加入整理与首页检索」。",
                             "The WeChat snapshot is excluded. Check the chat scope and “Include in Dreaming and Home search” in Connectors."),
@@ -139,7 +139,8 @@ struct FirstDreamPanel: View {
     private var missing: [ConnectorInfo] { selected.filter { FirstDreamReadiness.needsSync($0) } }
     private var ready: Bool {
         FirstDreamReadiness.canContinue(selected, hub: hub, checked: !checking && !permissions.checking,
-                                        signedIn: app.account?.signedIn == true)
+                                        signedIn: app.homeProviderReady)
+            && (stage != .confirm || app.firstAccount == app.dreamAccountStamp)
             && app.homeAccess == .full && app.pending == nil
             && !app.storageProblem && !library.error && !DreamRuntime.shared.paused
     }
@@ -198,10 +199,10 @@ struct FirstDreamPanel: View {
         }
         if checking || hub.refreshing {
             ProgressView().controlSize(.small)
-        } else if app.account?.signedIn != true {
-            Button(t("检查 Codex 登录或模型配置", "Check Codex sign-in or model setup")) {
+        } else if !app.homeProviderReady {
+            Button(t("检查模型服务和客户端", "Check model provider and CLI")) {
                 app.firstPanel = nil
-                app.showSettings = true
+                app.openHomeProviderSetup()
             }
         } else if app.homeAccess != .full {
             Button(t("回首页设置完全访问", "Set full access on Home")) {
@@ -231,8 +232,8 @@ struct FirstDreamPanel: View {
         Text(t("开始首次 Dream？", "Start your first Dream?")).font(.title2.bold())
         Text(
             t(
-                "奇异点会为已授权的全部可用历史建立时间线，标出近 30 天。模型分批写入记忆，暂停后仍保留已写内容。第二轮查重、合并并补正。资料片段会提交给当前配置的模型服务，可能消耗账户用量。",
-                "Oddot indexes all available authorized history and highlights the last 30 days. The model saves batches even if you pause, then reviews, merges and refines memories. Excerpts go to your configured model provider and may count toward your usage."
+                "奇异点会为已授权的全部可用历史建立时间线，标出近 30 天。模型分批写入记忆，暂停后仍保留已写内容。第二轮查重、合并并补正。资料片段会提交给 \(app.homeProviderDestination)，可能消耗账户用量。",
+                "Oddot indexes all available authorized history and highlights the last 30 days. The model saves batches even if you pause, then reviews, merges and refines memories. Excerpts go to \(app.homeProviderDestination) and may count toward your usage."
             )
         ).fixedSize(horizontal: false, vertical: true)
         Label(
@@ -242,7 +243,7 @@ struct FirstDreamPanel: View {
         ).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
         Label(t("整理期间可继续浏览和使用 Work，记忆和待办暂时只读。此后导入新资料会自动整理。", "Browse and use Work while memories and to-dos are read-only. New imports trigger Dreaming automatically."), systemImage: "macwindow")
         Text(
-            (ConnectorAI.enabled ? "API" : "Codex") + "  ·  "
+            app.homeProviderDestination + "  ·  "
                 + selected.map { $0.title(app.english) }.joined(separator: " · ")
         ).font(.callout).foregroundStyle(Aizuri.secondary)
         if checking || hub.refreshing {

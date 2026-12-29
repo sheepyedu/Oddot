@@ -74,7 +74,11 @@ struct DreamSetup: Codable, Equatable {
         let engine = configured ?? DreamingEngine.shared
         guard firstDream == nil else { return }
         do {
-            let state = try engine.selection(home)
+            var state = try engine.selection(home)
+            if OddotEdition.isDeepSeek, state.stage == .authorized, state.accountStamp != dreamAccountStamp {
+                state = DreamSetup(stage: .deferred)
+                try state.store(home)
+            }
             firstDream = state
             if state.runID != nil, let existing = try? DreamHistory.read(home), existing.cursor != nil {
                 finishFirstNotice()
@@ -105,7 +109,26 @@ struct DreamSetup: Codable, Equatable {
         #endif
     }
     var needsFirstDream:Bool { firstDream.map { $0.stage != .authorized } == true }
+    func requireDreamConfirmation() {
+        guard OddotEdition.isDeepSeek else { return }
+        DreamRuntime.shared.cancelForProviderChange(self)
+        firstRunning = false
+        firstSelection.removeAll()
+        firstPanel = nil
+        let deferred = DreamSetup(stage: .deferred)
+        firstDream = deferred
+        do { try deferred.store(home) } catch { flash(t("无法保存整理设置。", "Could not save Dream settings.")); return }
+        flash(t("模型服务已变化，整理已暂停。请重新确认资料范围和接收方。",
+                "Dreaming paused after a provider change. Confirm the sources and destination again."))
+    }
+    var dreamRouteAuthorized: Bool {
+        guard OddotEdition.isDeepSeek else { return true }
+        guard let route = DeepSeekHarness.interactiveConfig,
+              let setup = try? DreamSetup.load(home), setup.stage == .authorized else { return false }
+        return setup.accountStamp == route.routeDigest
+    }
     var dreamAccountStamp:String {
+        if OddotEdition.isDeepSeek { return DeepSeekHarness.interactiveConfig?.routeDigest ?? "unconfigured" }
         let plan = account?.plan ?? ""
         return DreamCompletion.digest(Data((plan + "|" + String(ConnectorAI.enabled) + "|" + String(DreamCompletion.generationForScope)).utf8))
     }
@@ -114,7 +137,7 @@ struct DreamSetup: Codable, Equatable {
         firstPanel = .sources
     }
     func confirmFirstScope(_ ids:Set<String>,engine:DreamingEngine?=nil) -> Bool {
-        guard needsFirstDream, pending == nil, homeAccess == .full, !ids.isEmpty else {return false}
+        guard needsFirstDream, (!OddotEdition.isDeepSeek || homeProviderReady), pending == nil, homeAccess == .full, !ids.isEmpty else {return false}
         let current = (engine ?? .shared).loadSources()
         guard current == ids else {return false}
         firstSelection=ids
@@ -140,7 +163,7 @@ struct DreamSetup: Codable, Equatable {
                 return false
             }
             if days != nil {
-                guard firstPanel == .confirm, !firstSelection.isEmpty, engine.loadSources() == firstSelection,
+                guard firstPanel == .confirm, (!OddotEdition.isDeepSeek || homeProviderReady), !firstSelection.isEmpty, engine.loadSources() == firstSelection,
                       firstAccount == dreamAccountStamp, homeAccess == .full, pending == nil,
                       firstSignature == DreamSetup.fingerprint(firstSelection,root:home.deletingLastPathComponent())
                 else {firstPanel = .sources;return false}
@@ -150,7 +173,10 @@ struct DreamSetup: Codable, Equatable {
             firstPanel = nil
             firstDream = try engine.selection(home)
             offerDream = false
-            if days != nil { openFirstProgress() }
+            if days != nil {
+                if (try? DreamHistory.read(home))?.cursor != nil { firstRunning = false }
+                else { openFirstProgress() }
+            }
             return true
         } catch {
             flash(t("未能保存首次追溯设置，尚未开始。", "Couldn't save the history range. No pass started."))
