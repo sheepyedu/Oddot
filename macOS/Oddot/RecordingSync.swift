@@ -102,6 +102,7 @@ import SwiftUI
                 await Task.detached(priority: .utility) {
                     let proc = Process()
                     proc.executableURL = executable
+                    proc.environment = ProcessInfo.processInfo.environment.merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
                     proc.arguments = ["--connector", "--cli", cliSource] + args
                     proc.standardError = FileHandle.nullDevice
                     if let memory { return await memory.run(proc) }

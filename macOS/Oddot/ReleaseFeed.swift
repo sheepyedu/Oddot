@@ -30,7 +30,7 @@ struct ReleaseOffer: Equatable, Sendable {
 }
 
 enum ReleaseFeed {
-    static let bundleID = "local.oddot.desktop"
+    static let bundleID = OddotEdition.bundleID
     static let publishedManifest = URL(string: "https://syhy.work/oddot/stable/manifest.json")!
     static let preference = "oddot.update.feed.v1"
     static let directRetryPreference = "oddot.update.directRetry.v1"
@@ -46,14 +46,14 @@ enum ReleaseFeed {
     static let maxBytes = 256 * 1024 * 1024
     static let maxManifest = 64 * 1024
     static let maxNotes = 8192
-    static let context = Data("local.oddot.desktop/release/v1\0".utf8)
+    static let context = Data("\(OddotEdition.bundleID)/release/v1\0".utf8)
     static var localManifest: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-            "Library/Application Support/Oddot-Releases/stable/manifest.json")
+            "Library/Application Support/\(OddotEdition.releasesDirectoryName)/stable/manifest.json")
     }
     static var cache: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-            "Library/Caches/local.oddot.desktop/updates")
+            "Library/Caches/\(OddotEdition.bundleID)/updates")
     }
 
     enum ResponseIssue: Error { case http(Int), unexpectedResponse }

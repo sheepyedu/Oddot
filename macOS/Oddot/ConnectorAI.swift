@@ -22,10 +22,11 @@ struct ConnectorAI: Codable, Sendable {
         if let id = defaults.string(forKey: accountKey), UUID(uuidString: id) != nil { return id }
         return defaults.bool(forKey: enabledKey) && defaults.string(forKey: "oddot.assistant.url") != nil ? "default" : nil
     }
+    static let keychainService = OddotEdition.keychainPrefix + ".assistant.responses"
     private static func query(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "local.oddot.assistant.responses", kSecAttrAccount as String: account,
+            kSecAttrService as String: keychainService, kSecAttrAccount as String: account,
         ]
     }
     var valid: Bool {
@@ -155,9 +156,9 @@ struct ConnectorAIView: View {
             do {
                 let args = WorkBridge.arguments(.codex, access: .restricted, assistant: true)
                 #if ODDOT_SANDBOX
-                let temp = SandboxRuntime.scratchDirectory.appendingPathComponent(UUID().uuidString)
+                let temp = SandboxRuntime.scratchDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-Assistant-" + UUID().uuidString)
                 #else
-                let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                let temp = FileManager.default.temporaryDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-Assistant-" + UUID().uuidString)
                 #endif
                 try FileManager.default.createDirectory(
                     at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

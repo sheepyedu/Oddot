@@ -55,7 +55,7 @@ import Foundation
         bindings.values.filter { $0.node == node && $0.doc == doc }.sorted { $0.folder.path < $1.folder.path }
     }
     func share(_ node: OddotNode, doc: String, in parent: URL, reveal: Bool = true) async throws {
-        let dir = parent.resolvingSymlinksInPath().appendingPathComponent("Oddot-" + UUID().uuidString)
+        let dir = parent.resolvingSymlinksInPath().appendingPathComponent("\(OddotEdition.tempDirPrefix)-" + UUID().uuidString)
         guard !dir.path.hasPrefix(ConnectorBridge.home.resolvingSymlinksInPath().path + "/") else {
             throw OddotNode.Failure.service("protected_directory")
         }
@@ -75,7 +75,7 @@ import Foundation
     }
     private func valid(_ item: Export) -> Bool {
         guard bindings[item.id]?.folder == item.folder,
-            item.folder.lastPathComponent.hasPrefix("Oddot-"),
+            item.folder.lastPathComponent.hasPrefix("\(OddotEdition.tempDirPrefix)-"),
             item.folder.resolvingSymlinksInPath().standardizedFileURL.path == item.folder.standardizedFileURL.path,
             (try? LocalConnector.read(item.folder.appendingPathComponent(".oddot-share"), max: 1024))
                 == Data(item.id.utf8)

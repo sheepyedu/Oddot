@@ -98,7 +98,7 @@ struct DreamSyncRun: Sendable {
         let profile = slot?.directory(root) ?? root
         guard slot?.safe(root) != false, !fm.fileExists(atPath: profile.appendingPathComponent(id + "/paused").path),
             !fm.fileExists(
-                atPath: home.appendingPathComponent("Library/LaunchAgents/local.oddot." + item.id + ".sync.plist").path)
+                atPath: home.appendingPathComponent("Library/LaunchAgents/\(OddotEdition.launchdPrefix)." + item.id + ".sync.plist").path)
         else { return nil }
         return try MemoryTools.withCache(root: profile, file: "connectors/records") { db in
             let sql = """
@@ -147,11 +147,11 @@ struct DreamSyncRun: Sendable {
     /// Never load, replace, modify, or manually kick a launchd service.
     static func managed(_ id: String) -> Bool {
         let job = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents/local.oddot.connector.sync.plist")
+            .appendingPathComponent("Library/LaunchAgents/\(ConnectorBridge.scheduleLabel).plist")
         if ConnectorBridge.unifiedSchedule(job).contains(id) { return true }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        p.arguments = ["print", "gui/\(getuid())/local.oddot.\(id).sync"]
+        p.arguments = ["print", "gui/\(getuid())/\(OddotEdition.launchdPrefix).\(id).sync"]
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
@@ -177,7 +177,7 @@ struct DreamSyncRun: Sendable {
             "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
             "PYTHON_KEYRING_BACKEND": "keyring.backends.macOS.Keyring",
             "GH_PROMPT_DISABLED": "1",
-        ]
+        ].merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice

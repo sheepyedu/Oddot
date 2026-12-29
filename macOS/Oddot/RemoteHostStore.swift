@@ -271,7 +271,7 @@ enum SSHConfigImporter {
             return URL(fileURLWithPath:path).appendingPathComponent("test-hosts",isDirectory:true)
         }
         #endif
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Oddot/remote",isDirectory:true)
+        return OddotEdition.appSupportURL.appendingPathComponent("remote", isDirectory: true)
     }
     @Published private(set) var profiles: [RemoteServerProfile] = []
     @Published var runtimeStates: [String: RemoteHostRuntimeState] = [:]

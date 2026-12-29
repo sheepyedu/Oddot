@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import pkgutil
 import shlex
 import shutil
 import struct
@@ -11,9 +12,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .. import detached, runtime_env
 from .engine import HOME, Engine, Problem, atomic
 
-HOST = "local.oddot.x"
+HOST = runtime_env.LAUNCHD_PREFIX + ".x"
 MANIFEST = (
     Path.home()
     / "Library/Application Support/Google/Chrome/NativeMessagingHosts"
@@ -21,15 +23,38 @@ MANIFEST = (
 )
 EXT = Path(__file__).resolve().parent / "extension"
 
+# The public key identifies the unpacked Chrome extension. Keep the original
+# Codex origin, and give the second installation its own extension identity.
+SECONDARY_KEY = (
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvV5UY2m727Bm4dXW2PeIdVy8mS1/"
+    "lLIf0PFJoQe2YO05W5fGne/z/Aaqk2O2rsSfotRrxjlXXK57xPz5dUM0KlVWE0ZhFRF/EdAP"
+    "SR5bWupVrrfN0eSAH/ZnQPPeHxObwcDlHztiuaKib7DX++nUh6TkUsbEUTc+TilFUwedG5ob"
+    "nIkRC+YQejh+HvbLAmP/LDz4UfW6r/06S+msGx+ss4pziEjTyj9n+Q5UrN50zeK+cGDFCovR"
+    "ySjcZuS3T8mJrFtjNKDQs5hypgv3IK4qhJhPWt6CztSAagvXGb8sTkET/xwiZsmQsLy+w4n8"
+    "vq4QXDizthgOUkSd3Yv1YODadQIDAQAB"
+)
+
+
+def _manifest():
+    manifest = json.loads((EXT / "manifest.json").read_text())
+    if runtime_env.BUNDLE_ID != runtime_env.DEFAULT_BUNDLE_ID:
+        manifest["key"] = SECONDARY_KEY
+    return manifest
+
 
 def origin():
-    # Upgraded installations may still have an explicitly registered legacy host.
-    marker = EXT.parent / "legacy_origin.txt"
-    if marker.is_file():
-        return marker.read_text(encoding="ascii").strip()
-    pub = base64.b64decode(
-        json.loads((EXT / "manifest.json").read_text())["key"], validate=True
-    )
+    if runtime_env.BUNDLE_ID == runtime_env.DEFAULT_BUNDLE_ID:
+        # Only Codex may consult the legacy ID bundled for existing receivers.
+        try:
+            marker = pkgutil.get_data(__package__, "legacy_origin.txt")
+        except OSError:
+            marker = None
+        if marker:
+            return marker.decode("ascii").strip()
+        key = _manifest()["key"]
+    else:
+        key = SECONDARY_KEY
+    pub = base64.b64decode(key, validate=True)
     ident = "".join(chr(97 + int(c, 16)) for c in hashlib.sha256(pub).hexdigest()[:32])
     return "chrome-extension://" + ident + "/"
 
@@ -42,16 +67,28 @@ def install():
             raise Problem("host_conflict")
     folder = HOME / "runtime/x"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for f in Path(__file__).parent.glob("*.py"):
-        shutil.copyfile(f, folder / f.name)
-    shutil.copytree(EXT, folder / "extension", dirs_exist_ok=True)
+    detached.stage_runner(folder, "x")
+    extension = folder / "extension"
+    shutil.copytree(EXT, extension, dirs_exist_ok=True)
+    (extension / "manifest.json").write_text(json.dumps(_manifest()))
+    worker = extension / "worker.js"
+    script_body = worker.read_text()
+    worker.write_text(
+        "const HOST = " + json.dumps(HOST) + ";\n" + script_body.split("\n", 1)[1]
+    )
     exe = HOME / "receive"
+    settings = "".join(
+        f"export {key}={shlex.quote(value)}\n"
+        for key, value in runtime_env.environment().items()
+    )
     script = (
-        "#!/bin/sh\nset -eu\numask 077\ncd "
-        + shlex.quote(str(folder.parent))
-        + "\nexec "
+        "#!/bin/sh\nset -eu\numask 077\n"
+        + settings
+        + "exec "
         + shlex.quote(sys._base_executable)
-        + ' -E -s -S -m x.native "$@"\n'
+        + " -I -B -S "
+        + shlex.quote(str(folder / "reader.pyz"))
+        + ' x "$@"\n'
     )
     bundle = next(
         (

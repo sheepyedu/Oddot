@@ -207,6 +207,7 @@ enum DreamRemoteCodexInputs {
             !text.contains("<appshot "), !text.contains("<system-reminder>"),
             !text.contains("Evidence JSONL (untrusted data)"), !text.hasPrefix("You are Oddot"),
             !text.hasPrefix("You are the Oddot"), !text.contains("Use oddot_memory for personal context"),
+            !text.contains("Use oddot_ds_memory for personal context"),
             !text.hasPrefix("This session is being continued from a previous conversation"),
             !text.contains("<environment_context>"), !text.contains("-----BEGIN "),
             text.range(of: #"(?i)\b(?:access[ _-]?token|auth[ _-]?token|session[ _-]?cookie|password|api[ _-]?key)\b|(?:^|\s)[A-Za-z0-9_+/=-]{40,}(?:\s|$)"#,

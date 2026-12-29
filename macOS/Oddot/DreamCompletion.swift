@@ -425,7 +425,9 @@ struct DreamCompletion {
                 本批随附的事件正文已在输入中。按核查要求复核关键原文，同一问题请优先用 evidence_get(ids) 按组查证，避免对空结果重复翻页。读到反证或结果不完整时继续核对。
                 """
             }
-            let completeTool = DeepSeekHarness.isActive ? "mcp__oddot_dream__dream_complete" : "oddot_dream.dream_complete"
+            let completeTool = DeepSeekHarness.isActive
+                ? "mcp__\(OddotEdition.mcpDreamServerName)__dream_complete"
+                : "\(OddotEdition.mcpDreamServerName).dream_complete"
             if contract.plan != nil {
                 if OddotLanguage.english {request += "\nWrite user-facing content in English."}
                 request += "\n本轮尝试 \(state.used)/3。最后调用 \(completeTool)(summary)，按工具提示修正字段；收到 received=true 才结束。"

@@ -253,6 +253,7 @@ enum AssistantFiles {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         let denied = [
+            OddotEdition.otherSupportURL.resolvingSymlinksInPath(),
             home.appendingPathComponent("Library/Keychains"), home.appendingPathComponent("Library/Messages"),
 
             home.appendingPathComponent("Library/Containers"),
@@ -260,7 +261,7 @@ enum AssistantFiles {
         ].map { $0.path }
         // Match WorkChildIsolation. Only an explicitly scoped search can enter
         // Workspace, never a search from its parent or through a redirected root.
-        let store = home.appendingPathComponent("Library/Application Support/Oddot").resolvingSymlinksInPath()
+        let store = OddotEdition.appSupportURL.resolvingSymlinksInPath()
         let workspace = store.appendingPathComponent("Workspace")
         func inside(_ p: String, _ root: String) -> Bool {
             let target = p.lowercased(), base = root.lowercased()

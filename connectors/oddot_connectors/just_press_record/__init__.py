@@ -16,12 +16,12 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from .. import filter_gate
+from .. import filter_gate, runtime_env
 from .listener import MODEL, WINDOWS, listen
 from .memory import RecordingMemory, desktop
 
 NAME = "just-press-record"
-HOME = Path.home() / "Library/Application Support/Oddot" / NAME
+HOME = runtime_env.data_home() / NAME
 DEFAULT = (
     Path.home()
     / "Library/Mobile Documents/iCloud~com~openplanetsoftware~just-press-record/Documents"

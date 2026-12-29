@@ -5,9 +5,9 @@ import Security
 /// The status receipt must be replaced by this run, even if both syncs fall in the same second.
 enum WeChatRefresh {
     static let helper = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Applications/Oddot WeChat.app")
+        .appendingPathComponent("Applications/\(OddotEdition.appSupportDirectoryName) WeChat.app")
     static var installed: Bool { FileManager.default.fileExists(atPath: helper.path) }
-    static let identifier = "local.oddot.wechat.reader"
+    static let identifier = OddotEdition.launchdPrefix + ".wechat.reader"
     @MainActor private static var running = false
 
     private static func valid() -> Bool {
@@ -41,6 +41,7 @@ enum WeChatRefresh {
         let status = ConnectorBridge.home.appendingPathComponent("wechat/status.json")
         let previous = stamp(status)
         let config = NSWorkspace.OpenConfiguration()
+        config.environment = OddotEdition.connectorEnvironment
         config.activates = false
         config.addsToRecentItems = false
         config.promptsUserIfNeeded = false

@@ -10,10 +10,10 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .. import filter_gate
+from .. import filter_gate, runtime_env
 from . import reader
 
-HOME = Path.home() / "Library/Application Support/Oddot/codex"
+HOME = runtime_env.data_home() / "codex"
 DESCRIPTOR = {
     "auth": "local_or_ssh_alias",
     "command": ["oddot-connect", "codex"],

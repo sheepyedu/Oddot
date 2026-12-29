@@ -98,9 +98,9 @@ enum WorkTerminal {
         }
         guard let binary = WorkBridge.resolve(agent.command) else { throw WorkIssue.notInstalled }
         #if ODDOT_SANDBOX
-        let folder = SandboxRuntime.scratchDirectory.appendingPathComponent("Oddot-" + UUID().uuidString)
+        let folder = SandboxRuntime.scratchDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-" + UUID().uuidString)
         #else
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Oddot-" + UUID().uuidString)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-" + UUID().uuidString)
         #endif
         try FileManager.default.createDirectory(
             at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

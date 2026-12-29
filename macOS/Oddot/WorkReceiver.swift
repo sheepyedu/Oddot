@@ -63,10 +63,10 @@ import Foundation
         let scope = requested.bounded(by: memoryScope)
         #if ODDOT_SANDBOX
         let directory = SandboxRuntime.scratchDirectory
-            .appendingPathComponent("Oddot-Exchange-" + UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("\(OddotEdition.tempDirPrefix)-Exchange-" + UUID().uuidString, isDirectory: true)
         #else
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Oddot-Exchange-" + UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("\(OddotEdition.tempDirPrefix)-Exchange-" + UUID().uuidString, isDirectory: true)
         #endif
         var files = [URL]()
         var launched = false

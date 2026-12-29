@@ -38,10 +38,11 @@ struct OddotNode: Hashable, Sendable, Codable {
                 FileManager.default.fileExists(atPath: script.path)
             else { throw Failure.service("runtime_unavailable") }
             process.executableURL = ConnectorRuntime.resources.appendingPathComponent("python/bin/python3.12")
-            let root = fixture
+            let root: URL? = fixture ?? ConnectorBridge.home.appendingPathComponent("runtime-v1")
         #endif
         process.arguments = ["-I", "-S", "-B", script.path] + (root.map { ["--store", $0.path] } ?? [])
         process.environment = ["HOME": WorkBridge.home.path, "PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
+            .merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
         process.standardError = FileHandle.nullDevice
         process.standardInput = pipe
         process.standardOutput = out

@@ -175,7 +175,7 @@ enum WeChatQuery {
         let scoped = scope != WeChatImportScope()
         if !configure(child, operation: scoped ? "sync" : "search") {
             #if ODDOT_MEMORY_TEST || ODDOT_PREVIEW || DEBUG
-            guard Bundle.main.bundleIdentifier != "local.oddot.desktop" else { throw Failure.not_installed }
+            guard Bundle.main.bundleIdentifier != OddotEdition.bundleID else { throw Failure.not_installed }
             let directory = project.appendingPathComponent("connectors")
             child.currentDirectoryURL = directory
             child.executableURL = directory.appendingPathComponent(".venv/bin/oddot-connect")
@@ -187,7 +187,7 @@ enum WeChatQuery {
         child.environment = [
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "en_US.UTF-8",
             "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
-        ]
+        ].merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
         let stdin = Pipe()
         let stdout = Pipe()
         child.standardInput = stdin

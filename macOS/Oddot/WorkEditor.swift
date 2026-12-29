@@ -169,10 +169,10 @@ extension WorkSession {
         }
         #if ODDOT_SANDBOX
         let url = SandboxRuntime.scratchDirectory.appendingPathComponent(
-            "Oddot-Paste-" + UUID().uuidString + ".png")
+            "\(OddotEdition.tempDirPrefix)-Paste-" + UUID().uuidString + ".png")
         #else
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "Oddot-Paste-" + UUID().uuidString + ".png")
+            "\(OddotEdition.tempDirPrefix)-Paste-" + UUID().uuidString + ".png")
         #endif
         do {
             try data.write(to: url, options: .withoutOverwriting)

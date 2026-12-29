@@ -14,9 +14,10 @@ from datetime import datetime, timezone
 from importlib import import_module
 from pathlib import Path
 
+from .. import runtime_env
 from . import reader
 
-HOME = Path.home() / "Library/Application Support/Oddot/codex-remote"
+HOME = runtime_env.data_home() / "codex-remote"
 DIRECTORY_EXAMPLES = {
     "default": "~/.codex",
     "linux": ["/home/<user>/.codex", "/root/.codex"],

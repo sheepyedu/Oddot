@@ -1,19 +1,20 @@
 """Build an isolated, fixed-entry helper for macOS users. No TCC changes."""
 
-import base64
 import os
 import plistlib
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
+from .. import detached, runtime_env
 from .engine import HOME, MessagesConnector, Problem
 
-LABEL = "local.oddot.messages.sync"
-APP = Path.home() / "Applications/Oddot Messages.app"
+LABEL = runtime_env.sync_label("messages")
+APP = runtime_env.helper_app("Messages")
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 DOMAIN = "gui/" + str(os.getuid())
-BUNDLE = "local.oddot.messages.reader"
+BUNDLE = runtime_env.LAUNCHD_PREFIX + ".messages.reader"
 HERE = Path(__file__).parent
 
 
@@ -21,24 +22,23 @@ def build():
     if APP.exists():
         raise Problem("helper_already_exists")
     APP.parent.mkdir(exist_ok=True)
-    engine = (HERE / "engine.py").read_bytes() + b"\nMessagesConnector().sync()\n"
-    code = (
-        "import base64;exec(base64.b64decode('"
-        + base64.b64encode(engine).decode()
-        + "'))"
-    )
     with tempfile.TemporaryDirectory(dir=APP.parent) as tmp:
         app = Path(tmp) / APP.name
         dst = app / "Contents/MacOS"
         dst.mkdir(parents=True)
-        main = Path(tmp) / "main.swift"
-        main.write_text(
-            (HERE / "Helper.swift").read_text().replace("__EMBEDDED_ENGINE__", code)
+        resources = app / "Contents/Resources"
+        resources.mkdir()
+        detached.helper_archive(
+            resources / "reader.pyz",
+            ("messages/__init__.py", "messages/engine.py"),
+            "from oddot_connectors.messages.engine import MessagesConnector\nMessagesConnector().sync()\n",
         )
+        main = HERE / "Helper.swift"
         (app / "Contents/Info.plist").write_bytes(
             plistlib.dumps(
                 {
                     "CFBundleExecutable": "OddotMessages",
+                    "OddotPython": sys._base_executable,
                     "CFBundleIdentifier": BUNDLE,
                     "CFBundleName": "Oddot Messages",
                     "CFBundleDisplayName": "Oddot Messages",

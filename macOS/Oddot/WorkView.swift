@@ -958,7 +958,7 @@ final class WorkSession: ObservableObject {
                         if !boardSyncIssue {
                             if agent != .codex {
                                 let channel = WorkPeerMCP(id: uuid)
-                                prompt = "This turn's Oddot MCP server is named \(channel.name), tool oddot_team. Use this exact server name even when a message says oddot_peer.\n" + prompt
+                                prompt = "This turn's Oddot MCP server is named \(channel.name), tool oddot_team. Use this exact server name even if a message names another server.\n" + prompt
                             }
                             prompt = "You belong to a linked agent group. Use oddot_team list for current agent addresses. Send a task once, then wait using the request receipt. The other session runs automatically when free. Share task progress in the common bulletin board with doc_list, doc_read, doc_update and doc_ack.\n" + prompt
                         }

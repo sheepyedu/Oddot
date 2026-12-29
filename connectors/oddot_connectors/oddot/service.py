@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from .. import accounts
+from .. import accounts, runtime_env
 from . import AGENT, APP, BUNDLE, JOBS, LABEL, LOCAL_PROVIDERS, ROOT, parser
 
 HERE = Path(__file__).resolve().parent
@@ -22,6 +22,7 @@ def archive(path):
     members = (
         "__init__.py",
         "accounts.py",
+        "runtime_env.py",
         "core.py",
         "hooks.py",
         "filter_gate.py",
@@ -103,7 +104,7 @@ def launch(*args):
 def legacy(source):
     if source in ("usage", "calendar"):
         return False
-    label = f"local.oddot.{source}.sync"
+    label = runtime_env.sync_label(source)
     return (AGENT.parent / (label + ".plist")).exists() or launch(
         "print", DOMAIN + "/" + label
     )
@@ -117,6 +118,8 @@ def plan(sources):
     ):
         raise RuntimeError("invalid_selection")
     return {
+        # The default job must still match pre-edition plists byte-for-byte.
+        **runtime_env.job_settings(),
         "Label": LABEL,
         "ProgramArguments": [
             str(APP / "Contents/MacOS/Oddot"),

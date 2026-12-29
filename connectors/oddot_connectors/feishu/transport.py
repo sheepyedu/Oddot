@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .. import accounts
+from .. import accounts, runtime_env
 
 DEFAULT_HOME = accounts.root() / "feishu"
 SCOPES = (
@@ -43,11 +43,11 @@ class OfficialCLI:
     def __init__(self, home=DEFAULT_HOME):
         self.home = Path(home)
         binary = self.home / "lark-cli"
-        profile = "oddot"
+        profile = runtime_env.FEISHU_PROFILE
         if accounts.provider == "feishu":
             # Reuse the installed executable, never the original login.
-            binary = Path.home() / "Library/Application Support/Oddot/feishu/lark-cli"
-            profile = "oddot-" + accounts.active
+            binary = runtime_env.data_home() / "feishu/lark-cli"
+            profile += "-" + accounts.active
         self.cli = [str(binary), "--profile", profile]
 
     def call(self, *args):

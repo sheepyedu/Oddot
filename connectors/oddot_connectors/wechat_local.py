@@ -12,6 +12,16 @@ import tempfile
 import time
 from pathlib import Path
 
+if __package__:
+    from . import runtime_env
+else:
+    # The signed app launches this adapter with -I -S, outside the package.
+    # Load only its adjacent signed Connector payload (or the source checkout).
+    directory = Path(__file__).resolve().parent
+    modules = directory / "Connector/modules"
+    sys.path.insert(0, str(modules if modules.is_dir() else directory.parent))
+    from oddot_connectors import runtime_env
+
 
 def _default_reader() -> Path:
     env_bin = os.environ.get("ODDOT_WECHAT_READER")
@@ -28,7 +38,7 @@ def _default_reader() -> Path:
     return home / ".local/bin/local-wx-core"
 
 
-STATE = Path.home() / "Library/Application Support/Oddot/wechat"
+STATE = runtime_env.data_home() / "wechat"
 READER = _default_reader()
 ACTIONS = ("status", "sync", "search", "resolve", "recent")
 TOOLS = {"health", "stats", "search_all", "resolve_session", "messages"}

@@ -8,9 +8,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .. import detached, runtime_env
 from .transport import DEFAULT_HOME, SCOPES, OfficialCLI, Problem
 
-LABEL = "local.oddot.feishu.sync"
+LABEL = runtime_env.sync_label("feishu")
 DOMAIN = f"gui/{os.getuid()}"
 PLIST = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
 
@@ -45,7 +46,7 @@ def auth(action):
             "init",
             "--new",
             "--name",
-            "oddot",
+            runtime_env.FEISHU_PROFILE,
             "--brand",
             "feishu",
             "--lang",
@@ -96,24 +97,16 @@ def deploy():
     if not (DEFAULT_HOME / "settings.json").is_file():
         raise Problem("bind_first")
     runner = DEFAULT_HOME / "runner"
-    package = runner / "feishu"
-    package.mkdir(parents=True, exist_ok=True, mode=0o700)
-    source = Path(__file__).resolve().parent
-    with tempfile.TemporaryDirectory(dir=runner) as folder:
-        stage = Path(folder)
-        for f in source.glob("*.py"):
-            shutil.copyfile(f, stage / f.name)
-        stop()
-        for f in stage.glob("*.py"):
-            os.replace(f, package / f.name)
+    stop()
+    detached.stage_runner(runner, "feishu")
     data = {
         "Label": LABEL,
         "ProgramArguments": [
             sys._base_executable,
-            "-E",
-            "-s",
+            "-I",
             "-S",
-            "-m",
+            "-B",
+            str(runner / "reader.pyz"),
             "feishu",
             "sync",
         ],
@@ -122,6 +115,7 @@ def deploy():
         "RunAtLoad": True,
         "ProcessType": "Background",
         "EnvironmentVariables": {
+            **runtime_env.environment(),
             "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(Path.home()),
         },

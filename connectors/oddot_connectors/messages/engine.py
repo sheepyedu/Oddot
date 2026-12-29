@@ -16,9 +16,9 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .. import filter_gate
+from .. import filter_gate, runtime_env
 
-HOME = Path.home() / "Library/Application Support/Oddot/messages"
+HOME = runtime_env.data_home() / "messages"
 SOURCE = Path.home() / "Library/Messages/chat.db"
 APPLE_EPOCH_MS = 978307200000
 SECRET = re.compile(

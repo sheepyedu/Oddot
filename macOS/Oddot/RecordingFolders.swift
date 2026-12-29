@@ -12,7 +12,7 @@ struct RecordingFolder: Equatable, Sendable {
         switch id {
         case "just-press-record": path="Library/Mobile Documents/iCloud~com~openplanetsoftware~just-press-record/Documents"
         case "oddot-pulse":
-            let watch = home.appendingPathComponent("Library/Application Support/Oddot/watch")
+            let watch = OddotEdition.appSupportURL(in: home).appendingPathComponent("watch")
             return WatchSyncConfig.load(from: watch, fileManager: .default).documentsURL(homeURL: home)
                 .appendingPathComponent("Recordings", isDirectory: true)
         case "tencent-meeting": path="Documents/TencentMeeting"

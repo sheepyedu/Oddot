@@ -77,9 +77,9 @@ enum DSHRuntime {
         // DSH persists even a new, empty session. Isolate chat and catalog work
         // from the user's real desktop while leaving the provider profile intact.
         #if ODDOT_SANDBOX
-        let dir = SandboxRuntime.scratchDirectory.appendingPathComponent("Oddot-DSH-" + UUID().uuidString)
+        let dir = SandboxRuntime.scratchDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-DSH-" + UUID().uuidString)
         #else
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Oddot-DSH-" + UUID().uuidString)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-DSH-" + UUID().uuidString)
         #endif
         try FileManager.default.createDirectory(at:dir, withIntermediateDirectories:false, attributes:[.posixPermissions:0o700])
         do {

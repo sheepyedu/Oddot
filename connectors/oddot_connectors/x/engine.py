@@ -10,9 +10,9 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .. import filter_gate
+from .. import filter_gate, runtime_env
 
-HOME = Path.home() / "Library/Application Support/Oddot/x"
+HOME = runtime_env.data_home() / "x"
 ACTIONS = {"post", "reply", "like", "bookmark", "history"}
 HANDLE = re.compile(r"[A-Za-z0-9_]{1,15}")
 ID = re.compile(r"[1-9][0-9]{0,19}")

@@ -6,7 +6,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .. import filter_gate
+from .. import filter_gate, runtime_env
 from ..messages import MessagesConnector, Problem
 from ..messages.engine import (
     APPLE_EPOCH_MS,
@@ -19,7 +19,7 @@ from ..messages.engine import (
     write_json,
 )
 
-HOME = Path.home() / "Library/Application Support/Oddot/whatsapp"
+HOME = runtime_env.data_home() / "whatsapp"
 SOURCE = (
     Path.home()
     / "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite"

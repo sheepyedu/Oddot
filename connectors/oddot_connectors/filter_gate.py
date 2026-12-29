@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 
+from . import runtime_env
 from .hooks import FilterPendingError, FilterUnavailableError, after_sync, registry
 
 __all__ = [
@@ -164,7 +165,7 @@ def _submit(folder, cfg, headers, body):
             raise FilterUnavailableError()
         token = _header(f.read(4096).decode("ascii").strip())
     timeout = float(cfg.get("timeout_seconds", 60))
-    port = int(cfg.get("port", 47890))
+    port = int(cfg.get("port", runtime_env.FILTER_PORT))
     if not (0 < timeout and math.isfinite(timeout) and 0 < port < 65536):
         raise FilterUnavailableError()
     with closing(

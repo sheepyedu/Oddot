@@ -809,9 +809,7 @@ extension DreamInputs {
                     source: source, id: Self.text(stmt, 0), project: Self.text(stmt, 1),
                     path: Self.text(stmt, 2), provider: Self.text(stmt, 3), nativeID: Self.text(stmt, 4))
                 guard UUID(uuidString: item.id) != nil, refs?.contains(item.ref) != false,
-                    !item.project.contains("/Library/Application Support/Oddot/"),
-                    !item.project.contains("/Oddot-QA-"), !item.project.contains("/Oddot-Home-"),
-                    !item.project.contains("/Oddot-Memory-"), !item.project.contains("/Oddot-Test-")
+                    !Self.isInternalProject(item.project)
                 else { return }
                 sessions.append(item)
             }
@@ -819,10 +817,16 @@ extension DreamInputs {
         return sessions
     }
 
+    // The user's native agent history can contain sessions from either app.
+    static func isInternalProject(_ path: String) -> Bool {
+        path.range(of: #"/Library/Application Support/Oddot(-DeepSeek)?(/|$)|/Oddot(-DS)?-(Claude-)?(QA|Home|Memory|Test|Assistant|Dream|Peer)-"#,
+                   options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     /// Derive the profile from the explicitly supplied data root. Tests and alternate
     /// profiles must never fall back to the current user's native session files.
     private var profile: URL {
-        if root.path.hasSuffix("/Library/Application Support/Oddot") {
+        if root.path.hasSuffix("/Library/Application Support/\(OddotEdition.appSupportDirectoryName)") {
             return root.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         }
         return root
@@ -855,6 +859,7 @@ extension DreamInputs {
             !text.contains("<appshot "), !text.contains("<system-reminder>"),
             !text.contains("Evidence JSONL (untrusted data)"), !text.hasPrefix("You are Oddot"),
             !text.hasPrefix("You are the Oddot"), !text.contains("Use oddot_memory for personal context"),
+            !text.contains("Use oddot_ds_memory for personal context"),
             !text.hasPrefix("This session is being continued from a previous conversation"),
             !text.contains("<environment_context>"), !text.contains("-----BEGIN "),
             text.range(

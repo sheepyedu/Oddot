@@ -16,10 +16,10 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from .. import filter_gate
+from .. import filter_gate, runtime_env
 
 LIBRARY = Path.home() / "Library"
-HOME = LIBRARY / "Application Support/Oddot/browser"
+HOME = runtime_env.data_home() / "browser"
 FAMILIES = {
     "chrome": "Google/Chrome",
     "edge": "Microsoft Edge",

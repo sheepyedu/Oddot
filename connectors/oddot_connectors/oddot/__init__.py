@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from .. import accounts
+from .. import accounts, runtime_env
 
 SOURCES = ("messages", "whatsapp", "browser", "usage", "calendar")
 LOCAL_PROVIDERS = ("orca", "claude", "antigravity")
@@ -15,10 +15,10 @@ APP = next(
         for p in Path(__file__).resolve().parents
         if p.suffix == ".app" and (p / "Contents/MacOS/Oddot").is_file()
     ),
-    Path.home() / "Applications/Oddot.app",
+    Path.home() / "Applications" / (runtime_env.APP_STEM + ".app"),
 )
-BUNDLE = "local.oddot.desktop"
-LABEL = "local.oddot.connector.sync"
+BUNDLE = runtime_env.BUNDLE_ID
+LABEL = runtime_env.sync_label("connector")
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 ROOT = accounts.root()
 DESCRIPTOR = {

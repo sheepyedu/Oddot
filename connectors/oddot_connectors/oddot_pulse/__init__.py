@@ -4,10 +4,11 @@ import os
 from pathlib import Path
 
 from .. import just_press_record as recordings
+from .. import runtime_env
 
 NAME = "oddot-pulse"
 TITLE = "Oddot Pulse"
-HOME = Path.home() / "Library/Application Support/Oddot" / NAME
+HOME = runtime_env.data_home() / NAME
 DEFAULT = (
     Path.home()
     / "Library/Mobile Documents/iCloud~com~oddot~pulse/Documents/Recordings"

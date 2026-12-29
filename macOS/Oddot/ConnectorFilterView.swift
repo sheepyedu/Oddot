@@ -289,7 +289,7 @@ struct ConnectorFilterView: View {
             }.font(.callout).textSelection(.enabled)
             HStack {
                 Text(app.t("端口", "Port"))
-                TextField("47890", text: $port).insetField().frame(width: 86).monospacedDigit().onSubmit { applyPort() }
+                TextField(String(OddotEdition.filterPort), text: $port).insetField().frame(width: 86).monospacedDigit().onSubmit { applyPort() }
                 Button(manager.config.enabled ? app.t("重启服务", "Restart service") : app.t("保存端口", "Save port")) {
                     applyPort()
                 }.buttonStyle(QuietPill(compact: true)).disabled(validPort == nil || manager.storageError)
