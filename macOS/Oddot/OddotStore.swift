@@ -308,6 +308,18 @@ struct PersonalDesk: Codable {
     @Published var theme = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .light {
         didSet { UserDefaults.standard.set(theme.rawValue, forKey: "appearance") }
     }
+    @Published var visualStyle = OddotStyle.stored {
+        didSet {
+            guard visualStyle != oldValue else { return }
+            OddotStyle.stored = visualStyle
+            OddotStyleIconManager.apply(visualStyle)
+            for window in NSApp?.windows ?? [] {
+                window.viewsNeedDisplay = true
+                window.contentView?.needsDisplay = true
+                window.displayIfNeeded()
+            }
+        }
+    }
     @Published var tone = Tone(rawValue: UserDefaults.standard.string(forKey: "tone") ?? "") ?? .system {
         didSet { UserDefaults.standard.set(tone.rawValue, forKey: "tone") }
     }
@@ -335,6 +347,7 @@ struct PersonalDesk: Codable {
         set { sidebarState.collapsed = newValue }
     }
     @Published var showSettings = false
+    @Published var openDeepSeekSettings = false
     @Published var showSearch = false
     // A new sheet can only be presented after search has finished dismissing.
     enum SearchDestination { case sidebar, todo(UUID) }
@@ -631,8 +644,7 @@ struct PersonalDesk: Codable {
         sidebar = SidebarLayout(ids: defaults?.stringArray(forKey: SidebarLayout.key))
         home =
             dataFolder
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-                "Library/Application Support/Oddot/desktop")
+            ?? OddotEdition.appSupportURL.appendingPathComponent("desktop", isDirectory: true)
         chatInput.folder = home.deletingLastPathComponent().appendingPathComponent("Workspace", isDirectory: true)
         chatChanges = inputSession.objectWillChange.sink { [weak self] _ in self?.sidebarState.editorRevision &+= 1 }
         voice.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
@@ -680,6 +692,10 @@ struct PersonalDesk: Codable {
         }
     }
     func loadAccount() async {
+        guard !OddotEdition.isDeepSeek else {
+            localAccount = nil
+            return
+        }
         guard !ConnectorAI.enabled else {
             localAccount = nil
             return
@@ -991,7 +1007,14 @@ struct PersonalDesk: Codable {
         let agent = chatInput.agent
         let selection = chatInput.options
         if let issue = chatInput.imageInputIssue(chatInput.files,english:english) { chatInput.error=issue; return }
-        if agent == .codex && account?.signedIn == false && WorkDiscovery.shared.accounts[agent]?.inheritedAPI != true
+        if OddotEdition.isDeepSeek {
+            guard DeepSeekHarness.isConfigured else {
+                openDeepSeekSettings = true
+                showSettings = true
+                flash(t("请先在「设置 → 模型与 API」配置或导入 API Key。", "Configure or import an API key in Settings → Model & API first."))
+                return
+            }
+        } else if agent == .codex && account?.signedIn == false && WorkDiscovery.shared.accounts[agent]?.inheritedAPI != true
         {
             showLogin = true
             return
@@ -1070,9 +1093,11 @@ struct PersonalDesk: Codable {
                 client.goalScope=scope
             }
         }
+        let effectiveProvider = OddotEdition.isDeepSeek ? "deepseek" : agent.rawValue
+        let effectiveModel = OddotEdition.isDeepSeek ? DeepSeekHarness.activeModel : selection.model
         let question = Entry(
-            user: true, text: text, contextCount: attached.count, scope: access.rawValue, provider: agent.rawValue,
-            model: selection.model,
+            user: true, text: text, contextCount: attached.count, scope: access.rawValue, provider: effectiveProvider,
+            model: effectiveModel,
             attachments: fileURLs.map {
                 chatInput.temporaryFiles.contains($0) ? t("粘贴图片", "Pasted image") : $0.lastPathComponent
             })
@@ -1144,7 +1169,7 @@ struct PersonalDesk: Codable {
                     desk.chats[index].entries.append(
                         Entry(
                             user: false, text: answer.text, scope: access.rawValue, tools: tools,
-                            provider: agent.rawValue, model: selection.model, activity: answer.activity,
+                            provider: effectiveProvider, model: effectiveModel, activity: answer.activity,
                             workReceipts:receiptsSeen.isEmpty ? nil : receiptsSeen, team:answer.team,goal:answer.goal,scheduleReceipts:answer.schedules))
                     if !storageProblem {for ticket in receiptsSeen {WorkHandoff.remove(ticket,home)}}
                     guard let plan, plan.hasWork else { success = true; return }

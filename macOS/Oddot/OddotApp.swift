@@ -66,6 +66,7 @@ private struct DesktopUI: App {
             RootDesk()
                 .environmentObject(app).environmentObject(memories)
                 .environment(\.locale, app.locale)
+                .environment(\.oddotStyle, app.visualStyle)
                 .preferredColorScheme(app.theme.scheme)
                 .modifier(DeskWindowBounds())
                 #if ODDOT_SANDBOX
@@ -73,6 +74,7 @@ private struct DesktopUI: App {
                 .defaultAppStorage(UserDefaults.standard)
                 #endif
                 .onAppear {
+                    OddotStyleIconManager.apply(app.visualStyle, persistSystemIcon: false)
                     app.assistantLibrary = memories
                     app.bindTaskSync(memories)
                     HookMemoryObservation.shared.bind(memories)
@@ -157,7 +159,9 @@ private struct DesktopUI: App {
 }
 
 struct DeskBackground: View {
+    @Environment(\.oddotStyle) private var style
     var body: some View {
+        let _ = style
         Aizuri.paper.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -311,13 +315,21 @@ struct RootDesk: View {
             Button(app.t("留在当前页面", "Stay here"), role: .cancel) {}
             Button(app.t("查看记忆","View memories")) { app.navigate(.page(.memory)) }
         } message:{Text(app.t("首次整理完成。现在可以查看项目、任务和待办，或直接开始聊天。","Your first Dream is complete. Explore your projects and tasks or start a chat."))}
-        .sheet(isPresented: $app.editSidebar) { SidebarEditor(layout: app.sidebar) }
-        .sheet(isPresented: $app.showSettings) { PreferencePane() }
-        .sheet(isPresented: $app.showLogin, onDismiss: { Task { await app.loadAccount() } }) {
-            WorkLoginView(agent: .codex)
+        .sheet(isPresented: $app.editSidebar) {
+            SidebarEditor(layout: app.sidebar).environment(\.oddotStyle, app.visualStyle)
         }
-        .sheet(isPresented: $app.showSearch, onDismiss: { app.finishSearch() }) { QuickSearch() }
-        .sheet(item: $app.editTodo) { item in TodoEditor(item: item) }
+        .sheet(isPresented: $app.showSettings) {
+            PreferencePane().environment(\.oddotStyle, app.visualStyle)
+        }
+        .sheet(isPresented: $app.showLogin, onDismiss: { Task { await app.loadAccount() } }) {
+            WorkLoginView(agent: .codex).environment(\.oddotStyle, app.visualStyle)
+        }
+        .sheet(isPresented: $app.showSearch, onDismiss: { app.finishSearch() }) {
+            QuickSearch().environment(\.oddotStyle, app.visualStyle)
+        }
+        .sheet(item: $app.editTodo) { item in
+            TodoEditor(item: item).environment(\.oddotStyle, app.visualStyle)
+        }
         .confirmationDialog(
             app.t("Work 已有草稿", "Work has an existing draft"),
             isPresented: Binding(get: { app.workApproval != nil }, set: { if !$0 { app.workApproval = nil } }),

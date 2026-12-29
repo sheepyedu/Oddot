@@ -10,24 +10,38 @@ struct PreferencePane: View {
     @State private var page = RemoteHostStore.shared.openSettings ? 2 : 0
     #endif
     @State var ai = false
+    private var pageSymbol: String {
+        switch page {
+        case 1: "waveform"
+        case 2: "server.rack"
+        case 3: "iphone"
+        case 4: "arrow.down.circle"
+        case 5: "slider.horizontal.3"
+        default: "gearshape"
+        }
+    }
     var body: some View {
+        let _ = app.visualStyle
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                SheetHeading(app.t("设置", "Settings"),
-                             ["gearshape", "waveform", "server.rack", "iphone", "arrow.down.circle"][page],
-                             tone: app.accent)
+                SheetHeading(app.t("设置", "Settings"), pageSymbol, tone: app.accent)
                 Spacer()
                 Button(app.t("完成", "Done")) { dismiss() }
                     .buttonStyle(ConnectorPrimary()).keyboardShortcut(.defaultAction)
             }
             Picker(app.t("设置页面", "Settings page"), selection: $page) {
                 Text(app.t("通用", "General")).tag(0)
+                if OddotEdition.isDeepSeek {
+                    Text(app.t("模型与 API", "Model & API")).tag(5)
+                }
                 Text(app.t("语音", "Voice")).tag(1)
                 Text(app.t("远程服务器", "Remote Servers")).tag(2)
                 Text(app.t("手机端", "Mobile")).tag(3)
                 Text(app.t("软件更新", "Software Update")).tag(4)
             }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: .infinity)
-            if page == 1 {
+            if page == 5 && OddotEdition.isDeepSeek {
+                DeepSeekSettingsView()
+            } else if page == 1 {
                 VoiceSettingsView()
             } else if page == 2 {
                 RemoteSettingsView()
@@ -45,11 +59,17 @@ struct PreferencePane: View {
         #if ODDOT_VOICE_CHECKS
         .padding(12).frame(width: 570)
         #else
-        .padding(20).sheetBounds(width: app.english ? 644 : 578, height: 712)
+        .padding(20).sheetBounds(width: app.english ? (OddotEdition.isDeepSeek ? 690 : 644) : (OddotEdition.isDeepSeek ? 624 : 578), height: 712)
         #endif
         .sheetTint(app.accent)
         .onExitCommand { dismiss() }
-            .onAppear { RemoteHostStore.shared.openSettings = false }
+            .onAppear {
+                if OddotEdition.isDeepSeek && app.openDeepSeekSettings {
+                    page = 5
+                    app.openDeepSeekSettings = false
+                }
+                RemoteHostStore.shared.openSettings = false
+            }
             .sheet(isPresented: $ai, onDismiss: { Task { await app.loadAccount() } }) {
                 ConnectorAIView().environmentObject(app)
             }
@@ -62,6 +82,7 @@ struct PreferencePane: View {
         VStack(alignment: .leading, spacing: 12) {
             SettingsPermissionRow()
             IdentityCard()
+            StyleSettingsView(selection: $app.visualStyle, appearance: app.theme, english: app.english)
             VStack(alignment: .leading, spacing: 12) {
                 Text(app.t("外观", "Appearance")).font(.headline)
                 HStack(spacing: 15) {
@@ -129,24 +150,44 @@ struct PreferencePane: View {
                     }.labelsHidden().pickerStyle(.segmented).frame(width: app.english ? 262 : 212)
                 }
             }.sheetInset()
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        WorkBadge(agent: .codex, size: 18)
-                        Text("Codex").font(.headline)
+            if OddotEdition.isDeepSeek {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(app.accent)
+                            Text(app.t("模型与 API", "Model & API")).font(.headline)
+                        }
+                        Text(
+                            DeepSeekHarness.isConfigured
+                                ? (DeepSeekProviderStore.shared.snapshot.active?.name ?? "API") + " · " + DeepSeekHarness.activeModel
+                                : app.t("配置或导入 API Key，默认推荐 DeepSeek 1214", "Configure or import an API key (DeepSeek 1214 recommended)")
+                        ).foregroundStyle(Aizuri.secondary).lineLimit(1).truncationMode(.middle)
                     }
-                    Text(
-                        ConnectorAI.enabled
-                            ? "Responses API"
-                            : app.account?.signedIn == true
-                                ? app.t("已复用本机登录", "Using local sign-in")
-                                : app.t("使用自己的订阅", "Use your own subscription")
-                    ).foregroundStyle(Aizuri.secondary)
-                }
-                Spacer()
-                Button(app.t("智能体接入", "Agent setup")) { ai = true }.buttonStyle(.bordered)
-                Button(app.t("账户与额度", "Account & usage")) { account = true }.buttonStyle(.bordered)
-            }.sheetInset()
+                    Spacer()
+                    Button(app.t("管理配置", "Manage")) { page = 5 }.buttonStyle(.bordered)
+                }.sheetInset()
+            } else {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            WorkBadge(agent: .codex, size: 18)
+                            Text("Codex").font(.headline)
+                        }
+                        Text(
+                            ConnectorAI.enabled
+                                ? "Responses API"
+                                : app.account?.signedIn == true
+                                    ? app.t("已复用本机登录", "Using local sign-in")
+                                    : app.t("使用自己的订阅", "Use your own subscription")
+                        ).foregroundStyle(Aizuri.secondary)
+                    }
+                    Spacer()
+                    Button(app.t("智能体接入", "Agent setup")) { ai = true }.buttonStyle(.bordered)
+                    Button(app.t("账户与额度", "Account & usage")) { account = true }.buttonStyle(.bordered)
+                }.sheetInset()
+            }
             WatchSyncSettingsCard()
             HStack {
                 Button {

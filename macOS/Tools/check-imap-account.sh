@@ -18,7 +18,7 @@ else
 fi
 if [[ "${1:-}" = "--form-only" ]]; then
     # Unit preview of only this sheet, with no entry points to real connectors.
-    cp Oddot/Orb.swift Oddot/SheetDesign.swift "$dir/src/"
+    cp Oddot/OddotStyle.swift Oddot/Orb.swift Oddot/SheetDesign.swift "$dir/src/"
     cat > "$dir/src/ConnectorViews.swift" <<'SWIFT'
 import SwiftUI
 @MainActor final class OddotStore: ObservableObject {

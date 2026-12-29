@@ -13,5 +13,5 @@ out="$(mktemp -d .build/aurora-compare.XXXXXX)"
 trap 'rm -rf "$out"' EXIT
 sed -e 's/AuroraGPU/OriginalGPU/g' -e 's/AuroraFrame/OriginalFrame/g' "$base" > "$out/Original.swift"
 shasum -a 256 "$base" "$candidate"
-xcrun swiftc -parse-as-library -whole-module-optimization -O -swift-version 5 -target "$(uname -m)-apple-macos26.0" "$out/Original.swift" "$candidate" Tools/AuroraBenchmark.swift -o "$out/compare"
+xcrun swiftc -parse-as-library -whole-module-optimization -O -swift-version 5 -target "$(uname -m)-apple-macos26.0" Oddot/OddotStyle.swift "$out/Original.swift" "$candidate" Tools/AuroraBenchmark.swift -o "$out/compare"
 "$out/compare"
