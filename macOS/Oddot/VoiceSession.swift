@@ -657,7 +657,9 @@ private final class VoicePipe: @unchecked Sendable {
             let bridge = try ChatHost(home)
             host = bridge
             let config = bridge.thread(options, directory: home.directory, inherited: [:])
-            let history = Self.buildHistoryInjection(from: app.activeChat?.entries ?? [], access: access)
+            let history = Self.buildHistoryInjection(from: (app.activeChat?.entries ?? []).filter {
+                !app.hasPrivateTodoReference($0.text)
+            }, access: access)
             let prompt = "You are Oddot, a bilingual voice assistant. Speak briefly.\n" + Self.voicePolicy(access)
             if !link.bootstrap {
                 statusDetail = app.t("正在连接 Codex 实时语音…", "Connecting to Codex Realtime…")
@@ -847,6 +849,7 @@ private final class VoicePipe: @unchecked Sendable {
         case "final":
             guard !muted else { return }
             let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard allowTranscript(cleaned, app) else { return }
             if activeEngine == .local, event["interruption"] as? Bool == true, Self.isStopCommand(cleaned),
                let source = event["playback_id"] as? String, source != turn.uuidString, stream != nil { return }
             let hadCutPlayback = interruptedLocalPlayback
@@ -1022,6 +1025,13 @@ private final class VoicePipe: @unchecked Sendable {
         stopCommands.contains(normalizedSpeech(text))
     }
 
+    private func allowTranscript(_ text: String, _ app: OddotStore) -> Bool {
+        guard app.hasPrivateTodoReference(text) else { return true }
+        liveUserTranscript = ""
+        app.flash(app.localTodoReferenceNotice)
+        return false
+    }
+
     private func steerLocal(_ text: String, _ app: OddotStore) {
         if let existing = pendingFollowUp, !existing.isEmpty {
             pendingFollowUp = existing + " " + text
@@ -1033,8 +1043,10 @@ private final class VoicePipe: @unchecked Sendable {
 
     private func flushPendingFollowUp(_ app: OddotStore) {
         guard active, activeEngine == .local, stream != nil, reply == nil,
-              let text = pendingFollowUp, !text.isEmpty,
-              let driver = activeDriver, driver.canGuide else { return }
+              let text = pendingFollowUp, !text.isEmpty else { return }
+        // The queued utterance may span multiple finals or a privacy change.
+        guard allowTranscript(text, app) else { pendingFollowUp = nil; return }
+        guard let driver = activeDriver, driver.canGuide else { return }
         if OddotEdition.isDeepSeek,
            !(client?.deepSeek?.stillSelected == true && app.homeProviderReady) {
             if let chatID = activeChatID, let origin = client {
@@ -1078,6 +1090,7 @@ private final class VoicePipe: @unchecked Sendable {
     }
 
     private func runLocal(_ text: String, _ app: OddotStore) {
+        guard allowTranscript(text, app) else { return }
         let history = app.activeChat?.entries ?? []
         beginTurn(app)
         guard var home = client, let stream else { return }
@@ -1091,13 +1104,15 @@ private final class VoicePipe: @unchecked Sendable {
         }
         brain = Task { [weak self] in
             do {
+                guard let self, !Task.isCancelled, turn == token else { return }
+                guard allowTranscript(text, app) else { endTurn(interrupted: true); return }
                 let prompt = try home.prompt(question: text, history: history.filter {
-                    Self.visible($0, access: home.access)
+                    Self.visible($0, access: home.access) && !app.hasPrivateTodoReference($0.text)
                 }, attachments: [], english: home.languageEnglish)
                 let input = Self.localUtterance(prompt, english: home.languageEnglish)
                 let response = try await home.run(Self.voicePolicy(home.access) + "\n" + input, stream: stream) { _ in }
                 try Task.checkCancellation()
-                guard let self, turn == token else { return }
+                guard turn == token else { return }
                 guard authorized else { cancel(); return }
                 filler?.cancel()
                 watch?.cancel()
@@ -1193,6 +1208,9 @@ private final class VoicePipe: @unchecked Sendable {
             let part = params[done ? "text" : "delta"] as? String ?? ""
             if params["role"] as? String == "user" {
                 guard !muted && !finishingInChat else { return }
+                // Realtime transcribes remotely. Do not hand a blocked final
+                // to a backing turn, local history or its tool channel.
+                if done && !allowTranscript(part, app) { cancel(); return }
                 let utterance = done ? part : liveUserTranscript + part
                 if questionID != nil, stream != nil, !Self.isNoiseOnly(utterance),
                    done || Self.meaningfulLength(utterance) >= 2 || Self.isStopCommand(utterance) {
@@ -1524,7 +1542,9 @@ private final class VoicePipe: @unchecked Sendable {
             return
         }
         if activeEngine == .local, let followUp = pendingFollowUp, let id = activeChatID, let client {
-            store?.retainVoiceFollowUp(followUp, chat: id, client: client)
+            if let app = store, allowTranscript(followUp, app) {
+                app.retainVoiceFollowUp(followUp, chat: id, client: client)
+            }
             pendingFollowUp = nil
         }
         let ongoing = stream != nil && questionID != nil && authorized && !terminating && (
@@ -1673,7 +1693,7 @@ private final class VoicePipe: @unchecked Sendable {
     var sandboxTurnID: String? { stream == nil ? nil : turn.uuidString }
     var sandboxReplyReady: Bool { reply != nil }
     #endif
-    #if ODDOT_VOICE_CHECKS || ODDOT_SANDBOX
+    #if ODDOT_VOICE_CHECKS || ODDOT_SANDBOX || ODDOT_MEMORY_TEST
     // Substitute only the microphone and bridge. Keep the production turn lifecycle,
     // scoped ChatHost, ChatStream watcher and (for local speech) HomeChat.run.
     func openFixture(app: OddotStore, memory: MemoryStore, engine: VoiceEngineKind) throws {
@@ -1812,7 +1832,13 @@ private final class VoicePipe: @unchecked Sendable {
                         callback.workFeedback = feedback
                         callback.workRound = plan.round - 1
                         callback.workClosed = plan.cancelled || plan.round > WorkChain.rounds
-                        let prompt = try callback.prompt(question: question.text, history: context,
+                        guard !app.hasPrivateTodoReference(question.text) else {
+                            app.flash(app.localTodoReferenceNotice)
+                            return
+                        }
+                        let prompt = try callback.prompt(question: question.text, history: context.filter {
+                            !app.hasPrivateTodoReference($0.text)
+                        },
                                                          attachments: [], english: callback.languageEnglish)
                         reply = try await Self.answer(callback, prompt, plan, app, library)
                     }

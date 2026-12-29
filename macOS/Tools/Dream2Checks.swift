@@ -28,8 +28,11 @@ import SQLite3
             try expect(WorkBridge.resolve("codex")?.hasSuffix("/mock-assistant") == true, "fixture CLI required")
             try historyPersistence(root)
             try await historyDisplay(root)
+            try await historyOrdering(root)
             if benchmark { try await historyPerformance(root) }
             if historyOnly { return }
+            try await privateFeedback(root)
+            try await privateDispatch(root)
             try deadlines(root)
             try progressLabels()
             try schedule()
@@ -123,9 +126,9 @@ import SQLite3
             await runtime.refreshForDisplay(app)
         }
         let concurrent = Task { await runtime.refreshForDisplay(app) }
-        await leaving.value
+        _ = await leaving.value
         await returning.value
-        await concurrent.value
+        _ = await concurrent.value
         try expect(runtime.historyRevision == before + 1 && runtime.issue == nil, "one install across overlapping refreshes")
     }
 
@@ -156,7 +159,7 @@ import SQLite3
         }
         let abandoned = Task { await runtime.refreshForDisplay(app) }
         abandoned.cancel()
-        await abandoned.value
+        _ = await abandoned.value
         try expect(changes == 0 && runtime.history.cursor == nil, "cancelled display cannot publish history")
         try bytes.write(to: file, options: .atomic)
         try await switchDuringRefresh(runtime, app)
@@ -217,6 +220,148 @@ import SQLite3
         await runtime.refreshForDisplay(app)
         try expect(runtime.history.cursor == h.cursor && runtime.issue == nil, "display recovers after recreation")
         print("PASS display cancellation, concurrent refresh, first notice, silent reloads, damaged profiles and recovery")
+    }
+
+    static func historyOrdering(_ root: URL) async throws {
+        let a = OddotStore(dataFolder: root.appendingPathComponent("order-a/desktop"))
+        let b = OddotStore(dataFolder: root.appendingPathComponent("order-b/desktop"))
+        var first = DreamHistory(), second = DreamHistory(), replacement = DreamHistory()
+        first.cursor = now
+        second.cursor = now.addingTimeInterval(60)
+        replacement.cursor = now.addingTimeInterval(120)
+        try first.save(a.home)
+        try second.save(b.home)
+        let runtime = DreamRuntime(engine: DreamingEngine(clock: { now }, sources: { [] }, replay: true))
+        runtime.load(a)
+        let revision = runtime.historyRevision
+        // Interleave a warm hit exactly between the B decode and its publication.
+        var warm: UInt64?
+        runtime.beforeDisplayInstall = { home in
+            runtime.beforeDisplayInstall = nil
+            if home == b.home { warm = await runtime.refreshForDisplay(a) }
+        }
+        let stale = await runtime.refreshForDisplay(b)
+        try expect(stale == nil && warm.map { runtime.isCurrentDisplay($0, app: a) } == true &&
+            runtime.historyRevision == revision && runtime.history.cursor == first.cursor,
+            "newer warm selection wins even without publishing a new revision")
+        var replaced = false
+        runtime.beforeDisplayInstall = { home in
+            runtime.beforeDisplayInstall = nil
+            replaced = (try? replacement.save(home)) != nil
+        }
+        let current = await runtime.refreshForDisplay(b)
+        try expect(replaced && current.map { runtime.isCurrentDisplay($0, app: b) } == true &&
+            runtime.historyRevision == revision + 1 && runtime.history.cursor == replacement.cursor &&
+            warm.map { runtime.isCurrentDisplay($0, app: a) } == false,
+            "mid-read replacement retries and authorizes only the installed generation")
+        print("PASS warm A supersedes cold B, swapped C reloads once, stale notification generations rejected")
+    }
+
+    static func privateFeedback(_ root: URL) async throws {
+        let base = root.appendingPathComponent("private-feedback")
+        let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
+        let library = MemoryStore(folder: base.appendingPathComponent("memory"))
+        app.assistantLibrary = library
+        let start = now.addingTimeInterval(-7200)
+        var task = MemoryRecord(title: "Local action", body: "", category: .tasks, updated: start,
+                                isPrivate: true, state: 1, importance: 2)
+        let legacy = JournalTodo(text: task.title, created: start)
+        task.privateReminder = legacy
+        try expect(library.commitConsolidation([task]), "private reminder fixture")
+        let runtime = DreamRuntime(engine: DreamingEngine(clock: { now }, sources: { [] }, replay: true))
+        let original = DreamMessage(at: start, kind: "question", title: "Question", text: "Reply?", refs: [], replay: false)
+        var history = DreamHistory()
+        history.messages = [original]
+        try history.save(app.home)
+        let saved = try Data(contentsOf: DreamHistory.file(app.home))
+        let references = ["#P1", "＃Ｐ１", task.id.uuidString.lowercased(), legacy.id.uuidString]
+        for token in references {
+            let text = "  Keep local \(token)  "
+            var draft = text
+            try expect(DreamDesk.prepareReply(original, draft: &draft, app: app, runtime: runtime) == nil &&
+                draft == text && app.notify == app.localTodoReferenceNotice && app.desk.chats.isEmpty,
+                "reply must retain blocked draft")
+            try expect(!runtime.resolve(original.id, response: text, app: app), "non-view caller must not persist private reply")
+            try expect(try Data(contentsOf: DreamHistory.file(app.home)) == saved, "blocked reply cannot resolve message")
+        }
+        for token in references + [String(repeating: "x", count: 305) + "#P8", "ordinary-feedback"] {
+            var message = original
+            message.id = UUID().uuidString
+            message.resolved = start
+            message.response = token == "ordinary-feedback" ? token : "MUST-STAY-LOCAL " + token
+            history.messages.append(message)
+        }
+        let event = row(1)
+        let delta = try DreamDeltaIndex.build(rows: [event], deltas: [
+            .init(ref: event.ref, source: event.source, occurred: event.date, discovered: now, changeKind: .new,
+                  isLate: false, signature: DreamStamp.signature(event), revision: nil)
+        ], end: now, coverage: [])
+        defer { delta.cleanUp() }
+        // The prompt builder must also work when only the pass has a library.
+        app.assistantLibrary = nil
+        for indexed in [false, true] {
+            var checked = false
+            let pass = DreamPass(app, library, stage: .increment, start: start, end: now, replay: true,
+                rows: [event], history: history, answer: { prompt in
+                    try expect(prompt.contains("ordinary-feedback") && !prompt.contains("MUST-STAY-LOCAL"),
+                               "private feedback excluded before truncation")
+                    checked = true
+                    return #"{"edits":[],"patches":[{"id":"t1","done":true,"evidence":["e1"]}]}"#
+                }, deltaIndex: indexed ? delta : nil, allowed: { true })
+            let draft = try await pass.prepare()
+            try expect(checked, "prompt was inspected")
+            if indexed {
+                let (_, entry, _) = try pass.install(draft, all: [event], unavailable: [])
+                let stored = MemoryStore(folder: base.appendingPathComponent("memory")).records.first?.privateReminder
+                try expect(entry.changedTodos == 1 && stored?.proposedCompletion != nil &&
+                    stored?.id == legacy.id && stored?.id != task.id, "proposal preserves original private reminder identity")
+            }
+        }
+        print("PASS blocked Dreaming replies retain drafts, both prompts omit private feedback, legacy reminder UUID preserved")
+    }
+
+    static func privateDispatch(_ root: URL) async throws {
+        let base = root.appendingPathComponent("local-dispatch")
+        let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
+        let memory = MemoryStore(folder: base.appendingPathComponent("memory"))
+        app.assistantLibrary = memory
+        app.account = WorkAccount(signedIn: true)
+        var task = MemoryRecord(title: "Formerly public", body: "", category: .tasks, importance: 2)
+        try expect(memory.save(task), "seed scheduled task")
+        let planner = app.planner
+        var calls = 0
+        planner.executor = { _, _ in calls += 1; return "Unexpected call" }
+        let tokens = ["#P1", task.id.uuidString.lowercased()]
+        for token in tokens {
+            let job = TodoSchedule(prompt: "Follow up \(token)", date: now, frequency: .once)
+            try expect(planner.save(job), "save an earlier schedule")
+        }
+        task.isPrivate = true
+        try expect(memory.save(task), "change privacy after scheduling")
+        await planner.tick(app, now: now, notify: false)
+        try expect(calls == 0 && planner.jobs.count == 2 && planner.jobs.allSatisfy {
+            $0.failed && !$0.running && $0.result == app.localTodoReferenceNotice
+        }, "recheck scheduled instructions without invoking a provider")
+        let chat = app.memoryChat
+        let voice = app.voice
+        try voice.openFixture(app: app, memory: memory, engine: .local)
+        defer { voice.cancel() }
+        for token in tokens {
+            let text = "Look up \(token)"
+            app.notify = nil
+            chat.edit(text, access: .full)
+            chat.send(app: app, memory: memory)
+            try expect(!chat.busy && chat.issue == .localTodo && chat.entries(.full).isEmpty &&
+                chat.draft(.full, english: app.english) == text && app.notify == app.localTodoReferenceNotice,
+                "memory chat blocks before starting a request and preserves draft")
+            app.notify = nil
+            voice.receiveFixture(["type": "final", "text": text])
+            await Task.yield()
+            try expect(app.notify == app.localTodoReferenceNotice && app.pending == nil &&
+                app.activeChat?.entries.isEmpty == true && voice.liveUserTranscript.isEmpty && voice.liveChat == nil,
+                "voice blocks before creating a Home turn or launching the provider")
+        }
+        print("PASS schedules, memory chat and voice reject private numbers and UUIDs before provider dispatch")
     }
 
     // Tools/check-dream2.sh --history-only runs the small regressions. Use
