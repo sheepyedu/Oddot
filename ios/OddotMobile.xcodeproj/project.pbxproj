@@ -1,0 +1,851 @@
+// !$*UTF8*$!
+{
+"archiveVersion" = 1;
+"objectVersion" = 56;
+"classes" = {
+
+};
+"objects" = {
+"1221F5B08EC645742A73B78C" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/AdaptiveJitterBuffer.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"C4D03B34E6F57EE148FB7CBC" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "1221F5B08EC645742A73B78C";
+};
+"D76BAD44C5C6ACFAEB784E5A" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/MobileCategories.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"0E80E5D9D43F58CC8247D370" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "D76BAD44C5C6ACFAEB784E5A";
+};
+"8056B2B205BF3E7A5BBE4113" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/MobileCrypto.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"BAAAA315FB513DAE000EE223" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "8056B2B205BF3E7A5BBE4113";
+};
+"21D4C6F81CE3F752BFDECE1D" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/MobileJSON.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"FD1356B131BCFB77DF98568C" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "21D4C6F81CE3F752BFDECE1D";
+};
+"11F92F3F393449F676C64139" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/MobileKeychain.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"9DEAE2C02CA2F441EE60E4B2" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "11F92F3F393449F676C64139";
+};
+"86C0E2D486F152B214FEDD54" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/MobileModels.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"66351793D8CFE5806D4373DA" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "86C0E2D486F152B214FEDD54";
+};
+"BAD876095A655669ECA3AB93" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/MobilePreviewCache.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"BBF7CA1453AD9284DD5A7D5B" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "BAD876095A655669ECA3AB93";
+};
+"03FD5489024AEDF02FC9F413" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/MobileTransportProtocol.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"3784630F729DFDC6AE29524C" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "03FD5489024AEDF02FC9F413";
+};
+"C0EACC88793A083A6BA197DE" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/MobileVoicePipeline.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"180578B18C63AAB1BA2B8176" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "C0EACC88793A083A6BA197DE";
+};
+"89786DC4EFBC9917C9BDE285" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/PairingURI.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"93276C0B756E1463261452DA" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "89786DC4EFBC9917C9BDE285";
+};
+"5C1F8643D9DD76D1734BF189" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/RelayTransportClient.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"112710638E183FD5888F9C9E" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "5C1F8643D9DD76D1734BF189";
+};
+"BC28F7C33815AD8A7AACF59D" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/SyncOutboxEngine.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"1D50FB12D5EED32D63904924" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "BC28F7C33815AD8A7AACF59D";
+};
+"F38D2515F37E11DD8769F68C" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/SyncProjection.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"EB31928528E9BA0F709BC797" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "F38D2515F37E11DD8769F68C";
+};
+"41BF81C47F858177A681DDA2" = {
+"isa" = "PBXFileReference";
+"path" = "Packages/OddotMobileCore/Sources/OddotMobileCore/VoiceNetworkSimulator.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"148EF3A0EC85A04626A65E7B" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "41BF81C47F858177A681DDA2";
+};
+"38B9C65B1E627C421F3BE854" = {
+"isa" = "PBXGroup";
+"name" = "OddotMobileCore";
+"children" = ("1221F5B08EC645742A73B78C", "D76BAD44C5C6ACFAEB784E5A", "8056B2B205BF3E7A5BBE4113", "21D4C6F81CE3F752BFDECE1D", "11F92F3F393449F676C64139", "86C0E2D486F152B214FEDD54", "BAD876095A655669ECA3AB93", "03FD5489024AEDF02FC9F413", "C0EACC88793A083A6BA197DE", "89786DC4EFBC9917C9BDE285", "5C1F8643D9DD76D1734BF189", "BC28F7C33815AD8A7AACF59D", "F38D2515F37E11DD8769F68C", "41BF81C47F858177A681DDA2");
+"sourceTree" = "<group>";
+};
+"D7F0CD8368ED73229E404692" = {
+"isa" = "PBXFileReference";
+"sourceTree" = "BUILT_PRODUCTS_DIR";
+"path" = "libOddotMobileCore.a";
+"explicitFileType" = "archive.ar";
+};
+"4D36CDBA01976F7653B7C89F" = {
+"isa" = "PBXSourcesBuildPhase";
+"files" = ("C4D03B34E6F57EE148FB7CBC", "0E80E5D9D43F58CC8247D370", "BAAAA315FB513DAE000EE223", "FD1356B131BCFB77DF98568C", "9DEAE2C02CA2F441EE60E4B2", "66351793D8CFE5806D4373DA", "BBF7CA1453AD9284DD5A7D5B", "3784630F729DFDC6AE29524C", "180578B18C63AAB1BA2B8176", "93276C0B756E1463261452DA", "112710638E183FD5888F9C9E", "1D50FB12D5EED32D63904924", "EB31928528E9BA0F709BC797", "148EF3A0EC85A04626A65E7B");
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+};
+"8B69F8A218BEC95CC385AB83" = {
+"isa" = "PBXFrameworksBuildPhase";
+"files" = ();
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+};
+"7C01C55807F581637138F6E3" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Debug";
+"buildSettings" = {
+"PRODUCT_NAME" = "OddotMobileCore";
+"SKIP_INSTALL" = "YES";
+"APPLICATION_EXTENSION_API_ONLY" = "YES";
+"DEFINES_MODULE" = "YES";
+"SWIFT_VERSION" = "6.0";
+"PRODUCT_MODULE_NAME" = "OddotMobileCore";
+};
+};
+"B76C851A8AF8EAA8F802BC98" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Release";
+"buildSettings" = {
+"PRODUCT_NAME" = "OddotMobileCore";
+"SKIP_INSTALL" = "YES";
+"APPLICATION_EXTENSION_API_ONLY" = "YES";
+"DEFINES_MODULE" = "YES";
+"SWIFT_VERSION" = "6.0";
+"PRODUCT_MODULE_NAME" = "OddotMobileCore";
+};
+};
+"30A428DEAA5F11147808B523" = {
+"isa" = "XCConfigurationList";
+"buildConfigurations" = ("7C01C55807F581637138F6E3", "B76C851A8AF8EAA8F802BC98");
+"defaultConfigurationIsVisible" = 0;
+"defaultConfigurationName" = "Release";
+};
+"70E7E05CEE6C9D31FEB72E77" = {
+"isa" = "PBXNativeTarget";
+"name" = "OddotMobileCore";
+"productName" = "OddotMobileCore";
+"productReference" = "D7F0CD8368ED73229E404692";
+"productType" = "com.apple.product-type.library.static";
+"buildConfigurationList" = "30A428DEAA5F11147808B523";
+"buildRules" = ();
+"dependencies" = ();
+"buildPhases" = ("4D36CDBA01976F7653B7C89F", "8B69F8A218BEC95CC385AB83");
+};
+"E2D0312900166910C1F4A184" = {
+"isa" = "PBXFileReference";
+"path" = "OddotNotificationService/Info.plist";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "text.plist.xml";
+};
+"F6AE6CF1B550BB98006642F5" = {
+"isa" = "PBXFileReference";
+"path" = "OddotNotificationService/NotificationService.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"5FD5FB600F4B84CEAB48C967" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "F6AE6CF1B550BB98006642F5";
+};
+"6B95156B92EE15F9A5E6FFF4" = {
+"isa" = "PBXFileReference";
+"path" = "OddotNotificationService/OddotNotificationService.entitlements";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "text.plist.entitlements";
+};
+"CD4751C1BADA579C8C94ADAA" = {
+"isa" = "PBXFileReference";
+"path" = "OddotNotificationService/en.lproj/InfoPlist.strings";
+"name" = "en";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "text.plist.strings";
+};
+"9DCFB32E5274B28F939ABB04" = {
+"isa" = "PBXFileReference";
+"path" = "OddotNotificationService/zh-Hans.lproj/InfoPlist.strings";
+"name" = "zh-Hans";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "text.plist.strings";
+};
+"3EBC92B3CACF052463FF0E28" = {
+"isa" = "PBXVariantGroup";
+"name" = "InfoPlist.strings";
+"sourceTree" = "<group>";
+"children" = ("CD4751C1BADA579C8C94ADAA", "9DCFB32E5274B28F939ABB04");
+};
+"FA9C9FBA23EFA7691D9C891B" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "3EBC92B3CACF052463FF0E28";
+};
+"8C2321FBCF4C5C3D615FED02" = {
+"isa" = "PBXGroup";
+"name" = "OddotNotificationService";
+"children" = ("E2D0312900166910C1F4A184", "F6AE6CF1B550BB98006642F5", "6B95156B92EE15F9A5E6FFF4", "3EBC92B3CACF052463FF0E28");
+"sourceTree" = "<group>";
+};
+"ED9CB12FBCA62B701F4AEFAB" = {
+"isa" = "PBXFileReference";
+"sourceTree" = "BUILT_PRODUCTS_DIR";
+"path" = "OddotNotificationService.appex";
+"explicitFileType" = "wrapper.app-extension";
+};
+"2B42D61C674681BC8824A4D3" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "D7F0CD8368ED73229E404692";
+};
+"990F5FC87EAF320FB176F535" = {
+"isa" = "PBXContainerItemProxy";
+"containerPortal" = "DC76E9F0C0006E8F919E0C51";
+"proxyType" = 1;
+"remoteGlobalIDString" = "70E7E05CEE6C9D31FEB72E77";
+"remoteInfo" = "OddotMobileCore";
+};
+"0EDCC45226AF2D4093AE70D0" = {
+"isa" = "PBXTargetDependency";
+"target" = "70E7E05CEE6C9D31FEB72E77";
+"targetProxy" = "990F5FC87EAF320FB176F535";
+};
+"14B05D1D4CCD8217CB0E4E58" = {
+"isa" = "PBXSourcesBuildPhase";
+"files" = ("5FD5FB600F4B84CEAB48C967");
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+};
+"78E4B5D8E9415F3B5B02EC36" = {
+"isa" = "PBXFrameworksBuildPhase";
+"files" = ("2B42D61C674681BC8824A4D3");
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+};
+"9D853D46A41A3C1712D5CB90" = {
+"isa" = "PBXResourcesBuildPhase";
+"files" = ("FA9C9FBA23EFA7691D9C891B");
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+};
+"6038F40734E587E89FC1763D" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Debug";
+"buildSettings" = {
+"PRODUCT_NAME" = "OddotNotificationService";
+"SKIP_INSTALL" = "YES";
+"APPLICATION_EXTENSION_API_ONLY" = "YES";
+"PRODUCT_BUNDLE_IDENTIFIER" = "local.oddot.mobile.notification-service";
+"INFOPLIST_FILE" = "OddotNotificationService/Info.plist";
+"GENERATE_INFOPLIST_FILE" = "NO";
+"CODE_SIGN_ENTITLEMENTS" = "OddotNotificationService/OddotNotificationService.entitlements";
+};
+};
+"515E78EC9962D52FBD4493E0" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Release";
+"buildSettings" = {
+"PRODUCT_NAME" = "OddotNotificationService";
+"SKIP_INSTALL" = "YES";
+"APPLICATION_EXTENSION_API_ONLY" = "YES";
+"PRODUCT_BUNDLE_IDENTIFIER" = "local.oddot.mobile.notification-service";
+"INFOPLIST_FILE" = "OddotNotificationService/Info.plist";
+"GENERATE_INFOPLIST_FILE" = "NO";
+"CODE_SIGN_ENTITLEMENTS" = "OddotNotificationService/OddotNotificationService.entitlements";
+};
+};
+"6B887DA68A99E2A29740F6F8" = {
+"isa" = "XCConfigurationList";
+"buildConfigurations" = ("6038F40734E587E89FC1763D", "515E78EC9962D52FBD4493E0");
+"defaultConfigurationIsVisible" = 0;
+"defaultConfigurationName" = "Release";
+};
+"B182848FE38D7DE1027647BD" = {
+"isa" = "PBXNativeTarget";
+"name" = "OddotNotificationService";
+"productName" = "OddotNotificationService";
+"productReference" = "ED9CB12FBCA62B701F4AEFAB";
+"productType" = "com.apple.product-type.app-extension";
+"buildConfigurationList" = "6B887DA68A99E2A29740F6F8";
+"buildRules" = ();
+"dependencies" = ("0EDCC45226AF2D4093AE70D0");
+"buildPhases" = ("14B05D1D4CCD8217CB0E4E58", "78E4B5D8E9415F3B5B02EC36", "9D853D46A41A3C1712D5CB90");
+};
+"306F61830283DE1C11B3C3E2" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/Assets.xcassets";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "folder.assetcatalog";
+};
+"495FEC58E039336F0736C20B" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "306F61830283DE1C11B3C3E2";
+};
+"34EEB89DC3C749A3B6DC33F1" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/DemoDesk.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"D8E12B6EDC01437B348649F3" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "34EEB89DC3C749A3B6DC33F1";
+};
+"622A249FC269013A983D919F" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/FirstUseTourOverlay.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"FAA53FC41FD31D874DFCC126" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "622A249FC269013A983D919F";
+};
+"1708B41AAC21E44E99D1518B" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/HomeDeskView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"C443189DBBB03F25589B340C" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "1708B41AAC21E44E99D1518B";
+};
+"56332DB8E1A31D84A21A4EB6" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/Info.plist";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "text.plist.xml";
+};
+"DD166B9BD62AEB4DC0DB7A29" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileAppStore.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"1F76EF5AEEBB048F248F2E50" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "DD166B9BD62AEB4DC0DB7A29";
+};
+"6E6533FA770BF2D1426541EC" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileChatView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"F0286C31A0B7290A22A2C09A" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "6E6533FA770BF2D1426541EC";
+};
+"FD40BDA7B964A21956B5F8D8" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileDreamView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"1E44D63C0F4EA2F600EE20CA" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "FD40BDA7B964A21956B5F8D8";
+};
+"5D5616B82C4436FDB98500A0" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileGuidesView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"5409EA3B51EE976B15521508" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "5D5616B82C4436FDB98500A0";
+};
+"EFFB394F5916078CB922E973" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileMemoryView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"EE8236BDC8E2EBD1E64D586D" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "EFFB394F5916078CB922E973";
+};
+"1BFF4374773EEBA1508BF4C5" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobilePeopleMap.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"7DECC18210D38829DA71030D" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "1BFF4374773EEBA1508BF4C5";
+};
+"A82BD6AB912E033CA49698A5" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileReviewView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"02F57F375DBC24857E7D4993" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "A82BD6AB912E033CA49698A5";
+};
+"00D44DBA4842B8EF4F5C7C7F" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileSettingsView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"56EBF41A86DCA14CB4B76FBF" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "00D44DBA4842B8EF4F5C7C7F";
+};
+"DF7D63ADE384A958842066EE" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileTodoView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"FC60D687AEC6307DACDAFA76" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "DF7D63ADE384A958842066EE";
+};
+"76DE995D565897B39D9DC606" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileVoiceSheet.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"F6E0F4B71DD9D2E9885ECAF2" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "76DE995D565897B39D9DC606";
+};
+"41E09AFE49F218207B0C02D7" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/MobileWorkView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"41ED6DA3FB8F7B5205906BEF" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "41E09AFE49F218207B0C02D7";
+};
+"EAC52C5AAC38FF9CF9936AB5" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/OddotMobile.entitlements";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "text.plist.entitlements";
+};
+"ACA74A6A7A444A46C8B9B0AC" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/OddotMobileApp.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"A2D8A92CF162EE5F982693EF" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "ACA74A6A7A444A46C8B9B0AC";
+};
+"24BE8C31A12731CCDA442997" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/OnboardingFlowView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"79670EB65E2C41242B804AE2" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "24BE8C31A12731CCDA442997";
+};
+"DF99AC0E7983491E5231407F" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/PairingView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"30B6126CD7D539C85C8A8381" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "DF99AC0E7983491E5231407F";
+};
+"C456025D2058D01D7CFCC80B" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/PushDelivery.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"8B403AC2CF465FA129FB4D01" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "C456025D2058D01D7CFCC80B";
+};
+"DBE8DD96522E01BE92839DF3" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/RootTabView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"947E73A528A18B99732332CA" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "DBE8DD96522E01BE92839DF3";
+};
+"138383ACF255A6015D81971A" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/SyncConflictSheet.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"79D391CAC240DCB78AAA4CAE" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "138383ACF255A6015D81971A";
+};
+"FE8B1199AD24A7AEBD4CC3B5" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/Visuals/MobileAuroraView.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"2AA2580F890B9714F7FB8F58" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "FE8B1199AD24A7AEBD4CC3B5";
+};
+"4315626B2349BE2D45180A82" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/Visuals/MobileBriefingArt.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"FB22292A12C565CAF76127DB" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "4315626B2349BE2D45180A82";
+};
+"895B8C4B61CF9EC16AED0AA7" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/Visuals/MobileTheme.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"1C2BF10A70DAFD3E0294C644" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "895B8C4B61CF9EC16AED0AA7";
+};
+"29FAE5356B96D587460209D9" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/Visuals/MobileVoiceEmblem.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"71175FDF198B0D8276872349" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "29FAE5356B96D587460209D9";
+};
+"C146C3A0E40A30A1CEEBFFA2" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/VoiceController.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"C47D195622DEE59DA372C601" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "C146C3A0E40A30A1CEEBFFA2";
+};
+"A55AB4E4ADEF061F690D899F" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/WorkLaunchSheet.swift";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "sourcecode.swift";
+};
+"99E551367B188976422B683C" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "A55AB4E4ADEF061F690D899F";
+};
+"F925B78108F5CEA0A6ADD61E" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/en.lproj/InfoPlist.strings";
+"name" = "en";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "text.plist.strings";
+};
+"59F209948EED3437F2507C1C" = {
+"isa" = "PBXFileReference";
+"path" = "OddotMobile/zh-Hans.lproj/InfoPlist.strings";
+"name" = "zh-Hans";
+"sourceTree" = "<group>";
+"lastKnownFileType" = "text.plist.strings";
+};
+"5594CCC72E7D6AB1A8CFF390" = {
+"isa" = "PBXVariantGroup";
+"name" = "InfoPlist.strings";
+"sourceTree" = "<group>";
+"children" = ("F925B78108F5CEA0A6ADD61E", "59F209948EED3437F2507C1C");
+};
+"67131DE07D3A3E5B490613A1" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "5594CCC72E7D6AB1A8CFF390";
+};
+"22BFB0ED0F8987B4923A2B39" = {
+"isa" = "PBXGroup";
+"name" = "OddotMobile";
+"children" = ("306F61830283DE1C11B3C3E2", "34EEB89DC3C749A3B6DC33F1", "622A249FC269013A983D919F", "1708B41AAC21E44E99D1518B", "56332DB8E1A31D84A21A4EB6", "DD166B9BD62AEB4DC0DB7A29", "6E6533FA770BF2D1426541EC", "FD40BDA7B964A21956B5F8D8", "5D5616B82C4436FDB98500A0", "EFFB394F5916078CB922E973", "1BFF4374773EEBA1508BF4C5", "A82BD6AB912E033CA49698A5", "00D44DBA4842B8EF4F5C7C7F", "DF7D63ADE384A958842066EE", "76DE995D565897B39D9DC606", "41E09AFE49F218207B0C02D7", "EAC52C5AAC38FF9CF9936AB5", "ACA74A6A7A444A46C8B9B0AC", "24BE8C31A12731CCDA442997", "DF99AC0E7983491E5231407F", "C456025D2058D01D7CFCC80B", "DBE8DD96522E01BE92839DF3", "138383ACF255A6015D81971A", "FE8B1199AD24A7AEBD4CC3B5", "4315626B2349BE2D45180A82", "895B8C4B61CF9EC16AED0AA7", "29FAE5356B96D587460209D9", "C146C3A0E40A30A1CEEBFFA2", "A55AB4E4ADEF061F690D899F", "5594CCC72E7D6AB1A8CFF390");
+"sourceTree" = "<group>";
+};
+"84B2B780CD254D82CC876A3C" = {
+"isa" = "PBXFileReference";
+"sourceTree" = "BUILT_PRODUCTS_DIR";
+"path" = "OddotMobile.app";
+"explicitFileType" = "wrapper.application";
+};
+"11AE08E40C20CB3891760763" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "D7F0CD8368ED73229E404692";
+};
+"BED618F5F1808D5B5C6AC78C" = {
+"isa" = "PBXContainerItemProxy";
+"containerPortal" = "DC76E9F0C0006E8F919E0C51";
+"proxyType" = 1;
+"remoteGlobalIDString" = "70E7E05CEE6C9D31FEB72E77";
+"remoteInfo" = "OddotMobileCore";
+};
+"E4CDB5593C1F3CC45ECFAECD" = {
+"isa" = "PBXTargetDependency";
+"target" = "70E7E05CEE6C9D31FEB72E77";
+"targetProxy" = "BED618F5F1808D5B5C6AC78C";
+};
+"3F39F6DB6ADC79571754BC19" = {
+"isa" = "PBXContainerItemProxy";
+"containerPortal" = "DC76E9F0C0006E8F919E0C51";
+"proxyType" = 1;
+"remoteGlobalIDString" = "B182848FE38D7DE1027647BD";
+"remoteInfo" = "OddotNotificationService";
+};
+"73BB50EF22FCA15FCACED0AB" = {
+"isa" = "PBXTargetDependency";
+"target" = "B182848FE38D7DE1027647BD";
+"targetProxy" = "3F39F6DB6ADC79571754BC19";
+};
+"C8737FE5B5A3FD88855E92BE" = {
+"isa" = "PBXSourcesBuildPhase";
+"files" = ("D8E12B6EDC01437B348649F3", "FAA53FC41FD31D874DFCC126", "C443189DBBB03F25589B340C", "1F76EF5AEEBB048F248F2E50", "F0286C31A0B7290A22A2C09A", "1E44D63C0F4EA2F600EE20CA", "5409EA3B51EE976B15521508", "EE8236BDC8E2EBD1E64D586D", "7DECC18210D38829DA71030D", "02F57F375DBC24857E7D4993", "56EBF41A86DCA14CB4B76FBF", "FC60D687AEC6307DACDAFA76", "F6E0F4B71DD9D2E9885ECAF2", "41ED6DA3FB8F7B5205906BEF", "A2D8A92CF162EE5F982693EF", "79670EB65E2C41242B804AE2", "30B6126CD7D539C85C8A8381", "8B403AC2CF465FA129FB4D01", "947E73A528A18B99732332CA", "79D391CAC240DCB78AAA4CAE", "2AA2580F890B9714F7FB8F58", "FB22292A12C565CAF76127DB", "1C2BF10A70DAFD3E0294C644", "71175FDF198B0D8276872349", "C47D195622DEE59DA372C601", "99E551367B188976422B683C");
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+};
+"6ECACC085BBA0DEFE37225C2" = {
+"isa" = "PBXFrameworksBuildPhase";
+"files" = ("11AE08E40C20CB3891760763");
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+};
+"2FB2B9BDD433712ACC5E311B" = {
+"isa" = "PBXResourcesBuildPhase";
+"files" = ("495FEC58E039336F0736C20B", "67131DE07D3A3E5B490613A1");
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+};
+"E6EA9A3543CCE44911F24CB0" = {
+"isa" = "PBXBuildFile";
+"fileRef" = "ED9CB12FBCA62B701F4AEFAB";
+"settings" = {
+"ATTRIBUTES" = ("RemoveHeadersOnCopy");
+};
+};
+"7CF0486C85E795FDED8166E1" = {
+"isa" = "PBXCopyFilesBuildPhase";
+"files" = ("E6EA9A3543CCE44911F24CB0");
+"buildActionMask" = 2147483647;
+"runOnlyForDeploymentPostprocessing" = 0;
+"name" = "Embed App Extensions";
+"dstPath" = "";
+"dstSubfolderSpec" = 13;
+};
+"C95EE68ACC63116AD40D20A7" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Debug";
+"buildSettings" = {
+"PRODUCT_NAME" = "OddotMobile";
+"PRODUCT_BUNDLE_IDENTIFIER" = "local.oddot.mobile";
+"INFOPLIST_FILE" = "OddotMobile/Info.plist";
+"GENERATE_INFOPLIST_FILE" = "NO";
+"CODE_SIGN_ENTITLEMENTS" = "OddotMobile/OddotMobile.entitlements";
+"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
+};
+};
+"CA6897F1D0907314AFD5DDE3" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Release";
+"buildSettings" = {
+"PRODUCT_NAME" = "OddotMobile";
+"PRODUCT_BUNDLE_IDENTIFIER" = "local.oddot.mobile";
+"INFOPLIST_FILE" = "OddotMobile/Info.plist";
+"GENERATE_INFOPLIST_FILE" = "NO";
+"CODE_SIGN_ENTITLEMENTS" = "OddotMobile/OddotMobile.entitlements";
+"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
+};
+};
+"78A8C1E52235AF0CF7FA6FB8" = {
+"isa" = "XCConfigurationList";
+"buildConfigurations" = ("C95EE68ACC63116AD40D20A7", "CA6897F1D0907314AFD5DDE3");
+"defaultConfigurationIsVisible" = 0;
+"defaultConfigurationName" = "Release";
+};
+"7B2C62043EAA66296ACE4BC9" = {
+"isa" = "PBXNativeTarget";
+"name" = "OddotMobile";
+"productName" = "OddotMobile";
+"productReference" = "84B2B780CD254D82CC876A3C";
+"productType" = "com.apple.product-type.application";
+"buildConfigurationList" = "78A8C1E52235AF0CF7FA6FB8";
+"buildRules" = ();
+"dependencies" = ("E4CDB5593C1F3CC45ECFAECD", "73BB50EF22FCA15FCACED0AB");
+"buildPhases" = ("C8737FE5B5A3FD88855E92BE", "6ECACC085BBA0DEFE37225C2", "2FB2B9BDD433712ACC5E311B", "7CF0486C85E795FDED8166E1");
+};
+"ECF2B0E9511D497A619958E6" = {
+"isa" = "PBXGroup";
+"name" = "Products";
+"children" = ("D7F0CD8368ED73229E404692", "ED9CB12FBCA62B701F4AEFAB", "84B2B780CD254D82CC876A3C");
+"sourceTree" = "<group>";
+};
+"DB1AB3A848596EF210CD578C" = {
+"isa" = "PBXGroup";
+"name" = "Project";
+"children" = ("38B9C65B1E627C421F3BE854", "8C2321FBCF4C5C3D615FED02", "22BFB0ED0F8987B4923A2B39", "ECF2B0E9511D497A619958E6");
+"sourceTree" = "<group>";
+};
+"BFD315016DE16320F7E2120C" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Debug";
+"buildSettings" = {
+"SDKROOT" = "iphoneos";
+"IPHONEOS_DEPLOYMENT_TARGET" = "18.0";
+"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
+"TARGETED_DEVICE_FAMILY" = "1";
+"SUPPORTS_MACCATALYST" = "NO";
+"SWIFT_VERSION" = "5.0";
+"CLANG_ENABLE_MODULES" = "YES";
+"ALWAYS_SEARCH_USER_PATHS" = "NO";
+"MARKETING_VERSION" = "1.03";
+"CURRENT_PROJECT_VERSION" = "73";
+"CODE_SIGN_STYLE" = "Automatic";
+"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = "YES";
+"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
+"SWIFT_OPTIMIZATION_LEVEL" = "-Onone";
+"SWIFT_ACTIVE_COMPILATION_CONDITIONS" = "DEBUG";
+"APS_ENVIRONMENT" = "development";
+"ONLY_ACTIVE_ARCH" = "YES";
+"DEBUG_INFORMATION_FORMAT" = "dwarf";
+};
+};
+"1D8C0C6B1D22EA8C7669B263" = {
+"isa" = "XCBuildConfiguration";
+"name" = "Release";
+"buildSettings" = {
+"SDKROOT" = "iphoneos";
+"IPHONEOS_DEPLOYMENT_TARGET" = "18.0";
+"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
+"TARGETED_DEVICE_FAMILY" = "1";
+"SUPPORTS_MACCATALYST" = "NO";
+"SWIFT_VERSION" = "5.0";
+"CLANG_ENABLE_MODULES" = "YES";
+"ALWAYS_SEARCH_USER_PATHS" = "NO";
+"MARKETING_VERSION" = "1.03";
+"CURRENT_PROJECT_VERSION" = "73";
+"CODE_SIGN_STYLE" = "Automatic";
+"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = "YES";
+"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
+"SWIFT_OPTIMIZATION_LEVEL" = "-O";
+"SWIFT_ACTIVE_COMPILATION_CONDITIONS" = "";
+"APS_ENVIRONMENT" = "production";
+"ONLY_ACTIVE_ARCH" = "NO";
+"DEBUG_INFORMATION_FORMAT" = "dwarf-with-dsym";
+};
+};
+"0BFD463E24BC11F156FB7478" = {
+"isa" = "XCConfigurationList";
+"buildConfigurations" = ("BFD315016DE16320F7E2120C", "1D8C0C6B1D22EA8C7669B263");
+"defaultConfigurationIsVisible" = 0;
+"defaultConfigurationName" = "Release";
+};
+"DC76E9F0C0006E8F919E0C51" = {
+"isa" = "PBXProject";
+"compatibilityVersion" = "Xcode 14.0";
+"developmentRegion" = "zh-Hans";
+"knownRegions" = ("zh-Hans", "en", "Base");
+"mainGroup" = "DB1AB3A848596EF210CD578C";
+"productRefGroup" = "ECF2B0E9511D497A619958E6";
+"targets" = ("7B2C62043EAA66296ACE4BC9", "B182848FE38D7DE1027647BD", "70E7E05CEE6C9D31FEB72E77");
+"buildConfigurationList" = "0BFD463E24BC11F156FB7478";
+"attributes" = {
+"BuildIndependentTargetsInParallel" = "YES";
+};
+};
+};
+"rootObject" = "DC76E9F0C0006E8F919E0C51";
+}

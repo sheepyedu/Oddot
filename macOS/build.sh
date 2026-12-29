@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+DEVELOPER_DIR="$(bash Tools/developer-dir.sh)"
+export DEVELOPER_DIR
+(cd ../connectors && .venv/bin/python -B -m oddot_connectors.oddot.pack ../macOS/.build/Connector)
+/usr/bin/python3 Tools/project.py
+/usr/bin/xcodebuild -project Oddot.xcodeproj -scheme Oddot -configuration "${CONFIGURATION:-Debug}" -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$PWD/.build/Derived" -quiet build
+app="$PWD/.build/Derived/Build/Products/${CONFIGURATION:-Debug}/Oddot.app"
+/usr/bin/codesign --verify --strict "$app"
+# SwiftUI's overlay alone can fail during player metadata initialization in Release.
+linked="$(xcrun otool -L "$app/Contents/MacOS/Oddot")"
+if ! grep -Fq '/AVKit.framework/' <<< "$linked"; then
+  echo 'Missing native AVKit dependency in Oddot' >&2
+  exit 1
+fi
+test -d "$app/Contents/Resources/Guides"
+if [[ "${CONFIGURATION:-Debug}" = Release ]]; then
+  /usr/bin/python3 ../connectors/tools/check_distribution.py "$app"
+  /usr/bin/python3 ../connectors/tools/check_runtime_dependencies.py "$app"
+fi
+echo "$app"
