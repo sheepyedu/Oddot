@@ -1,53 +1,45 @@
 import SwiftUI
 
-/// Preserve the existing semantic names at all call sites. A retained NSColor
-/// (for example in an AppKit editor) looks up the current palette on every draw.
+struct DeskBackground: View {
+    @Environment(\.oddotStyle) private var style
+    var body: some View {
+        Aizuri.colors(for: style).paper.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 extension Aizuri {
-    static let paper = pair(\.paper)
-    static let field = pair(\.field)
-    static let surface = pair(\.surface)
-    static let rail = pair(\.rail)
-    static let well = pair(\.well)
-    static let selected = pair(\.selected)
-    static let gutter = pair(\.gutter)
-    static let rule = pair(\.rule)
-    static let outline = pair(\.outline)
-    static let ink = pair(\.ink)
-    static let secondary = pair(\.secondary)
-    static let caption = pair(\.caption)
-    static let accent = pair(\.accent)
-    static let lake = pair(\.lake)
-    static let slate = pair(\.slate)
-    static let jade = pair(\.jade)
-    static let moss = pair(\.moss)
-    static let warning = pair(\.warning)
-    static let danger = pair(\.danger)
-    static let action = pair(\.action)
-    static let onAction = pair(\.onAction)
-    static let night = pair(\.night)
-    static let daylight = pair(\.daylight)
-    static let system = Color(nsColor: NSColor(name: nil) { appearance in
-        let base = OddotStylePalette.current.system.resolve(appearance)
-        return base.blended(withFraction: 0.13, of: .controlAccentColor) ?? base
-    })
+    static var paper: Color { current.paper }
+    static var field: Color { current.field }
+    static var surface: Color { current.surface }
+    static var rail: Color { current.rail }
+    static var well: Color { current.well }
+    static var selected: Color { current.selected }
+    static var gutter: Color { current.gutter }
+    static var rule: Color { current.rule }
+    static var outline: Color { current.outline }
+    static var ink: Color { current.ink }
+    static var secondary: Color { current.secondary }
+    static var caption: Color { current.caption }
+    static var accent: Color { current.accent }
+    static var lake: Color { current.lake }
+    static var slate: Color { current.slate }
+    static var jade: Color { current.jade }
+    static var moss: Color { current.moss }
+    static var warning: Color { current.warning }
+    static var danger: Color { current.danger }
+    static var action: Color { current.action }
+    static var onAction: Color { current.onAction }
+    static var night: Color { current.night }
+    static var daylight: Color { current.daylight }
+    static var system: Color { current.system }
 
     // Preserve the per-source square-root scale and reserve empty ground for zero.
-    static func heat(_ count: Int, peak: Int, dark: Bool) -> Color {
+    // The host appearance now drives the ramp like every other semantic role.
+    static func heat(_ count: Int, peak: Int, dark _: Bool) -> Color {
         guard count > 0 else { return well }
         let level = sqrt(Double(count) / Double(max(1, peak)))
         let index = level < 0.32 ? 0 : level < 0.58 ? 1 : level < 0.83 ? 2 : 3
-        return (dark ? darkHeat : lightHeat)[index]
-    }
-
-    private static let lightHeat = ramp(dark: false)
-    private static let darkHeat = ramp(dark: true)
-    private static func ramp(dark: Bool) -> [Color] {
-        (0..<4).map { index in
-            Color(nsColor: NSColor(name: nil) { _ in
-                let color = OddotStylePalette.current.heat[index]
-                return dark ? color.dark : color.light
-            })
-        }
+        return current.heat[index]
     }
 
     static let smallRadius: CGFloat = 6

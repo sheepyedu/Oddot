@@ -171,9 +171,13 @@ struct MemoryView: View {
             if let current {
                 ForEach([MemoryCategory.people, .projects].filter { $0 == current || visited.contains($0) }, id:\.self) { board in
                     let front = active && board == current
-                    VisualBoard(front: front, parked: !active, traits: .init(scheme:scheme, locale:app.locale, phase:boardPhase, activity:boardActivity), reduce: reduce, content: AnyView(
+                    let style = app.visualStyle
+                    let traits = HomeTranscriptHost.Traits(scheme: scheme, locale: app.locale, phase: boardPhase,
+                                                           activity: boardActivity, style: style, tone: app.tone)
+                    VisualBoard(front: front, parked: !active, traits: traits, reduce: reduce, content: AnyView(
                         MemoryPage(topic: shortcut ? board : nil, sample: $sample, fixedCategory: board)
                             .environmentObject(app).environmentObject(store)
+                            .environment(\.oddotStyle, style)
                             .foregroundStyle(Aizuri.ink).tint(app.accent)
                             .environment(\.colorScheme,scheme).environment(\.locale,app.locale)
                             .environment(\.scenePhase,boardPhase).environment(\.controlActiveState,boardActivity)
@@ -847,8 +851,9 @@ private struct CategoryTile: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var over = false
     @State private var pinOver = false
+    @Environment(\.oddotStyle) private var style
     var body: some View {
-        let tone = type.illustrationTint
+        let tone = type.illustrationTint(for: style)
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let pinLabel =
             english

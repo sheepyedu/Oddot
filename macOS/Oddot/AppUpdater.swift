@@ -290,6 +290,7 @@ import Foundation
         UserDefaults.standard.set(actual == build ? 0 : build, forKey: Self.blocked)
         let marker = UpdateInstall.acknowledgement(under: UpdateInstall.applications, ticket: ticket, pid: getpid())
         try UpdateInstall.writePrivate(Data(ticket.uuidString.utf8), to: marker)
+        OddotStyleIconManager.apply(OddotStyle.stored, persistSystemIcon: true)
     }
 }
 
@@ -382,7 +383,7 @@ struct UpdateInstall {
     var cache = ReleaseFeed.cache
     var current: URL { applications.appendingPathComponent(Self.installedName) }
     var folder: URL { cache.appendingPathComponent(cacheID.uuidString) }
-    var archive: URL { folder.appendingPathComponent("Oddot-\(build).zip") }
+    var archive: URL { folder.appendingPathComponent(ReleaseFeed.archiveName(build)) }
     var stage: URL { Self.staging(under: applications, ticket: ticket) }
     var candidate: URL { stage.appendingPathComponent("Oddot.app") }
 
@@ -493,7 +494,7 @@ struct UpdateInstall {
 
     /// Re-check the sealed code and hash the binary and resource seal on both sides
     /// of the handoff. A differently re-signed bundle cannot replace the staged one.
-    static func seal(_ app: URL) throws -> SHA256.Digest {
+    private static func strictSeal(_ app: URL) throws -> SHA256.Digest {
         guard try ownedDirectory(app), FileManager.default.isExecutableFile(atPath: executable(app).path) else {
             throw Failure.invalid
         }
@@ -505,6 +506,11 @@ struct UpdateInstall {
             }
         }
         return hash.finalize()
+    }
+
+    static func seal(_ app: URL) throws -> SHA256.Digest {
+        guard try ownedDirectory(app) else { throw Failure.invalid }
+        return try OddotStyleIconManager.withCustomIconStripped(at: app) { try strictSeal(app) }
     }
 
     struct Seals {
@@ -535,7 +541,7 @@ struct UpdateInstall {
             guard try FileManager.default.contentsOfDirectory(atPath: stage.path) == ["Oddot.app"] else {
                 throw Failure.invalid
             }
-            let new = try Self.seal(candidate)
+            let new = try Self.strictSeal(candidate)
             let result = try ReleaseFeed.identity(candidate)
             guard result.build == build, result.version == offer.version, result.key == identity.key else {
                 throw Failure.invalid
@@ -550,8 +556,11 @@ struct UpdateInstall {
 
     /// Atomically exchange two directories on the user's Applications volume.
     /// Until the new app signals readiness, candidate contains the working version.
-    func swap(_ expected: Seals) throws {
-        guard try Self.seal(current) == expected.old, try Self.seal(candidate) == expected.new,
+    func swap(_ expected: Seals, rollingBack: Bool = false) throws {
+        // On rollback the previously installed bundle lives at candidate.
+        // Never strip anything from a newly downloaded candidate.
+        guard try Self.seal(current) == expected.old,
+            try (rollingBack ? Self.seal(candidate) : Self.strictSeal(candidate)) == expected.new,
             renamex_np(current.path, candidate.path, UInt32(RENAME_SWAP)) == 0
         else { throw Failure.invalid }
     }
@@ -561,7 +570,7 @@ struct UpdateInstall {
         do {
             if try launch() { return true }
         } catch Failure.notReady { throw Failure.notReady } catch { /* Launch failed before a child could run. */  }
-        do { try swap(Seals(old: expected.new, new: expected.old)) } catch { throw Failure.rollbackFailed }
+        do { try swap(Seals(old: expected.new, new: expected.old), rollingBack: true) } catch { throw Failure.rollbackFailed }
         return false
     }
 
@@ -590,11 +599,33 @@ struct UpdateInstall {
         return false
     }
 
-    func run(parent: pid_t, expectedHash: String) throws {
-        let lock = open(applications.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+    static func withInstallationLock<T>(for target: URL, in cache: URL, _ perform: () throws -> T) throws -> T {
+        guard try ownedDirectory(cache), try ownedDirectory(target) else { throw Failure.invalid }
+        let path = target.standardizedFileURL.resolvingSymlinksInPath().path
+        let key = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        // Leave the lock file in place so waiters always lock the same inode.
+        let url = cache.appendingPathComponent("install-" + key + ".lock")
+        let lock = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
         guard lock >= 0 else { throw Failure.invalid }
         defer { close(lock) }
-        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw Failure.busy }
+        var info = stat()
+        guard fstat(lock, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_nlink == 1, info.st_mode & 0o077 == 0 else { throw Failure.invalid }
+        let lockDeadline = ContinuousClock.now + .seconds(2)
+        while flock(lock, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK, ContinuousClock.now < lockDeadline else { throw Failure.busy }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return try perform()
+    }
+
+    func run(parent: pid_t, expectedHash: String) throws {
+        try Self.withInstallationLock(for: current, in: cache) {
+            try install(parent: parent, expectedHash: expectedHash)
+        }
+    }
+
+    private func install(parent: pid_t, expectedHash: String) throws {
         let sealed = try prepare(expectedHash: expectedHash)
         var preserve = false
         defer {

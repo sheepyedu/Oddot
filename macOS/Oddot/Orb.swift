@@ -17,20 +17,64 @@ enum Aizuri {
         static let seal = Aizuri.pigment(0xDC4A2C)
     }
 
-    // The six legacy color roles are also used outside the mark, in charts
-    // and controls. The plate itself uses the fixed CGColor pigments.
-    static func pair(_ role: KeyPath<OddotStylePalette, OddotStylePalette.Pair>) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            OddotStylePalette.current[keyPath: role].resolve(appearance)
-        })
+    // A stable identity within each style, a distinct NSColor across styles.
+    // Resolving the active style inside a single NSColor provider would leave
+    // SwiftUI comparing equal fills and skipping its display-list update.
+    struct Colors {
+        let paper, field, surface, rail, well, selected, gutter, rule, outline: Color
+        let ink, secondary, caption, accent, lake, slate, jade, moss, warning, danger: Color
+        let action, onAction, night, daylight, system: Color
+        let washi, pale, celadon, azurite, indigo, seal: Color
+        let heat: [Color]
+
+        init(_ palette: OddotStylePalette) {
+            paper = palette.paper.adaptive
+            field = palette.field.adaptive
+            surface = palette.surface.adaptive
+            rail = palette.rail.adaptive
+            well = palette.well.adaptive
+            selected = palette.selected.adaptive
+            gutter = palette.gutter.adaptive
+            rule = palette.rule.adaptive
+            outline = palette.outline.adaptive
+            ink = palette.ink.adaptive
+            secondary = palette.secondary.adaptive
+            caption = palette.caption.adaptive
+            accent = palette.accent.adaptive
+            lake = palette.lake.adaptive
+            slate = palette.slate.adaptive
+            jade = palette.jade.adaptive
+            moss = palette.moss.adaptive
+            warning = palette.warning.adaptive
+            danger = palette.danger.adaptive
+            action = palette.action.adaptive
+            onAction = palette.onAction.adaptive
+            night = palette.night.adaptive
+            daylight = palette.daylight.adaptive
+            washi = palette.washi.adaptive
+            pale = palette.pale.adaptive
+            celadon = palette.celadon.adaptive
+            azurite = palette.azurite.adaptive
+            indigo = palette.indigo.adaptive
+            seal = palette.seal.adaptive
+            system = Color(nsColor: NSColor(name: nil) { appearance in
+                let base = palette.system.resolve(appearance)
+                return base.blended(withFraction: 0.13, of: .controlAccentColor) ?? base
+            })
+            heat = palette.heat.map(\.adaptive)
+        }
     }
 
-    static let washi = pair(\.washi)
-    static let pale = pair(\.pale)
-    static let celadon = pair(\.celadon)
-    static let azurite = pair(\.azurite)
-    static let indigo = pair(\.indigo)
-    static let seal = pair(\.seal)
+    private static let palettes = Dictionary(uniqueKeysWithValues: OddotStyle.allCases.map { ($0, Colors($0.palette)) })
+    static func colors(for style: OddotStyle) -> Colors { palettes[style]! }
+    static var current: Colors { colors(for: .active) }
+
+    static var washi: Color { current.washi }
+    static var pale: Color { current.pale }
+    static var celadon: Color { current.celadon }
+    static var azurite: Color { current.azurite }
+    static var indigo: Color { current.indigo }
+    static var seal: Color { current.seal }
 }
 
 /// V2-2 Converge. All coordinates are in a top-left, 1024-unit plate.

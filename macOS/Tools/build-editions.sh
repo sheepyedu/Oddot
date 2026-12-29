@@ -21,7 +21,9 @@ for edition in codex deepseek; do
   app="$stage/$edition/Oddot.app"
   /usr/bin/ditto --norsrc --noextattr "$built" "$app"
   /usr/bin/codesign --verify --deep --strict "$app"
-  /usr/bin/python3 connectors/tools/check_distribution.py "$app"
+  # The publisher includes the distribution audit and an independent
+  # source comparison. Never ship a ZIP our update channel would reject.
+  ODDOT_EDITION="$edition" bash macOS/Tools/publish-update.sh check "$app"
   /usr/bin/python3 connectors/tools/check_runtime_dependencies.py "$app"
   cmp "editions/$edition.json" "$app/Contents/Resources/$edition.json"
   info="$app/Contents/Info.plist"

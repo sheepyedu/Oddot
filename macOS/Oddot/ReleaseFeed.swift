@@ -31,7 +31,11 @@ struct ReleaseOffer: Equatable, Sendable {
 
 enum ReleaseFeed {
     static let bundleID = OddotEdition.bundleID
-    static let publishedManifest = URL(string: "https://syhy.work/oddot/stable/manifest.json")!
+    static let publishedDirectory = OddotEdition.isDeepSeek ? "deepseek/stable" : "stable"
+    static let publishedManifest = URL(string: "https://syhy.work/oddot/\(publishedDirectory)/manifest.json")!
+    static func archiveName(_ build: Int) -> String {
+        OddotEdition.isDeepSeek ? "Oddot-DeepSeek-\(build).zip" : "Oddot-\(build).zip"
+    }
     static let preference = "oddot.update.feed.v1"
     static let directRetryPreference = "oddot.update.directRetry.v1"
 
@@ -40,8 +44,10 @@ enum ReleaseFeed {
     static func mayRetryDirect(_ url: URL, enabled: Bool) -> Bool {
         guard enabled else { return false }
         if url == publishedManifest { return true }
-        return url.absoluteString.wholeMatch(of: #/https:\/\/syhy\.work\/oddot\/stable\/Oddot-[1-9][0-9]*\.zip/#)
-            != nil
+        guard let raw = url.deletingPathExtension().lastPathComponent.split(separator: "-").last,
+              let build = Int(raw), build > 0 else { return false }
+        return url.absoluteString == publishedManifest.deletingLastPathComponent()
+            .appendingPathComponent(archiveName(build)).absoluteString
     }
     static let maxBytes = 256 * 1024 * 1024
     static let maxManifest = 64 * 1024
@@ -206,7 +212,7 @@ enum ReleaseFeed {
             record.bundleID == bundleID, record.build > 0, validVersion(record.version),
             record.notes.utf8.count <= maxNotes, !record.notes.contains("\0"),
             (1...maxBytes).contains(record.bytes),
-            record.archive == "Oddot-\(record.build).zip",
+            record.archive == archiveName(record.build),
             record.sha256.wholeMatch(of: #/[0-9a-f]{64}/#) != nil
         else { throw Failure.invalidManifest }
         return ReleaseOffer(record, manifest: data)
@@ -264,7 +270,7 @@ enum ReleaseFeed {
         if !source.isFileURL {
             guard try endpoint(source.absoluteString) == source else { throw Failure.invalidSource }
         }
-        let name = "Oddot-\(offer.build).zip"
+        let name = archiveName(offer.build)
         let sourceZip = source.deletingLastPathComponent().appendingPathComponent(name)
         let fm = FileManager.default
         guard cache.resolvingSymlinksInPath().path == cache.path else { throw Failure.invalidFile }
