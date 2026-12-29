@@ -71,6 +71,11 @@ extension View {
             open(guardFile.path, O_RDONLY) == -1, errno == EPERM || errno == EACCES
         else { print("FAIL missing window test isolation"); exit(1) }
 
+        if CommandLine.arguments[1] == "edits-only" || CommandLine.arguments[1] == "create" {
+            do { try checkConcurrentEdits(home.appendingPathComponent("editor-checks")) }
+            catch { print("FAIL editor check", error); exit(1) }
+            if CommandLine.arguments[1] == "edits-only" { exit(0) }
+        }
         let application = NSApplication.shared
         application.setActivationPolicy(.prohibited)
         _ = NotificationCenter.default.addObserver(
@@ -380,6 +385,135 @@ extension View {
         }
         try file.write(contentsOf: data.suffix(from: seen.upperBound - 1))
         print("Checkbox history bytes", try file.offset())
+    }
+
+    private static func checkConcurrentEdits(_ home: URL) throws {
+        let desktop = home.appendingPathComponent("desktop")
+        let folder = home.appendingPathComponent("memory")
+        let app = OddotStore(dataFolder: desktop)
+        let memory = MemoryStore(folder: folder)
+        app.assistantLibrary = memory
+        let now = Date()
+        func reject(_ session: TodoEditSession, _ draft: JournalTodo,
+                    _ reason: TodoEditSession.Failure = .changed) throws {
+            let before = app.desk.todos, rows = memory.allRecords
+            do {
+                try session.save(draft, in: app)
+                throw Failure.failed("accepted stale edit")
+            } catch let result as TodoEditSession.Failure where result == reason {}
+            guard before == app.desk.todos, rows == memory.allRecords else { throw Failure.failed("partial save") }
+        }
+
+        let group = UUID()
+        let primary = JournalTodo(text: "Long primary title", priority: true, actionGroup: group)
+        let other = JournalTodo(text: "Other", actionGroup: group)
+        var desk = PersonalDesk(todos: [primary, other])
+        let row = TaskSync.actionRows(desk.todos)[0]
+        let removal = TodoRemoval(row, desk: desk, records: [])
+        guard removal.isCurrent(in: desk, records: []) else { throw Failure.failed("unchanged group") }
+        desk.todos[1].priority = true
+        guard TaskSync.actionRows(desk.todos) == [row], !removal.isCurrent(in: desk, records: [])
+        else { throw Failure.failed("changed hidden group member") }
+
+        let blank = JournalTodo(text: "")
+        let create = TodoEditSession(blank, desk: app.desk)
+        var draft = blank
+        draft.text = "  First  "
+        try create.save(draft, in: app)
+        try reject(create, draft)
+        guard let original = app.desk.todos.first, original.text == "First", original.proofs?.count == 1
+        else { throw Failure.failed("new reminder") }
+        let session = TodoEditSession(original, desk: app.desk)
+        draft = original
+        draft.priority = true
+        try app.beginDreamWrites(memory)
+        try reject(session, draft, .storage)
+        app.endDreamWrites(memory)
+        var updated = original
+        updated.due = now
+        updated.plan = TodoPlan(action: "Later", importance: 1, progress: 80)
+        updated.suggestCompletion(at: now, reason: "done", evidence: ["ev"], sources: ["manual"])
+        updated.declinedEvidence = ["earlier"]
+        app.desk.todos = [updated]
+        try session.save(draft, in: app)
+        updated.priority = true
+        guard app.desk.todos.first == updated else { throw Failure.failed("unrelated update lost") }
+
+        var conflicting = original
+        conflicting.due = now.addingTimeInterval(60)
+        conflicting.text = "Retain this draft"
+        try reject(session, conflicting)
+        var changed = updated
+        changed.text = "Changed on phone"
+        changed.taskDomain = "life"
+        app.desk.todos = [changed]
+        var old = updated
+        old.text = "Local title"
+        let prior = TodoEditSession(updated, desk: app.desk)
+        try reject(prior, old)
+        old = updated
+        old.taskDomain = "work"
+        try reject(prior, old)
+        // Same edit on two clients is a no-op, even if unrelated fields changed.
+        old = updated
+        old.text = changed.text
+        try prior.save(old, in: app)
+        guard app.desk.todos.first == changed else { throw Failure.failed("matching edit lost fields") }
+        var finished = changed
+        finished.resolveProposal(completed: true, at: now)
+        app.desk.todos = [finished]
+        var priority = changed
+        priority.priority = false
+        try TodoEditSession(changed, desk: app.desk).save(priority, in: app)
+        guard app.desk.todos.first?.finished == now, app.desk.todos.first?.priority == false
+        else { throw Failure.failed("reopened a completed reminder") }
+
+        let paired = JournalTodo(text: "Paired")
+        var task = TaskSync.mirror(paired, id: UUID())
+        guard memory.save(task) else { throw Failure.failed("paired fixture") }
+        app.desk.todos = [paired]
+        app.desk.taskPairs = [TaskPair(task, todo: paired.id, fromTodo: false)]
+        let edit = TodoEditSession(paired, desk: app.desk)
+        var rename = paired
+        rename.text = "Local rename"
+        task.title = "Updated in memory"
+        guard memory.save(task) else { throw Failure.failed("pending sync fixture") }
+        try reject(edit, rename)
+        task.isPrivate = true
+        guard memory.save(task) else { throw Failure.failed("private fixture") }
+        try reject(edit, rename)
+        app.desk.todos = []
+        app.desk.taskPairs = nil
+        try reject(edit, rename)
+        try reject(TodoEditSession(paired, desk: app.desk), rename)
+
+        let alias = JournalTodo(text: "Private")
+        var card = MemoryRecord(title: alias.text, body: "", category: .tasks, isPrivate: true, state: 1)
+        card.privateReminder = alias
+        guard memory.save(card),
+              let local = TaskSync.visible(memory.records, app.desk, at: now, finished: false).first(where: { $0.id == card.id })
+        else { throw Failure.failed("private projection") }
+        let privateSession = TodoEditSession(local, desk: app.desk)
+        var privateDraft = local
+        privateDraft.priority = true
+        card.deadline = now
+        card.body = "Background change"
+        guard memory.save(card) else { throw Failure.failed("private update") }
+        try privateSession.save(privateDraft, in: app)
+        guard let saved = MemoryStore(folder: folder).records.first(where: { $0.id == card.id }),
+              saved.privateReminder?.id == alias.id, saved.importance == 2, saved.taskDeadline == now,
+              saved.body == card.body, app.desk.todos.isEmpty
+        else { throw Failure.failed("private alias or background fields lost") }
+        privateDraft.due = now.addingTimeInterval(60)
+        try reject(privateSession, privateDraft)
+        var frozen = saved
+        frozen.frozenAt = now
+        guard memory.commitConsolidation([frozen]) else { throw Failure.failed("freeze fixture") }
+        try reject(privateSession, privateDraft)
+        guard memory.commitConsolidation([]) else { throw Failure.failed("deletion fixture") }
+        try reject(privateSession, privateDraft)
+        guard OddotStore(dataFolder: desktop).desk.todos.isEmpty else { throw Failure.failed("private data in public desk") }
+        print("PASS editor: concurrent saves, conflicts, fresh metadata, completion, private aliases, freeze and removal")
     }
 
     private static func checkCheckboxes(_ home: URL) async throws {

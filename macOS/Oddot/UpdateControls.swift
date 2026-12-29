@@ -26,6 +26,14 @@ extension AppUpdater.State {
         }
     }
 
+    // Settings always offers a manual check. The sidebar only signals a real update.
+    var showsSidebarUpdate: Bool {
+        switch self {
+        case .available, .downloading, .waiting, .installing: true
+        case .idle, .checking, .current, .failed: false
+        }
+    }
+
     fileprivate var busy: Bool { self == .checking || self == .downloading || self == .installing }
 }
 
@@ -37,10 +45,15 @@ struct UpdateButton: View {
     @State private var over = false
 
     var body: some View {
-        let state = updater.state
+        if presented || updater.state.showsSidebarUpdate {
+            control(updater.state)
+        }
+    }
+
+    private func control(_ state: AppUpdater.State) -> some View {
         let label = state == .failed ? app.t("软件更新","Software Update") : state.title(app.english)
         let highlight = state == .available || state == .waiting
-        Button {
+        return Button {
             presented.toggle()
         } label: {
             Group {

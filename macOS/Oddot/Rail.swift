@@ -44,7 +44,9 @@ struct Rail: View {
                     app.t("编辑侧边栏", "Edit sidebar"))
                 ToolGlyph("sidebar.left", app.t("收起侧边栏", "Hide sidebar")) { app.collapsed = true }
             }.padding(.horizontal, 7).padding(.bottom, 18)
-            DreamButton(compact: false).padding(.horizontal, 5).padding(.bottom, 12)
+            if app.showsFirstDreamShortcut {
+                DreamButton(compact: false).padding(.horizontal, 5).padding(.bottom, 12)
+            }
             Button {
                 app.showSearch = true
             } label: {

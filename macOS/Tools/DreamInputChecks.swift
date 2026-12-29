@@ -413,6 +413,28 @@ enum DreamInputChecks {
         try check(try messages(["codex", "orca", "claude"], refs: allowed).rows.count == 2, "Reference filter")
         try check(try messages(["orca"]).rows.count == 2, "Only deduplicate against authorized native copies")
         try check(try messages(["codex"], refs: []).rows.isEmpty, "Empty reference scope")
+        var previous = DreamHistory()
+        for row in inputs.rows where row.source == "codex" {
+            previous.seen[row.ref] = DreamStamp(at: row.date, signature: DreamStamp.signature(row), source: row.source)
+        }
+        for counting in [true, false] {
+            let dedup = try DreamInputs.userMessages(root: folder, sources: ["orca"], start: .distantPast,
+                end: end, importHistory: previous, referencesOnly: counting, mirrorSources: ["codex"])
+            try check(dedup.rows.map(\.ref) == inputs.rows.filter { $0.source == "orca" }.map(\.ref),
+                      "Orca sync alone must not count or reprocess an authorized native mirror")
+            let unpaired = try DreamInputs.userMessages(root: folder, sources: ["orca"], start: .distantPast,
+                end: end, importHistory: previous, referencesOnly: counting)
+            try check(unpaired.rows.count == 2, "Do not consult disabled native sessions for mirrors")
+        }
+        for _ in 0..<2 {
+            let refs = try DreamInputs.userMessages(root: folder, sources: ["claude"], start: .distantPast,
+                end: end, importHistory: previous, referencesOnly: true)
+            try check(refs.rows.count == 1 && refs.rows[0].text.isEmpty, "Claude reference cache")
+        }
+        try Data((jsonl + "\n" + jsonl).utf8).write(to: file(log))
+        let changed = try DreamInputs.userMessages(root: folder, sources: ["claude"], start: .distantPast,
+            end: end, importHistory: previous, referencesOnly: true)
+        try check(changed.rows.count == 2, "Claude replacement invalidates the previous count")
         try Data().write(to: file("local_agents/paused"))
         try check(try messages(["orca", "claude"]).rows.isEmpty, "Paused session provider")
         try fm.removeItem(at: file(history))

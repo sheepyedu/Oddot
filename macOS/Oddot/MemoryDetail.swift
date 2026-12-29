@@ -30,21 +30,84 @@ struct MemoryDetail: View {
     @State private var path: [UUID] = []
     @State private var editing: MemoryRecord?
     @State private var linkedDraft: MemoryRecord?
-    @State private var confirm = false
+    @State private var removal: Removal?
     @State private var showingEvidence = false
     @State private var summarizing: MemoryRecord?
     var body: some View {
         let library = linkScope.library(preview ? MemoryPreview.records(app.english) : store.records)
-        if let row = library.first(where: { $0.id == (path.last ?? initial.id) }) {
-            detail(row, library: library)
-        } else {
-            ContentUnavailableView {
-                Label(app.t("这条记忆已不在当前记忆库中", "This memory is no longer available"), systemImage: "archivebox")
-            } actions: {
-                Button(app.t("关闭", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }.sheetBounds(width: 515, height: 535).sheetTint(app.accent)
+        // Keep the editor's host alive if a background merge or freeze hides its source.
+        VStack(spacing: 0) {
+            if let row = library.first(where: { $0.id == (path.last ?? initial.id) }) {
+                detail(row, library: library)
+            } else {
+                ContentUnavailableView {
+                    Label(app.t("这条记忆已不在当前记忆库中", "This memory is no longer available"), systemImage: "archivebox")
+                } actions: {
+                    Button(app.t("关闭", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+            }
+        }
+        .sheetBounds(width: 515, height: 535).sheetTint(app.accent)
+        .sheet(item: $editing) { record in MemoryEditor(initial: record, editingExisting: true) { _ in } }
+        .alert(removalTitle, isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+               presenting: removal) { request in
+            Button(app.t("取消", "Cancel"), role: .cancel) {}
+            Button(app.t("删除", "Delete"), role: .destructive) { remove(request) }
+        } message: { request in
+            if request.todo != nil {
+                Text(app.t("这项任务及其同步的待办将一并删除，所属项目会保留。",
+                           "The task and its linked to-do will be deleted. Its project will remain."))
+            } else {
+                Text(app.t("关联关系会一并移除，其他记忆与原始资料将保留。",
+                           "Links will be removed. Other memories and source files will stay intact."))
+            }
         }
     }
+
+    private struct Removal: Equatable {
+        let item: MemoryRecord
+        let bindings: [TaskPair]
+        let todo: JournalTodo?
+
+        init(_ item: MemoryRecord, desk: PersonalDesk) {
+            self.item = item
+            let pairs = (desk.taskPairs ?? []).filter { $0.task == item.id }
+            bindings = pairs
+            todo = pairs.first.flatMap { pair in desk.todos.first { $0.id == pair.todo } }
+        }
+    }
+
+    private var removalTitle: String {
+        if let item = removal?.item, item.category == .people {
+            return app.t("删除「\(item.title)」？", "Delete “\(item.title)”?")
+        }
+        return app.t("删除这条记忆？", "Delete this memory?")
+    }
+
+    private func remove(_ request: Removal) {
+        let item = request.item
+        do {
+            guard !preview, !app.memoryReadOnly, !store.dreamWriting, !store.error,
+                  linkScope.library(store.records).contains(item), request.bindings.count <= 1,
+                  request == Removal(item, desk: app.desk) else { throw DreamTransaction.Failure.conflict }
+            if let todo = request.todo {
+                try DreamTransaction.removeLinkedTask(item, todo: todo, app: app, library: store)
+            } else if item.category == .people {
+                guard store.removePerson(item) else { throw DreamTransaction.Failure.storage }
+                UserDefaults.standard.set(true, forKey: "oddot.people.hideSample")
+            } else {
+                if item.category == .tasks && (app.storageProblem || !AssistantEdits.matchesSavedDesk(app)) {
+                    throw DreamTransaction.Failure.conflict
+                }
+                guard store.remove(item.id) else { throw DreamTransaction.Failure.storage }
+            }
+            dismiss()
+        } catch {
+            app.flash(app.t("记忆或关联待办已变化，或暂时无法删除。请重新核对。",
+                            "The memory or linked to-do changed or could not be deleted. Review it and try again."))
+        }
+    }
+
     private func detail(_ item: MemoryRecord, library: [MemoryRecord]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -212,7 +275,7 @@ struct MemoryDetail: View {
             if !preview {
                 HStack {
                     Button(role: .destructive) {
-                        confirm = true
+                        removal = Removal(item, desk: app.desk)
                     } label: {
                         Label(app.t("删除", "Delete"), systemImage: "trash")
                     }
@@ -253,43 +316,9 @@ struct MemoryDetail: View {
                 }
             }
         }
-        .padding(24).sheetBounds(width: 515, height: 535).sheetTint(app.accent)
+        .padding(24)
         .sheet(item: $summarizing) { person in PeopleSummary(personID: person.id) }
-        .sheet(item: $editing) { record in MemoryEditor(initial: record, editingExisting: true) { _ in } }
         .sheet(item: $linkedDraft) { record in MemoryEditor(initial: record, fixedTopic: true) { _ in } }
-        .alert(item.category == .people ? app.t("删除「\(item.title)」？","Delete “\(item.title)”?") : app.t("删除这条记忆？", "Delete this memory?"), isPresented: $confirm) {
-            Button(app.t("取消", "Cancel"), role: .cancel) {}
-            Button(app.t("删除", "Delete"), role: .destructive) {
-                let linked = app.desk.taskPairs?.first { $0.task == item.id }?.todo
-                if item.category == .people {
-                    guard store.removePerson(item) else {
-                        app.flash(app.t("人物已变更或无法保存。","This person changed or could not be removed."))
-                        return
-                    }
-                    UserDefaults.standard.set(true,forKey:"oddot.people.hideSample")
-                    dismiss()
-                } else if store.remove(item.id) {
-                    if let linked, let todo = app.desk.todos.first(where: { $0.id == linked }) {
-                        app.discardTodo(todo)
-                    }
-                    dismiss()
-                }
-            }
-        } message: {
-            if let link = app.desk.taskPairs?.first(where: { $0.task == item.id }),
-                app.desk.todos.contains(where: { $0.id == link.todo })
-            {
-                Text(
-                    app.t(
-                        "这项任务及其同步的待办将一并删除，所属项目会保留。",
-                        "The task and its linked to-do will be deleted. Its project will remain."))
-            } else {
-                Text(
-                    app.t(
-                        "关联关系会一并移除，其他记忆与原始资料将保留。",
-                        "Links will be removed. Other memories and source files will stay intact."))
-            }
-        }
     }
 }
 
@@ -523,7 +552,7 @@ struct MemoryEditor: View {
                 if app.memoryReadOnly {
                     Text(app.dreamReadOnlyHint).font(.callout).foregroundStyle(Aizuri.secondary)
                 } else if conflict {
-                    Text(app.t("记忆已变更或移除，请重新打开。", "Memory changed or removed. Reopen to edit."))
+                    Text(app.t("记忆已变更或移除。请先复制草稿，再关闭编辑器。", "Memory changed or removed. Copy your draft before closing the editor."))
                         .font(.callout).foregroundStyle(Aizuri.warning)
                 } else if failed {
                     Text(app.t("未保存，请检查文件权限。", "Could not save. Check permissions.")).foregroundStyle(Aizuri.danger)

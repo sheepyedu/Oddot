@@ -174,6 +174,11 @@ private struct StyleSwitchCheck: View {
         precondition(Set(TourSpace.allCases.flatMap(\.steps)) == Set(TourStep.allCases))
         for en in [true,false] {
             precondition(FirstDreamHelp.estimate(en).contains(en ? "weekly GPT Pro 100":"GPT Pro 100 周额度"))
+            let first = FirstDreamHelp.accessHint(en, resuming: false)
+            let resumed = FirstDreamHelp.accessHint(en, resuming: true)
+            let readOnly = en ? "read-only" : "只读"
+            precondition(first.contains(readOnly) && !resumed.contains(readOnly))
+            precondition(resumed.contains(en ? "edit memories and to-dos" : "编辑记忆和待办"))
         }
         log("PASS pending until visible, once after restart, skip, independent sections and bilingual weekly copy")
         SystemPermissionStatus.shared = SystemPermissionStatus(probe:{

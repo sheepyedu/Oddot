@@ -101,6 +101,8 @@ enum RuntimeChecks {
         try await sunday(base.appendingPathComponent("sunday"))
         try await intervals(base.appendingPathComponent("intervals"))
         try await increments(base.appendingPathComponent("increment"))
+        try await interactiveWrites(base.appendingPathComponent("interactive"))
+        try await reportEdit(base.appendingPathComponent("report-edit"))
         try await recovery(base.appendingPathComponent("recovery"))
         try await revertedNote(base.appendingPathComponent("reverted-note"))
         for age in [1, 7, 9] {
@@ -660,6 +662,67 @@ enum RuntimeChecks {
         _=try await silent.advance(time(0,days:1))
         precondition(silent.reviews.isEmpty && silent.calls.isEmpty)
         print("PASS six intervals and custom minutes, restart, no early run, no empty day or repeated window")
+    }
+
+    private static func reportEdit(_ root: URL) async throws {
+        let p = try Profile(root: root, cursor: time(20))
+        let daily = BriefingKey(.review, day: time(0, days: -1), home: p.app.home)
+        let weekly = BriefingKey(.weekly, day: time(0), home: p.app.home)
+        try FileManager.default.createDirectory(at: daily.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(BriefingPage(body: "Earlier day")).write(to: daily.url)
+        p.runtime.engine.weeklyAnswer = { _ in
+            precondition(!p.app.memoryReadOnly && !p.library.dreamWriting)
+            precondition(p.app.persist(JournalTodo(text: "New reminder", created: time(21))))
+            return "Obsolete report"
+        }
+        do {
+            try await p.advance(time(22))
+            preconditionFailure("stale weekly report")
+        } catch is DreamInputSnapshot.Changed {}
+        precondition(p.book.pages[weekly] == nil && p.book.issues[weekly] == nil && !FileManager.default.fileExists(atPath: weekly.url.path))
+        p.runtime.engine.weeklyAnswer = { _ in "Fresh report" }
+        try await p.advance(time(22))
+        precondition(p.book.pages[weekly]?.body == "Fresh report" && p.app.desk.todos.count == 1)
+        print("PASS reporting during interactive edits discards stale report without generation failure")
+    }
+
+    private static func interactiveWrites(_ root: URL) async throws {
+        let p = try Profile(root: root, cursor: time(8))
+        p.app.desk.chats = [ChatLog(entries: [Entry(user: true, text: "BACKGROUND_EVENT", time: time(9))])]
+        let reminder = JournalTodo(text: "Removed while modeling", created: time(8))
+        precondition(p.app.persist(reminder))
+        let gate = DreamHistory.file(p.app.home).deletingLastPathComponent().appendingPathComponent("initial.lock")
+        func workerLocked() -> Bool {
+            let fd = open(gate.path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+            precondition(fd >= 0)
+            defer { close(fd) }
+            return flock(fd, LOCK_EX | LOCK_NB) != 0
+        }
+        p.respond = { call in
+            precondition(call.stage == .increment && workerLocked())
+            precondition(!p.app.memoryReadOnly && !p.library.dreamWriting && p.app.dreamSafeAccess == .full)
+            p.app.discardTodo(reminder)
+            precondition(p.app.desk.todos.isEmpty)
+            return #"{"edits":[{"tool":"todo_create","arguments":{"text":"Removed while modeling"},"evidence":["e1"]}]}"#
+        }
+        do {
+            try await p.advance(time(10))
+            preconditionFailure("stale task recreation")
+        } catch is DreamInputSnapshot.Changed {}
+        let unchanged = try DreamHistory.read(p.app.home)
+        precondition(!workerLocked() && unchanged.cursor == time(8) && unchanged.seen.isEmpty && unchanged.entries.isEmpty)
+        precondition(OddotStore(dataFolder: p.app.home).desk.todos.isEmpty)
+        p.respond = { _ in
+            precondition(workerLocked())
+            p.app.desk.chats[0].entries.append(Entry(user: true, text: "CHAT_WHILE_AWAY", time: time(10, 5)))
+            return #"{"edits":[{"tool":"memory_create","arguments":{"category":"knowledge","title":"Recorded once","body":"OK"},"evidence":["e1"]}]}"#
+        }
+        let committed = try await p.advance(time(10))
+        precondition(!workerLocked() && committed.cursor == time(10) && committed.entries.count == 1)
+        let restored = OddotStore(dataFolder: p.app.home)
+        precondition(restored.desk.todos.isEmpty && restored.desk.chats.first?.entries.last?.text == "CHAT_WHILE_AWAY")
+        precondition(p.library.records.count == 1 && !p.app.memoryReadOnly && !p.library.dreamWriting)
+        print("PASS incremental user deletion wins, chat survives commit, single worker and failure/success unlock")
     }
 
     private static func increments(_ root: URL) async throws {

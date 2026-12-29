@@ -97,6 +97,32 @@ enum FirstDreamChecks {
         defer{timeline.cleanUp()}
         var authorized=true
         let writer=FirstBatchWriter(app:app,library:library,run:"fixture",timeline:timeline,history:DreamHistory(),allowed:{authorized})
+        // A supplement uses the live task observer, unlike the initial pass.
+        // Its own mirror must not be mistaken for an intervening user edit.
+        do {
+            let target = root.appendingPathComponent("supplement-mirror")
+            let owner = OddotStore(dataFolder: target.appendingPathComponent("desktop"))
+            let memory = MemoryStore(folder: target.appendingPathComponent("memory"))
+            owner.assistantLibrary = memory
+            owner.bindTaskSync(memory)
+            let supplement = FirstBatchWriter(app: owner, library: memory, run: "repair",
+                timeline: timeline, history: DreamHistory(), allowed: { true })
+            supplement.inputs = DreamInputSnapshot(owner, memory)
+            let task: Object = ["category": "tasks", "title": "Priority task", "body": "Follow up",
+                                "importance": 2, "evidence": ["e1"]]
+            let refs = Set(events.map(\.ref))
+            _ = try supplement.write([task], read: refs)
+            precondition(owner.desk.todos.count == 1 && supplement.unchanged.count == 1)
+            owner.syncTasks()
+            _ = try supplement.write([task], read: refs)
+            precondition(owner.desk.todos.count == 1 && memory.allRecords.count == 1)
+            owner.desk.todos[0].text = "Local correction"
+            do {
+                _ = try supplement.write([task], read: refs)
+                preconditionFailure("stale supplement batch accepted")
+            } catch is DreamInputSnapshot.Changed {}
+            print("PASS supplement mirror is atomic, repeatable and protected from stale batch writes")
+        }
         let facts:[Object]=(1...120).map{i in
             ["category":MemoryCategory.allCases[i%5].rawValue,"title":"Record \(i)","body":"Fact \(i)","evidence":["e\(i)"]]
         }
@@ -173,7 +199,37 @@ enum FirstDreamChecks {
         try JSONEncoder().encode(["fixture": rows]).write(to: home.appendingPathComponent("memory-chat-v1.json"))
     }
 
+    @MainActor private static func initialAccess(_ root: URL) async throws {
+        let dir = root.appendingPathComponent("first-access")
+        let home = dir.appendingPathComponent("desktop")
+        let app = OddotStore(dataFolder: home)
+        let library = MemoryStore(folder: dir.appendingPathComponent("memory"))
+        app.assistantLibrary = library
+        let end = Date()
+        app.desk.chats = [ChatLog(entries: [
+            Entry(user: true, text: "Initial access fixture", time: end.addingTimeInterval(-60))
+        ])]
+        try DreamSetup.save(days: 30, home: home, selected: ["oddot"], account: app.dreamAccountStamp)
+        var rounds = [String]()
+        let engine = DreamingEngine(clock: { end }, sources: { ["oddot"] }, answer: { prompt in
+            precondition(app.memoryReadOnly && library.dreamWriting && app.dreamSafeAccess == .memory)
+            precondition(!library.add(title: "Blocked", body: "Initial pass"))
+            precondition(!app.persist(JournalTodo(text: "Blocked")))
+            rounds.append(prompt.contains("ROUND_DRAFT") ? "draft" : prompt.contains("ROUND_REVIEW") ? "review" : "unknown")
+            await Task.yield()
+            precondition(app.memoryReadOnly && library.dreamWriting && app.dreamSafeAccess == .memory)
+            return #"{"summary":"Initial access","edits":[]}"#
+        })
+        _ = try engine.command("dream_first", args: [:], app: app, memories: library)
+        await engine.job?.value
+        precondition(engine.failure == nil && rounds == ["draft", "review"])
+        precondition(!app.memoryReadOnly && !library.dreamWriting && app.dreamSafeAccess == .full)
+        precondition(library.allRecords.isEmpty && app.desk.todos.isEmpty && !library.error)
+        print("PASS: both first-pass rounds block manual writes and release access on completion")
+    }
+
     @MainActor static func run(_ root: URL, scale: Bool = false) async throws {
+        if !scale { try await initialAccess(root) }
         try index(count: 16)
         try staging(root)
         try batches(root)
@@ -226,6 +282,7 @@ enum FirstDreamChecks {
             for _ in 0..<500 {
                 if let live = try engine.firstProgress(home)?.discovery, live.phase == .reviewing, live.retrieved == 2, (live.queries ?? 0)>7
                 {
+                    precondition(app.memoryReadOnly && library.dreamWriting && app.dreamSafeAccess == .memory)
                     reachedReview = true
                     break
                 }
@@ -239,6 +296,7 @@ enum FirstDreamChecks {
             runtime.setPaused(true, app: app)
             await engine.job?.value
             let stopped = try DreamHistory.read(home)
+            precondition(!app.memoryReadOnly && !library.dreamWriting && app.dreamSafeAccess == .full)
             precondition(library.allRecords.count==2 && stopped.cursor == nil && stopped.entries.isEmpty)
             precondition(stopped.firstBatches?.count==2)
             let status = try engine.command("dream_first", args: [:], app: app, memories: library)
@@ -271,17 +329,55 @@ enum FirstDreamChecks {
         let next = try DreamHistory.read(home)
         precondition(next.entries.count == 1 && next.pendingCount == 0)
         if !scale {
-            let repair=DreamingEngine(clock:{end},sources:{["oddot"]},answer:{_ in
-                #"{"summary":"supplement","edits":[{"tool":"memory_create","arguments":{"title":"Missing context","body":"early context","category":"projects"},"evidence":["e1"]}]}"#
+            let activeFile = dir.appendingPathComponent("dreaming/initial-v1.json")
+            let oldState = try Data(contentsOf: activeFile)
+            let original = library.allRecords[0]
+            let correction = "User correction during supplement review"
+            let proposal = #"{"summary":"supplement","edits":[{"tool":"memory_create","arguments":{"title":"Missing context","body":"early context","category":"projects"},"evidence":["e1"]}]}"#
+            var rounds = [String]()
+            var injectEdit = true
+            let repair = DreamingEngine(clock: { end }, sources: { ["oddot"] }, answer: { prompt in
+                precondition(!app.memoryReadOnly && !library.dreamWriting && app.dreamSafeAccess == .full)
+                let reviewing = prompt.contains("ROUND_REVIEW")
+                rounds.append(reviewing ? "review" : prompt.contains("ROUND_DRAFT") ? "draft" : "unknown")
+                if injectEdit {
+                    // No draft writes in this attempt. Change the library after the review snapshot was taken.
+                    guard reviewing else { return #"{"summary":"draft","edits":[]}"# }
+                    var edited = original
+                    edited.body = correction
+                    precondition(library.save(edited))
+                    injectEdit = false
+                }
+                return proposal
             })
-            let activeFile=dir.appendingPathComponent("dreaming/initial-v1.json")
-            let oldState=try Data(contentsOf:activeFile)
-            try await repair.supplement(saved!,app:app,library:library,scope:["oddot"])
-            let renewed=try DreamHistory.read(home)
-            let newState=try Data(contentsOf:activeFile)
-            precondition(oldState==newState && renewed.cursor==next.cursor && renewed.nextDaily==next.nextDaily && renewed.seen.count==next.seen.count)
-            precondition(renewed.entries.count==2 && Set(library.allRecords.map(\.title))==["FINAL_ONLY","Missing context"])
-            print("PASS: explicit supplement preserves the original run, prior memories, cursor, stamps and daily schedule")
+            func checkProgress(_ current: DreamHistory) throws {
+                let currentState = try Data(contentsOf: activeFile)
+                precondition(oldState == currentState && current.cursor == next.cursor && current.nextDaily == next.nextDaily)
+                precondition(current.entries.first?.id == saved?.id && current.seen.count == next.seen.count)
+                for (key, stamp) in next.seen {
+                    guard let after = current.seen[key] else { preconditionFailure("Lost initial scan stamp") }
+                    precondition(after.at == stamp.at && after.signature == stamp.signature &&
+                        after.source == stamp.source && after.revision == stamp.revision)
+                }
+                precondition(!app.memoryReadOnly && !library.dreamWriting && app.dreamSafeAccess == .full)
+                precondition(library.allRecords.first { $0.id == original.id }?.body == correction)
+                let reopened = MemoryStore(folder: dir.appendingPathComponent("memory"))
+                precondition(!reopened.error && reopened.allRecords.first { $0.id == original.id }?.body == correction)
+            }
+            do {
+                try await repair.supplement(saved!, app: app, library: library, scope: ["oddot"])
+                preconditionFailure("A stale supplement review must not commit over a manual edit")
+            } catch is DreamInputSnapshot.Changed {}
+            let interrupted = try DreamHistory.read(home)
+            try checkProgress(interrupted)
+            precondition(rounds == ["draft", "review"] && interrupted.entries.count == 1 && library.allRecords.count == 1)
+            rounds.removeAll()
+            try await repair.supplement(saved!, app: app, library: library, scope: ["oddot"])
+            let renewed = try DreamHistory.read(home)
+            try checkProgress(renewed)
+            precondition(rounds == ["draft", "review"] && renewed.entries.count == 2 && library.allRecords.count == 2)
+            precondition(Set(library.allRecords.map(\.title)) == ["FINAL_ONLY", "Missing context"])
+            print("PASS: writable supplement rejects a stale review, preserves the correction and retries without resetting progress")
         }
         if scale {
             print(

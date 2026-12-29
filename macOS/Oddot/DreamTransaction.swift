@@ -77,6 +77,18 @@ enum DreamTransaction {
         try commitLocal(app: app, library: library, edit: .dreaming, body: body)
     }
 
+    /// Run on staged stores only. Publish cards and their corresponding
+    /// reminders together so an observer cannot invalidate our own next batch.
+    static func reconcileReminders(in desk: OddotStore, store: MemoryStore, at date: Date) throws {
+        var rows = store.allRecords
+        var snapshot = desk.desk
+        guard TaskSync.reconcile(&rows, &snapshot, at: date) else { return }
+        guard rows == store.allRecords || store.commitConsolidation(rows) else {
+            throw MemoryTools.Issue.unavailable
+        }
+        desk.desk = snapshot
+    }
+
     /// This local-only entry point exposes no edit closure or user-controlled file paths.
     static func syncTasks(app: OddotStore, library: MemoryStore, at now: Date) throws {
         guard Set(app.desk.todos.map(\.id)).count == app.desk.todos.count else { throw Failure.damaged }
@@ -97,6 +109,34 @@ enum DreamTransaction {
             }
             if rows != store.allRecords && !store.commitConsolidation(rows) { throw Failure.storage }
             shadow.desk = desk
+        }
+    }
+
+    /// A memory deletion authorizes one task and its exact reminder, never the rest of an action group.
+    static func removeLinkedTask(_ expected: MemoryRecord, todo: JournalTodo, app: OddotStore, library: MemoryStore) throws {
+        guard !library.dreamWriting else { throw Failure.busy }
+        try commitLocal(app: app, library: library, edit: .tasks) { shadow, store in
+            let pairs = (shadow.desk.taskPairs ?? []).filter { $0.task == expected.id || $0.todo == todo.id }
+            guard expected.category == .tasks, store.records.contains(expected),
+                  todo.privateTaskID == nil, shadow.desk.todos.contains(todo),
+                  pairs.count == 1, let pair = pairs.first, pair.task == expected.id, pair.todo == todo.id,
+                  pair.muted != true, shadow.desk.privateTodoIDs(in: store.allRecords).contains(todo.id) == expected.isPrivate
+            else { throw Failure.conflict }
+
+            // The staged library has no live task observer. Record its changes in the same transaction.
+            store.onActivity = { [weak shadow] changes in shadow?.desk.record(changes) }
+            guard store.remove(expected.id) else { throw Failure.storage }
+            if expected.isPrivate {
+                // A migrated private reminder may still have a hidden native
+                // alias. Do not publish its ID in the shared activity log.
+                shadow.desk.todos.removeAll { $0.id == todo.id }
+            } else {
+                var single = todo
+                single.actionGroup = nil
+                shadow.discardTodo(single)
+            }
+            shadow.desk.taskPairs?.removeAll { $0 == pair }
+            shadow.desk.removePlanReferences(to: [todo.id])
         }
     }
 

@@ -91,7 +91,7 @@ private struct ChatToolSheet: View {
             HStack {
                 Text("/" + panel.rawValue).font(.system(.title3, design: .monospaced, weight: .semibold))
                     .foregroundStyle(Aizuri.ink)
-                Text(work.usesSettingsModel ? app.homeProviderDestination : work.agent.title).foregroundStyle(.secondary)
+                Text(work.usesSettingsModel ? t("奇异点", "Oddot") : work.agent.title).foregroundStyle(.secondary)
                 Spacer()
                 Button(t("完成", "Done")) { dismiss() }.buttonStyle(ConnectorPrimary()).keyboardShortcut(.defaultAction).onExitCommand { dismiss() }
             }
@@ -111,7 +111,7 @@ private struct ChatToolSheet: View {
                             }.buttonStyle(.plain).disabled(work.active)
                         }
                     case .context:
-                        Text(work.usesSettingsModel ? app.homeProviderDestination : work.modelName).font(.headline)
+                        if !work.usesSettingsModel { Text(work.modelName).font(.headline) }
                         Text(work.folder?.path ?? "—").textSelection(.enabled)
                         Text(t("本次附件", "Attachments") + " · \(work.files.count)")
                         ForEach(work.files, id: \.self) { url in Text(verbatim: url.lastPathComponent) }

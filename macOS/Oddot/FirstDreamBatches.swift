@@ -24,6 +24,7 @@ struct FirstBatchReceipt: Codable, Sendable {
     let run: String
     let timeline: FirstDreamIndex
     let allowed: () -> Bool
+    var inputs: DreamInputSnapshot?
     private(set) var batches: [FirstBatchReceipt]
     init(
         app: OddotStore, library: MemoryStore, run: String, timeline: FirstDreamIndex, history: DreamHistory,
@@ -102,6 +103,7 @@ struct FirstBatchReceipt: Codable, Sendable {
     func write(_ input: [Object], read: Set<String>, next: String = "") throws -> Object {
         try Task.checkCancellation()
         guard allowed(), app.homeAccess == .full else { throw MemoryTools.Issue.unavailable }
+        try inputs?.check()
         guard !input.isEmpty else { throw DreamInspector.Rejection("items: supply a nonempty array") }
         var results = [Object]()
         var work = [(Int, String, Object, [DreamEvidence])]()
@@ -187,6 +189,14 @@ struct FirstBatchReceipt: Codable, Sendable {
                 guard allowed(), app.homeAccess == .full else { throw MemoryTools.Issue.unavailable }
                 var log = history.firstBatches ?? []
                 if !created.isEmpty {
+                    if inputs != nil && app.taskObserver != nil {
+                        try DreamTransaction.reconcileReminders(in: desk, store: store, at: Date())
+                        let rows = Dictionary(uniqueKeysWithValues: store.allRecords.map { ($0.id, $0) })
+                        created = try created.map { item in
+                            guard let row = rows[item.id] else { throw AssistantEdits.Failure.storage }
+                            return .init(token: item.token, id: item.id, revision: AssistantEdits.revision(row), refs: item.refs)
+                        }
+                    }
                     log.append(
                         .init(
                             run: run, items: created, next: String(MemoryTools.excerpt(next).prefix(300)),
@@ -196,6 +206,7 @@ struct FirstBatchReceipt: Codable, Sendable {
                 try history.save(desk.home)
                 return log.filter { $0.run == run }
             }
+            inputs?.didCommit()
             batches = saved
         }
         results.sort { ($0["index"] as! Int) < ($1["index"] as! Int) }
@@ -229,6 +240,8 @@ struct FirstBatchReceipt: Codable, Sendable {
             let changed = Set((reply["results"] as? [Object] ?? []).compactMap { $0["id"] as? String })
             reply["rows"] = try JSONSerialization.jsonObject(
                 with: DreamHarness.data(catalog.filter { changed.contains($0.id) }))
+        } catch is DreamInputSnapshot.Changed {
+            reply = ["error": "Local data changed. Stop this pass without retrying the batch."]
         } catch {
             reply = ["error": "Batch not acknowledged. Check permissions or storage, then retry the same items."]
         }

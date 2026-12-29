@@ -90,6 +90,7 @@ struct DreamEntry: Identifiable, Codable {
     var auditKey: String?
     var held: Int?
     // Earlier single-page receipts predate these optional fields.
+    var lateDays: [Date]?
     var finalPage: Bool?
     var pageIndex: Int?
     var pageCount: Int?
@@ -117,9 +118,36 @@ struct DreamHistory: Codable {
     var seen = [String: DreamStamp]()
     var cursor: Date?
     var manualAnchor: Date?
+    // A manual scan can find older rows without a new connector receipt.
+    // Preserve that scope through interruption and relaunch.
+    var pendingManualScan: Bool?
     var intervalMinutes: Int?
     var softDeadlineMinutes: Int?
     var verifiedCards: [String: String]?
+
+    // A native reminder and its memory mirror (or a private projection) can
+    // share a UUID. The two documents have independent, full-row revisions.
+    enum CardKind: String {
+        case memory, todo
+        func key(_ id: UUID) -> String { rawValue + ":" + id.uuidString }
+    }
+
+    func verifiedVersion(_ kind: CardKind, id: UUID, matching version: String) -> String? {
+        guard let cache = verifiedCards, version.hasPrefix(id.uuidString + "."),
+              version.utf8.count > 37 else { return nil }
+        // V1 saved a single, untyped token. Only the matching side may use it.
+        let prior = cache[kind.key(id)] ?? cache[id.uuidString]
+        return prior == version ? version : nil
+    }
+
+    mutating func rememberVerification(_ version: String, for kind: CardKind, id: UUID, revision: String) {
+        guard !revision.isEmpty, version == id.uuidString + "." + revision else { return }
+        if verifiedCards == nil { verifiedCards = [:] }
+        verifiedCards?[kind.key(id)] = version
+        // The bare token may still belong to the *other* side of the pair.
+        if verifiedCards?[id.uuidString] == version { verifiedCards?[id.uuidString] = nil }
+    }
+
     var reviewCoverage: [String: DailyReviewCoverage]?
     var backgroundQueue: [DreamDeferredItem]?
     var backgroundRuns: [Date]?
@@ -145,6 +173,29 @@ struct DreamHistory: Codable {
     // Keep the recording obligation across the independent daily/review pass.
     enum RecordingWork: String, Codable { case waiting, otherChanges }
     var pendingRecordings: [Date: RecordingWork]?
+
+    // Record the additional calendar days before logging the receipt. A
+    // mixed pass can revise an earlier report without re-consuming its events.
+    mutating func recordLateArrivals(_ rows: [DreamEvidence], receipt: inout DreamEntry) {
+        guard !rows.isEmpty else { return }
+        let calendar = Calendar.current
+        let startDay = calendar.startOfDay(for: receipt.start)
+        // A late-only receipt can end long before the active scan on a
+        // machine that has just returned from an extended offline period.
+        let horizon = max(cursor ?? receipt.end, receipt.end, lastScan ?? receipt.end)
+        let floor = max(initialStart ?? .distantPast, horizon.addingTimeInterval(-7 * 86400))
+        let eligible = rows.filter { $0.date >= floor && !held($0) }
+        let byDay = Dictionary(grouping: eligible) { calendar.startOfDay(for: $0.date) }
+        let earlier = byDay.keys.filter { $0 < startDay }.sorted()
+        if !earlier.isEmpty { receipt.lateDays = earlier }
+        for (day, events) in byDay {
+            if day == startDay {
+                if receipt.stage == .daily { continue }
+                if receipt.stage == .increment && has(.daily, day: day) && !has(.review, day: day) { continue }
+            }
+            if receipt.affectsReview || !has(.daily, day: day) { enqueueLate(events) }
+        }
+    }
 
     mutating func enqueueLate(_ rows: [DreamEvidence]) {
         let calendar = Calendar.current

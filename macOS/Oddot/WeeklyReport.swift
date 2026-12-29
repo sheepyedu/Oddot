@@ -75,7 +75,7 @@ extension DreamingEngine {
     /// Separate from weekly memory consolidation, which still runs after the day closes.
     func makeWeek(
         _ week: ReportWeek, app: OddotStore, history: DreamHistory, through now: Date,
-        injected: ((String) async throws -> String)? = nil
+        inputs: DreamInputSnapshot? = nil, injected: ((String) async throws -> String)? = nil
     ) async throws {
         guard (!replay && answer == nil) || injected != nil else { return }
         let end = min(now, Calendar.current.date(byAdding: .day, value: 1, to: week.sunday)!)
@@ -154,16 +154,17 @@ extension DreamingEngine {
             request,
             generate: { body in
                 if let injected { return try await injected(body) }
-                return try await task.perform(body, corpus: [], allowed: allowed) { text, trace in
+                return try await task.perform(body, corpus: [], inputs: inputs, allowed: allowed) { text, trace in
                     self.reviewTraces[key] = trace
                     return text
                 }
             }, autoThrough: end, weeklyInput: fingerprint, autoTrace: { self.reviewTraces[key] }, afterSave: { try? task.clearPending() },
-            canSave: allowed)
+            inputs: inputs, canSave: allowed)
         while book.running[key] != nil {
             try Task.checkCancellation()
             try await Task.sleep(for: .milliseconds(120))
         }
+        try inputs?.check()
         guard allowed(), let result = book.pages[key], result.id != saved?.id,
             result.weeklyInput == fingerprint else {
             throw DreamRuntime.RuntimeError.failed(book.issues[key]?.dreamReason ?? "weekly_failed")

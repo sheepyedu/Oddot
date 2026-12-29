@@ -872,6 +872,17 @@ private struct HomeTranscript: View {
     }
 }
 
+extension Entry {
+    /// Keep the configured destination in the receipt, never in the DeepSeek
+    /// reply header. Also cover old imports and records without a destination.
+    var chatProviderCaption: String? {
+        guard !OddotEdition.isDeepSeek, provider != "deepseek",
+              let agent = provider.flatMap(WorkAgent.init(rawValue:)) else { return nil }
+        guard let model, !model.isEmpty else { return agent.title }
+        return agent.title + " · " + model
+    }
+}
+
 struct ChatEntryView: View {
     let item: Entry
     var quote: ((String) -> Void)? = nil
@@ -886,14 +897,8 @@ struct ChatEntryView: View {
                 HStack {
                     Prism().frame(width: 25, height: 25)
                     Text(app.t("奇异点", "Oddot")).font(.headline)
-                    if item.provider == "deepseek" {
-                        Text(verbatim: item.providerDestination ?? ["DeepSeek", item.model].compactMap { $0 }.joined(separator: " · "))
-                            .foregroundStyle(Aizuri.secondary).font(.caption).textSelection(.enabled)
-                    } else if let provider = item.provider.flatMap(WorkAgent.init(rawValue:)) {
-                        Text(
-                            verbatim: provider.title
-                                + (item.model?.isEmpty == false ? " · " + (item.model ?? "") : "")
-                        ).foregroundStyle(Aizuri.secondary).font(.caption)
+                    if let caption = item.chatProviderCaption {
+                        Text(verbatim: caption).foregroundStyle(Aizuri.secondary).font(.caption)
                     }
                 }
             }

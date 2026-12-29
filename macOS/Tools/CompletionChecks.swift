@@ -23,6 +23,34 @@ import Foundation
         func job(_ identity: String) -> DreamCompletion {
             DreamCompletion(home: home, kind: .organize, identity: identity)
         }
+        let editing = job("live-edits")
+        let app = OddotStore(dataFolder: home)
+        let library = MemoryStore(folder: root.appendingPathComponent("retries/memory"))
+        for i in 0..<4 {
+            let inputs = DreamInputSnapshot(app, library)
+            let write = Task { @MainActor in
+                // The ticket is saved before the mock CLI launches. No real
+                // provider, user data or wall-clock race with the scheduler.
+                precondition(app.persist(JournalTodo(text: "User edit \(i)")))
+            }
+            do {
+                _ = try await editing.perform(i == 3 ? "ALWAYS_MISSING" : "VALID_SUBMISSION", corpus: [],
+                                              inputs: inputs, allowed: { true }) { _, trace in trace }
+                preconditionFailure("superseded draft accepted")
+            } catch is DreamInputSnapshot.Changed {}
+            await write.value
+            let saved = try editing.read()
+            precondition(saved.used == 0 && saved.pending == nil && saved.issue == nil &&
+                         saved.outcomes?.last?.result == "superseded")
+        }
+        let fresh = DreamInputSnapshot(app, library)
+        let accepted = try await editing.perform("VALID_SUBMISSION", corpus: [], inputs: fresh, allowed: { true }) { _, trace in trace }
+        precondition(accepted.retries == 0 && accepted.completion != nil && app.desk.todos.count == 4)
+        let rebound = try await editing.perform("VALID_SUBMISSION", corpus: [], bindings: ["new"],
+                                                 inputs: fresh, allowed: { true }) { _, trace in trace }
+        let ticket = try editing.read()
+        precondition(rebound.retries == 0 && ticket.used == 1 && ticket.pending != nil && ticket.outcomes?.count == 6)
+        print("PASS four concurrent edits, fresh CLI submission, stale pending receipt replaced without exhausting retries")
         let large = job("local-preflight")
         do {
             _ = try await call(large,String(repeating:"A",count:DreamPromptBudget.hardLimit-1))

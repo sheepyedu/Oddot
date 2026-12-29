@@ -58,6 +58,19 @@ struct DreamCompletion {
         var interruptions:Int?
         var pendingTrace:DreamTrace?
         var through: Date?
+
+        // Only the current uninstalled attempt is superseded. Keep earlier
+        // provider/validation failures charged and retain the audit trail.
+        mutating func supersede() {
+            used = max(0, used - 1)
+            issue = nil
+            accepted = nil
+            acceptedAt = nil
+            context = nil
+            pending = nil
+            pendingTrace = nil
+            through = nil
+        }
     }
     static let limit = 3
     static let name = "dream_complete"
@@ -325,7 +338,7 @@ struct DreamCompletion {
         deltaMode: Bool? = nil, softDeadlineSeconds: Int? = nil, deltaRefs: [String]? = nil,
         verifiedCardVersions: [String: String]? = nil, supersededFrozenIDs: [String]? = nil,
         currentHorizon: Date? = nil,
-        deltaIndex: DreamDeltaIndex? = nil, allowed: () -> Bool,
+        deltaIndex: DreamDeltaIndex? = nil, inputs: DreamInputSnapshot? = nil, allowed: () -> Bool,
         validate: (String, DreamTrace) throws -> T
     ) async throws -> T {
         let fd = try lockTicket()
@@ -340,30 +353,38 @@ struct DreamCompletion {
             context += try DreamHarness.data(verifiedCardVersions)
         }
         if let digest = deltaIndex?.digest { context += try DreamHarness.data(digest) }
+        if let pairs = inputs?.pairs, !pairs.isEmpty {
+            // Bind opaque reminder identities even when neither title changed.
+            context += try DreamHarness.data(pairs)
+        }
         let fingerprint = Self.digest(context)
         var trace = DreamTrace()
+        try inputs?.check()
         if let pending = state.pending {
             guard pending.key == key, pending.attempt == state.used,
                 state.accepted == pending.digest, pending.digest == Self.digest(Data(pending.text.utf8))
             else { throw Problem.task_changed }
-            if state.context != fingerprint {
-                // A change in user-owned records invalidates the bindings. Never apply this
-                // receipt. The next check may re-evaluate within the original attempt budget.
-                try Task.checkCancellation()
-                guard allowed() else { throw MemoryTools.Issue.unavailable }
+            try Task.checkCancellation()
+            guard allowed() else { throw MemoryTools.Issue.unavailable }
+            if state.context == fingerprint {
+                trace = state.pendingTrace ?? trace
+                trace.completion = pending.digest
+                trace.task = key
+                trace.retries = max(0, state.used - 1)
+                return try validate(pending.text, trace)
+            }
+            // Never replay an accepted but uninstalled draft against changed
+            // bindings. A background pass already has a fresh input snapshot.
+            guard inputs != nil else {
                 state.pendingTrace = nil
                 state.pending = nil
                 state.issue = "task_changed"
                 try save(state)
                 throw Problem.task_changed
             }
-            try Task.checkCancellation()
-            guard allowed() else { throw MemoryTools.Issue.unavailable }
-            trace = state.pendingTrace ?? trace
-            trace.completion = pending.digest
-            trace.task = key
-            trace.retries = max(0, state.used - 1)
-            return try validate(pending.text, trace)
+            state.supersede()
+            try? FileManager.default.removeItem(at: carryFile)
+            try save(state)
         }
         if state.issue == "content_restricted" { throw WorkIssue.contentRestricted }
         if state.issue == "authorization", state.authorizationVersion == generation, !DreamResume.authorizedProbe {
@@ -379,6 +400,7 @@ struct DreamCompletion {
         }
         while state.used < Self.limit {
             try Task.checkCancellation()
+            try inputs?.check()
             guard allowed() else { throw MemoryTools.Issue.unavailable }
             state.used += 1
             state.context = fingerprint
@@ -477,6 +499,7 @@ struct DreamCompletion {
                 }
                 try Task.checkCancellation()
                 guard allowed() else { throw MemoryTools.Issue.unavailable }
+                try inputs?.check()
                 trace.add(answer.trace)
                 trace.task = key
                 trace.retries = state.used - 1
@@ -535,6 +558,18 @@ struct DreamCompletion {
                     invalid == .missing_receipt || invalid == .invalid_receipt || invalid == .provider_failed
                     || (error as? MemoryTools.Issue) == .invalidArguments
                     || (error as? AssistantEdits.Failure) == .invalid
+                // A rejected batch may end the CLI without a receipt. Check
+                // for supersession on that path too, even on the last attempt.
+                if retryable || error is DreamInputSnapshot.Changed {
+                    do { try inputs?.check() }
+                    catch let change as DreamInputSnapshot.Changed {
+                        mark("superseded")
+                        state.supersede()
+                        try? FileManager.default.removeItem(at: carryFile)
+                        try save(state)
+                        throw change
+                    }
+                }
                 state.issue =
                     (error as? Problem)?.rawValue ?? (error as? MemoryTools.Issue)?.rawValue
                     ?? (error as? AssistantEdits.Failure)?.rawValue ?? "model_error"

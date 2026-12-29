@@ -309,6 +309,10 @@ struct RootDesk: View {
         .overlay(alignment: .topTrailing) {
             if let week = app.weeklyPopup, !app.reportArchive { WeeklyPopup(week: week) }
         }
+        .overlay(alignment: .topTrailing) {
+            DreamImportNotice(tour: app.tour)
+                .environment(\.oddotStyle, app.visualStyle)
+        }
         .overlay { AgentQuestionOverlay() }
         .sheet(item:$app.firstPanel) { page in FirstDreamPanel(stage:page) }
         .alert(app.t("奇异点准备就绪","Oddot is ready"),isPresented:$app.firstReady) {
@@ -496,7 +500,7 @@ struct TopBar: View {
                     ToolGlyph("sidebar.left", app.t("显示侧边栏", "Show sidebar")) { app.collapsed = false }
                         .padding(.leading, 84)
                 }
-                if app.collapsed { DreamButton(compact: true) }
+                if app.collapsed && app.showsFirstDreamShortcut { DreamButton(compact: true) }
                 if let type = app.focusedTopic {
                     ToolGlyph("chevron.left", app.t("返回全部记忆", "Back to all memories")) {
                         app.navigate(.page(.memory))

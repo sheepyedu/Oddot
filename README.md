@@ -150,7 +150,7 @@ While you prepare for the show, Dreaming organizes records into a timeline. Open
 | **Ongoing updates** | Dreaming checks for new or revised records every two hours by default. You can adjust the interval. After a long absence, Oddot prioritizes the last 48 hours, then works through the backlog. |
 | **Evening review** | Oddot summarizes progress and open questions. Late arrivals can trigger a revision to an earlier daily brief. |
 
-New imports trigger a check automatically. Click ▶ beside **Dreaming** in the sidebar to start a pass now. With the sidebar hidden, use the moon in the title bar. You can browse, search and use Work during a pass. Memories and to-dos stay read-only until you pause or the pass finishes.
+After First Dream, syncs wait for your scheduled pass (every two hours by default). If one source adds at least 1,000 new eligible records in a single sync, Oddot offers to organize them now. Choose Later to keep your schedule. You can also open **Dreaming** and choose **Run now**. Only First Dream makes memories and to-dos read-only. You can still browse, search and use Work. Incremental, daily and supplemental passes run in the background while you chat and edit.
 
 ### People and projects
 
