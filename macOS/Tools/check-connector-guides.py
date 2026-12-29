@@ -59,8 +59,16 @@ def check_argv(argv, path):
 
 
 hub = (mac / "Oddot/ConnectorHub.swift").read_text()
-catalog = hub.split("static let catalog:")[1].split("enum ConnectorBridge")[0]
-known = set(re.findall(r'\.init\(\s*"([a-z-]+)"', catalog))
+catalog = hub.split("static let allCatalog:", 1)[1].split("\n    ]", 1)[0]
+ids = re.findall(r'\.init\(\s*"([a-z][a-z0-9-]*)"', catalog)
+known = set(ids)
+assert len(known) == len(ids), "Duplicate connector in allCatalog"
+# Match connector identities across both products, not a snapshot of their count.
+shipping = set()
+for edition in ("codex", "deepseek"):
+    manifest = json.loads((mac.parent / "editions" / f"{edition}.json").read_text())
+    shipping.update(manifest["builtInConnectorIDs"])
+assert known == shipping, (known - shipping, shipping - known)
 assert "managedSources = Set(catalog.map(" in hub
 assert set(SOURCES) <= known
 assert re.search(r'static let syncSettings\s*=\s*ConnectorInfo\(\s*"oddot"', hub)
@@ -90,7 +98,7 @@ references = {
 }
 scopes = {"zoom": ZOOM_SCOPES, "feishu": FEISHU_SCOPES, "gmail": ["gmail.readonly"]}
 assert set(PAGES) == set(known)
-assert len(known) == 22 and {"ncepu", "wechat"}.isdisjoint(known)
+assert {"ncepu", "wechat"}.isdisjoint(known)
 assert set(descriptor["optional_packages"]) == {"wechat"}
 with tempfile.TemporaryDirectory() as temp:
     subprocess.run([sys.executable, "-B", mac / "Tools/Exchange/build.py"], check=True)

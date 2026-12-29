@@ -1,0 +1,78 @@
+name: Oddot PR checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick:
+    # Keep this name stable. No actor exemptions, paths filters or dependency on a Mac.
+    name: Oddot / quick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check whether the PR needs native tests
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the merge result to its base. Include deletions and both sides
+          # of a rename. An unavailable base must not suppress native checks.
+          if git diff --quiet --no-renames "$BASE" HEAD -- '*.swift' macOS ios watchOS editions mobile-e2e ci check .github \
+            connectors/oddot_connectors/oddot connectors/oddot_connectors/wecom \
+            connectors/tests/test_calendar_signature.py connectors/tests/test_wecom.py; then
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - &uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: '0.14.0'
+          enable-cache: false
+      - &connectors
+        name: Install locked connector dependencies
+        working-directory: connectors
+        run: uv sync --locked --python 3.12 --managed-python
+      - name: Install Windows UI dependencies without Electron or native install scripts
+        working-directory: windows
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify both editions, Windows UI, connectors and relay
+        run: ./ci/quick.sh
+
+  native:
+    name: Oddot / native
+    needs: quick
+    if: github.event_name == 'workflow_dispatch' || (needs.quick.outputs.native == 'true' && !github.event.pull_request.draft)
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - *uv
+      - *connectors
+      - name: Type-check both production editions and run focused Apple tests
+        run: ./ci/native.sh

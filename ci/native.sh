@@ -1,0 +1,28 @@
+#!/bin/bash
+# One Xcode machine, no distribution build or user profile.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/oddot-native.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/home"
+DEVELOPER_DIR="$(bash macOS/Tools/developer-dir.sh)"
+export DEVELOPER_DIR
+export HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" TMPDIR="$tmp/"
+
+# Type-check the actual @main and production-only branches, without linking or
+# compiling the entire application again for each test executable.
+for edition in CODEX DEEPSEEK; do
+  echo "Checking macOS production sources ($edition)"
+  xcrun swiftc -typecheck -parse-as-library -whole-module-optimization -swift-version 5 \
+    -target "$(uname -m)-apple-macos26.0" -D ODDOT_ZSTD -D "ODDOT_EDITION_$edition" macOS/Oddot/*.swift
+done
+# These fixtures require macOS signing tools or an Apple silicon helper.
+(
+  cd connectors
+  .venv/bin/python -B -m pytest -q -ra -p no:cacheprovider tests/test_calendar_signature.py tests/test_wecom.py
+)
+bash macOS/Tools/feed-check.sh
+bash macOS/Tools/check-filter-server.sh
+bash macOS/Tools/check-styles.sh "$tmp/previews"
+xcrun swift test --package-path ios/Packages/OddotMobileCore --scratch-path "$tmp/mobile" -j 3

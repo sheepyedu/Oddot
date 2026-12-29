@@ -266,6 +266,17 @@ CONFIGURATION=Release ./macOS/build.sh
 <details>
 <summary><strong>离线检查与源码入口</strong></summary>
 
+每个 PR、合并队列条目和推送到 `main` 的提交都会在 Linux 上运行 [Oddot / quick](.github/workflows/quick.yml)。它检查 Swift 语法，编译两套产品配置并验证正确和错配的清单，构建 Windows 前端，运行 Windows 离线测试以及连接器、指南、远程协议和中继测试。要在本地复现，请在干净的仓库副本中准备 Swift 6、Node 24 和上面的 Python 依赖。
+
+```sh
+(cd windows && npm ci --ignore-scripts --no-audit --no-fund)
+./ci/quick.sh
+```
+
+涉及 Apple 端、产品配置或 CI 的非草稿 PR 通过快检后，另在 Mac 上运行 [Oddot / native](ci/native.sh)，检查两版应用的 Swift 类型，测试原生连接器、更新校验、过滤器、样式和手机核心。可在 Mac 上运行 `./ci/native.sh`，或在 Actions 中选择 **Oddot PR checks → Run workflow** 执行两项检查。发布前可在 **Oddot full checks → Run workflow** 选择单组或全部四组回归。
+
+新增 Swift 文件和 `connectors/tests/test_*.py` 中的连接器测试会自动纳入检查。Windows 离线回归可添加到 `ci/quick.sh` 已列出的测试文件，也可将新文件加入清单。依赖真实账号、设备或付费模型的测试请单独运行。
+
 准备好上面的 Python 依赖后，在仓库根目录运行 `./check`。默认执行 Python 和 Swift 检查，可按需组合，也可以用 `./check all` 运行[全部四组检查](.github/workflows/checks.yml)。
 
 | 命令 | 覆盖范围 |
