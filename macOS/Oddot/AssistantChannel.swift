@@ -239,7 +239,7 @@ struct AssistantChannel: Sendable {
         // A failed reference must not turn a requested edit into a new item.
         if !references.isEmpty && name == "todo_create" { throw AssistantEdits.Failure.protected }
         if !references.isEmpty && name == "todo_update" {
-            guard let raw = args["id"] as? String, let id = app.desk.todoID(for: raw),
+            guard references.count == 1, let raw = args["id"] as? String, let id = app.desk.todoID(for: raw),
                   let number = app.desk.todoNumber(id), references.contains(number) else { throw AssistantEdits.Failure.missing }
         }
         switch name {
