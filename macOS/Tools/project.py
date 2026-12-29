@@ -1,13 +1,46 @@
 """Regenerate the native Xcode project from Swift files and bundled resources."""
 from pathlib import Path
+import argparse
 import hashlib
 import json
 import os
+import re
 
 root=Path(__file__).resolve().parents[1]
-target=root/'Oddot.xcodeproj'
-target.mkdir(exist_ok=True)
 os.chdir(root)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--isolated', action='store_true', help='Generate in the per-build staging directory')
+args = parser.parse_args()
+edition = os.environ.get('ODDOT_EDITION', 'codex')
+if edition not in ('codex', 'deepseek'):
+    raise SystemExit(f"Unknown ODDOT_EDITION {edition!r}. Expected codex or deepseek.")
+manifest_dir = root.parent / 'editions'
+# The repository's ./check build runner stages only macOS and connectors under .build.
+if not manifest_dir.is_dir() and root.parents[1].name == '.build':
+    manifest_dir = root.parents[2] / 'editions'
+manifest = manifest_dir / f'{edition}.json'
+metadata = json.loads(manifest.read_text(encoding='utf-8'))
+condition = metadata.get('swiftCondition')
+bundle_id = metadata.get('bundleID')
+if (metadata.get('id') != edition or condition != 'ODDOT_EDITION_' + edition.upper()
+        or bundle_id != ('local.oddot.desktop.deepseek' if edition == 'deepseek' else 'local.oddot.desktop')
+        or not isinstance(metadata.get('supportsWeChatImport'), bool)):
+    raise SystemExit(f'Invalid build metadata in {manifest}')
+for field in ('builtInConnectorIDs', 'extraSourceIDs'):
+    ids = metadata.get(field)
+    if (not isinstance(ids, list) or not ids
+            or any(not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9-]*', key) for key in ids)
+            or len(set(ids)) != len(ids)):
+        raise SystemExit(f'Invalid or duplicate {field} in {manifest}')
+
+stage = Path('.build') / edition if args.isolated else Path('.')
+target = stage / 'Oddot.xcodeproj'
+target.mkdir(parents=True, exist_ok=True)
+# Existing desktop tooling expects the default runtime at .build/Connector.
+# pack.py requires that suffix for every staging directory.
+runtime = Path('.build/Connector')
+if edition != 'codex':
+    runtime = Path('.build') / edition / runtime
 objects={}
 def ident(name):
     return hashlib.sha1(name.encode()).hexdigest()[:24].upper()
@@ -46,7 +79,18 @@ if upstream.is_dir():
              or (upstream / name).read_bytes() != (relay / name).read_bytes()]
     if stale:
         raise SystemExit('Bundled relay differs from relay/server: ' + ', '.join(stale))
-resources,bundlePhase=files('Resources',[(p,'folder' if p.is_dir() else 'image.icns' if p.suffix == '.icns' else 'text') for p in sorted(Path('Resources').iterdir()) if not p.name.startswith('.') and p.name != 'OddotID']+[(Path('../connectors/oddot_connectors/wechat_local.py'),'text.script.python'), (Path('.build/Connector'),'folder')],'PBXResourcesBuildPhase')
+# Preserve Styles/<style>/... as a folder reference. Its icons must not replace
+# the top-level application icon or collide with another style's resources.
+styles = Path('Resources/Styles')
+if (not styles.is_dir() or styles.is_symlink() or any(
+        p.is_symlink() or p.name.startswith('.') or (not p.is_dir() and p.suffix not in ('.icns', '.png'))
+        for p in styles.rglob('*'))):
+    raise SystemExit('Unexpected or missing files in Resources/Styles')
+resource_files = [(p, 'folder' if p.is_dir() else 'image.icns' if p.suffix == '.icns' else 'text')
+                  for p in sorted(Path('Resources').iterdir()) if not p.name.startswith('.') and p.name != 'OddotID']
+resource_files += [(Path('../connectors/oddot_connectors/wechat_local.py'), 'text.script.python'),
+                   (runtime, 'folder'), (Path(os.path.relpath(manifest, root)), 'text.json')]
+resources,bundlePhase=files('Resources',resource_files,'PBXResourcesBuildPhase')
 # Local Python tools can leave builder paths in OddotID/__pycache__. Copy just the scripts.
 identity,identityPhase=files('OddotID',[(p,'text.script.python') for p in sorted(Path('Resources/OddotID').glob('*.py'))],'PBXCopyFilesBuildPhase')
 objects[identityPhase].update(dstPath='OddotID',dstSubfolderSpec=7)
@@ -63,7 +107,7 @@ configs=[]
 targets=[]
 for mode in ['Debug','Release']:
     configs.append(obj(mode,'XCBuildConfiguration',buildSettings=dict(SDKROOT='macosx',GCC_GENERATE_DEBUGGING_SYMBOLS='YES' if mode=='Debug' else 'NO',SWIFT_SERIALIZE_DEBUGGING_OPTIONS='NO',SUPPORTED_PLATFORMS='macosx',MACOSX_DEPLOYMENT_TARGET='26.0',SWIFT_VERSION='5.0',ALWAYS_SEARCH_USER_PATHS='NO',CLANG_ENABLE_MODULES='YES',SWIFT_OPTIMIZATION_LEVEL='-Onone' if mode=='Debug' else '-O',SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG' if mode=='Debug' else '',ONLY_ACTIVE_ARCH='YES' if mode=='Debug' else 'NO'),name=mode))
-    targets.append(obj('Oddot '+mode,'XCBuildConfiguration',buildSettings=dict(PRODUCT_NAME='Oddot',PRODUCT_BUNDLE_IDENTIFIER='local.oddot.desktop',INFOPLIST_FILE='Info.plist',GENERATE_INFOPLIST_FILE='YES',INFOPLIST_KEY_CFBundleIconFile='Oddot.icns',INFOPLIST_KEY_CFBundleDisplayName='Oddot',INFOPLIST_KEY_LSApplicationCategoryType='public.app-category.productivity',INFOPLIST_KEY_NSHumanReadableCopyright='Oddot',CODE_SIGN_IDENTITY='-',CODE_SIGN_ENTITLEMENTS='Oddot.entitlements',CODE_SIGN_INJECT_BASE_ENTITLEMENTS='NO',ENABLE_HARDENED_RUNTIME='YES',MARKETING_VERSION='1.03',CURRENT_PROJECT_VERSION='74',OTHER_LDFLAGS=[str(zstd),'-Wl,-needed_framework,AVKit'],SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) ODDOT_ZSTD',ENABLE_APP_SANDBOX='NO'),name=mode))
+    targets.append(obj('Oddot '+mode,'XCBuildConfiguration',buildSettings=dict(PRODUCT_NAME='Oddot',PRODUCT_BUNDLE_IDENTIFIER=bundle_id,INFOPLIST_FILE='Info.plist',GENERATE_INFOPLIST_FILE='YES',INFOPLIST_KEY_CFBundleIconFile='Oddot.icns',INFOPLIST_KEY_CFBundleDisplayName='Oddot',INFOPLIST_KEY_LSApplicationCategoryType='public.app-category.productivity',INFOPLIST_KEY_NSHumanReadableCopyright='Oddot',CODE_SIGN_IDENTITY='-',CODE_SIGN_ENTITLEMENTS='Oddot.entitlements',CODE_SIGN_INJECT_BASE_ENTITLEMENTS='NO',ENABLE_HARDENED_RUNTIME='YES',MARKETING_VERSION='1.03',CURRENT_PROJECT_VERSION='74',OTHER_LDFLAGS=[str(zstd),'-Wl,-needed_framework,AVKit'],SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) ODDOT_ZSTD ' + condition,ENABLE_APP_SANDBOX='NO'),name=mode))
     if mode == 'Debug':
         # Keep native AVKit linked to the executable inspected by build.sh.
         objects[targets[-1]]['buildSettings']['ENABLE_DEBUG_DYLIB'] = 'NO'
@@ -73,6 +117,8 @@ product=obj('app','PBXFileReference',explicitFileType='wrapper.application',path
 productGroup=group("Products",[product])
 app=obj('OddotApp','PBXNativeTarget',name='Oddot',productName='Oddot',productType='com.apple.product-type.application',buildConfigurationList=config('Oddot',targets),productReference=product,buildPhases=[compilePhase,bundlePhase,identityPhase],dependencies=[],buildRules=[])
 project=obj('project','PBXProject',compatibilityVersion='Xcode 14.0',developmentRegion='zh-Hans',knownRegions=['zh-Hans','en','Base'],mainGroup=group('Project',[sources,resources,productGroup]),productRefGroup=productGroup,targets=[app],buildConfigurationList=config('Project',configs))
+if args.isolated:
+    objects[project]['projectDirPath'] = os.path.relpath(root, stage)
 def encode(o):
     if isinstance(o,dict):
         return '{\n'+'\n'.join(k+' = '+encode(v)+';' for k,v in o.items())+'\n}'
@@ -80,3 +126,5 @@ def encode(o):
         return '('+', '.join(map(encode,o))+')'
     return json.dumps(o)
 (target/'project.pbxproj').write_text("// !$*UTF8*$!\n"+encode(dict(archiveVersion=1,objectVersion=56,classes={},objects=objects,rootObject=project))+"\n")
+if args.isolated:
+    print(root / runtime)

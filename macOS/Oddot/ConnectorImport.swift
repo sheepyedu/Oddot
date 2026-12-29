@@ -12,6 +12,20 @@ struct ConnectorImport: View {
     @State private var catalogDefinition:(data:Data, signature:String?)?
     let open: (ConnectorInfo) -> Void
     private var imports: [ConnectorInfo] { hub.items.filter { $0.local != nil || $0.wechatPackage != nil } }
+    static var fileExtensions: [String] {
+        ["md", "markdown", "json"] + (OddotEdition.current.supportsWeChatImport ? ["zip"] : [])
+    }
+
+    static func parseImport(_ url: URL) throws -> LocalConnector.Candidate {
+        guard fileExtensions.contains(url.pathExtension.lowercased()) else { throw LocalConnector.Problem.invalid }
+        let candidate = try LocalConnector.parse(url)
+        if case .local(let row) = candidate,
+           let source = ExtraSource.downloads.first(where: { "local-hub-" + $0.id == row.id }),
+           !ExtraSource.availableDownloads.contains(where: { $0.id == source.id }) {
+            throw LocalConnector.Problem.invalid
+        }
+        return candidate
+    }
 
     var body: some View {
         ScrollView {
@@ -72,9 +86,12 @@ struct ConnectorImport: View {
             Text(target ? app.t("松开以预览", "Drop to preview") : app.t("导入连接器", "Import a connector"))
                 .font(.system(size: 21, weight: .semibold))
             Text(
-                app.t(
+                OddotEdition.current.supportsWeChatImport ? app.t(
                     "可拖入 .md、.json 或兼容的旧版 .zip。网站完整包请先解压，选择 connector.json。",
                     "Drop a .md, .json or compatible legacy .zip. For website kits, unzip first and choose connector.json."
+                ) : app.t(
+                    "可拖入 .md 或 .json。网站完整包请先解压，选择 connector.json。",
+                    "Drop a .md or .json file. For website kits, unzip first and choose connector.json."
                 )
             )
             .foregroundStyle(Aizuri.secondary).font(.callout).multilineTextAlignment(.center)
@@ -152,7 +169,10 @@ struct ConnectorImport: View {
                 }.buttonStyle(QuietPill(compact: true))
                 Button(app.t("确认导入", "Import")) {
                     do {
-                        if let data=catalogDefinition,let source=ExtraSource.downloads.first(where:{"local-hub-"+$0.id==item.id}) {
+                        if let data=catalogDefinition {
+                            guard let source=ExtraSource.availableDownloads.first(where:{"local-hub-"+$0.id==item.id}) else {
+                                throw LocalConnector.Problem.invalid
+                            }
                             try ExchangePackage.install(data.data,source:source,root:hub.root,signature:data.signature)
                             candidate=nil;catalogDefinition=nil;failure=nil
                             hub.refresh()
@@ -192,7 +212,7 @@ struct ConnectorImport: View {
 
     private func choose() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["zip", "md", "markdown", "json"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = Self.fileExtensions.compactMap { UTType(filenameExtension: $0) }
         panel.prompt = app.t("预览", "Preview")
         if panel.runModal() == .OK, let file = panel.url { receive(file) }
     }
@@ -202,9 +222,9 @@ struct ConnectorImport: View {
         filename = url.lastPathComponent
         catalogDefinition=nil
         do {
-            candidate = try LocalConnector.parse(url)
+            candidate = try Self.parseImport(url)
             if case .local(let row)=candidate, row.id.hasPrefix("local-hub-"),
-               let source=ExtraSource.downloads.first(where:{"local-hub-"+$0.id==row.id}) {
+               let source=ExtraSource.availableDownloads.first(where:{"local-hub-"+$0.id==row.id}) {
                 let data=try LocalConnector.read(url,max:262144)
                 let signature = ExchangePackage.sidecar(for:url,data:data)
                 guard ExchangePackage.trusted(data,for:source,signature:signature) else {throw LocalConnector.Problem.mismatch}

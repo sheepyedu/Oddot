@@ -20,6 +20,7 @@ extension ConnectorInfo {
         return f.string(from: date)
     }
     fileprivate func cadence(_ en: Bool) -> String {
+        if readOnlyArchive { return en ? "Read only" : "只读" }
         if paused { return en ? "Paused" : "已暂停" }
         if !selected { return en ? "Disabled" : "已停用" }
         if issue { return RecordingSync.isRecordingSource(id) ? (en ? "Sync issue":"同步异常") : (en ? "Check access" : "需检查") }
@@ -408,7 +409,26 @@ struct ConnectorsView: View {
                 app.tour.leave(.connectors)
             }
         }) { row in
-            if let source=ExtraSource.info(row.id) {
+            if row.readOnlyArchive {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        ConnectorLogo(id: row.id)
+                        Text(row.title(app.english)).font(.title2.bold())
+                        Spacer()
+                        Label(app.t("只读", "Read only"), systemImage: "lock")
+                    }
+                    LabeledContent(app.t("最近成功同步", "Last successful sync"),
+                                   value: row.stamp(app.english, detailed: true))
+                    if let counts = row.wechatCounts {
+                        Text(app.t("\(counts.chats) 个会话 · \(counts.messages) 条消息",
+                                   "\(counts.chats) chats · \(counts.messages) messages"))
+                    }
+                    Text(app.t("已保留本机记录。不会自动同步或读取内容。",
+                               "Local records are preserved. Content is not read or synced automatically."))
+                        .foregroundStyle(Aizuri.secondary)
+                    HStack { Spacer(); Button(app.t("完成", "Done")) { selected = nil }.keyboardShortcut(.defaultAction) }
+                }.padding(24).frame(width: 440).sheetTint(app.accent)
+            } else if let source=ExtraSource.info(row.id) {
                 ExtraSourcePanel(source:source).environmentObject(app)
             } else if row.local != nil {
                 LocalConnectorPanel(original: row).environmentObject(app)
@@ -548,16 +568,16 @@ private struct ConnectorLine: View {
             .buttonStyle(.plain)
             .accessibilityHint(app.t("查看详情和指南", "View details and guides"))
             Button {
-                if item.connected {choosingTiming=true} else {open()}
+                if item.connected && !item.readOnlyArchive {choosingTiming=true} else {open()}
             } label: {
                 status.overlay(alignment:.trailing) {
-                    if item.connected {
+                    if item.connected && !item.readOnlyArchive {
                         Image(systemName:"chevron.down").font(.system(size:9,weight:.medium))
                             .foregroundStyle(Aizuri.caption).padding(.trailing,3)
                     }
                 }.frame(height:60).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel(item.title(app.english)+" · "+item.cadence(app.english))
-             .help(app.t("设置同步方式和间隔","Choose sync mode and interval"))
+             .help(item.readOnlyArchive ? app.t("查看详情","View details") : app.t("设置同步方式和间隔","Choose sync mode and interval"))
              .popover(isPresented:$choosingTiming) {
                 VStack(alignment:.leading,spacing:14) {
                     HStack {
@@ -581,6 +601,7 @@ private struct ConnectorLine: View {
                 Text(app.t("在奇异点中使用\(item.zh)", "Use \(item.en) in Oddot"))
             }
             .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            .disabled(item.readOnlyArchive)
             .tint(app.tone == .system ? Aizuri.jade : app.accent)
             .frame(width: 88)
             .help(
@@ -1302,6 +1323,7 @@ struct ConnectorIMAP: View {
     let submit: (ConnectorAction) -> Void
 
     private func t(_ zh: String, _ en: String) -> String { app.t(zh,en) }
+    private var offersGmail: Bool { ConnectorInfo.catalog.contains { $0.id == "gmail" } }
     private func explanation(_ provider:IMAPAccountForm.Provider) -> String {
         switch provider {
         case .qq:
@@ -1314,6 +1336,10 @@ struct ConnectorIMAP: View {
             return t("打开 Apple 账户，在「登录和安全 → App 专用密码」为奇异点生成密码。默认用 @ 前的名称登录。",
                      "In Apple Account → Sign-In and Security → App-Specific Passwords, create one for Oddot. The default login uses the part before @.")
         case .gmail:
+            if !offersGmail {
+                return t("请将邮件保存为 EML 文件，再从「本地邮件」导入。",
+                         "Save the message as an EML file, then import it through Mail Files.")
+            }
             return t("请用 Gmail 连接器登录。在设置里选好桌面应用的 OAuth 配置文件，点「使用 Google 登录」，再到浏览器授权。",
                      "Open the Gmail connector, choose your desktop OAuth configuration and select Sign in with Google to authorize in the browser.")
         case .outlook:
@@ -1397,9 +1423,10 @@ struct ConnectorIMAP: View {
                 Spacer()
                 Button(t("取消","Cancel")) { form.clearSecret(); dismiss() }.buttonStyle(QuietPill(compact: true))
                 if let route=form.browserRoute {
-                    Button(route == .gmail ? t("打开 Gmail 设置","Open Gmail setup") : t("打开本地邮件","Open Mail Files")) {
+                    let gmail = route == .gmail && offersGmail
+                    Button(gmail ? t("打开 Gmail 设置","Open Gmail setup") : t("打开本地邮件","Open Mail Files")) {
                         form.clearSecret()
-                        alternative=ConnectorInfo.catalog.first { $0.id == (route == .gmail ? "gmail" : "eml") }
+                        alternative=ConnectorInfo.catalog.first { $0.id == (gmail ? "gmail" : "eml") }
                     }.buttonStyle(SheetPrimary()).accessibilityIdentifier("imap.alternative")
                 } else {
                     Button(t("连接并读取","Connect and read")) {

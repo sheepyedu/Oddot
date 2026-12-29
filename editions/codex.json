@@ -1,0 +1,15 @@
+{
+  "id": "codex",
+  "bundleID": "local.oddot.desktop",
+  "swiftCondition": "ODDOT_EDITION_CODEX",
+  "builtInConnectorIDs": [
+    "gmail", "notion", "github", "calendar", "zoom", "whatsapp", "messages", "x",
+    "oddot-pulse", "just-press-record", "browser", "usage", "codex", "codex-remote",
+    "claude", "antigravity", "orca", "imap", "eml", "feishu"
+  ],
+  "extraSourceIDs": [
+    "apple-reminders", "apple-notes", "apple-weather", "google-workspace",
+    "ms-teams", "linear", "slack"
+  ],
+  "supportsWeChatImport": false
+}

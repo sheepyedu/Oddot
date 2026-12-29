@@ -44,7 +44,7 @@ struct ConnectorAccount: Hashable, Sendable {
         return result
     }
     var info: ConnectorInfo? {
-        ConnectorInfo.catalog.first { $0.id == provider }.map { label($0, adding: false) }
+        ConnectorInfo.allCatalog.first { $0.id == provider }.map { label($0, adding: false) }
     }
     func readable(_ root: URL) -> Bool {
         guard safe(root), let rules = try? ConnectorTiming.load(root), rules[id]?.enabled != false else { return false }
@@ -99,6 +99,7 @@ struct ConnectorInfo: Identifiable, Sendable {
     var wechatInventory: WeChatSnapshot.Inventory?
     var wechatLatest: Date? { wechatInventory?.latest }
     var wechatDreaming = false
+    var readOnlyArchive = false
     var dreamEnabled: Bool { enabled && (id != "wechat" || (wechatDreaming && wechatPackage != nil && !issue)) }
     var skippedRecordings=0
     var recordingInterrupted = false
@@ -123,7 +124,7 @@ struct ConnectorInfo: Identifiable, Sendable {
     }
 
     // Source IDs remain stable for tracking, app activity and the user's individual switches.
-    static let managedSources = Set(catalog.map(\.id))
+    static let managedSources = Set(catalog.map(\.id)).union(legacyCatalog.map(\.id))
     // Internal destination for shared schedule and permissions, never a data source.
     static let syncSettings = ConnectorInfo(
         "oddot", "同步与权限", "Sync & permissions",
@@ -132,7 +133,12 @@ struct ConnectorInfo: Identifiable, Sendable {
     static var helperInstalled: Bool { ConnectorRuntime.installed }
 
     static let wechat = ConnectorInfo("wechat", "微信", "WeChat", "已导入 · 本机只读", "Imported · Local read only")
-    static let catalog: [Self] = [
+    // Keep the complete registry for receipt decoding and account labels. Only the
+    // ordered catalog can create new connections, including additional account slots.
+    static let catalog: [Self] = OddotEdition.usesFullCatalog ? allCatalog :
+        OddotEdition.current.builtInConnectorIDs.compactMap { id in allCatalog.first { $0.id == id } }
+    static let legacyCatalog = allCatalog.filter { item in !catalog.contains { $0.id == item.id } }
+    static let allCatalog: [Self] = [
         .init("feishu", "飞书", "Feishu", "私聊与群聊", "Direct & group messages"),
         .init("notion", "Notion", "Notion", "共享页面", "Shared pages"),
         .init("gmail", "Gmail", "Gmail", "邮件 · 只读", "Mail · Read only"),
@@ -194,7 +200,8 @@ struct RecordingReceipt {
 
 enum ConnectorBridge {
     private static let file = FileManager.default
-    static let home = file.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Oddot")
+    static let home = OddotEdition.appSupportURL
+    static let scheduleLabel = OddotEdition.launchdPrefix + ".connector.sync"
     private static let agentSources: Set<String> = ["orca", "antigravity", "claude"]
 
     static func rows(_ path: URL, _ query: String) -> [[String]] {
@@ -261,7 +268,7 @@ enum ConnectorBridge {
     static func unifiedSchedule(_ file: URL) -> Set<String> {
         guard let data = try? Data(contentsOf: file),
             let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-            job["Label"] as? String == "local.oddot.connector.sync",
+            job["Label"] as? String == scheduleLabel,
             let argv = job["ProgramArguments"] as? [String]
         else { return [] }
         let old = ["/usr/bin/open", "-ngjW", ConnectorInfo.helper.path, "--args", "--connector", "batch"]
@@ -290,12 +297,14 @@ enum ConnectorBridge {
         let local = rows(root.appendingPathComponent("local_agents/refs.sqlite3"), "SELECT kind, at FROM checked")
         let agents = root.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(
             "LaunchAgents")
-        let unified = unifiedSchedule(agents.appendingPathComponent("local.oddot.connector.sync.plist"))
-        var catalog = ConnectorInfo.catalog.filter { providerOnly == nil || $0.id == providerOnly }
-        if includeWeChat, let package = try? WeChatPackage(WeChatPackage.path(root)) {
+        let unified = unifiedSchedule(agents.appendingPathComponent(scheduleLabel + ".plist"))
+        var catalog = (ConnectorInfo.catalog + ConnectorInfo.legacyCatalog).filter { providerOnly == nil || $0.id == providerOnly }
+        if providerOnly == nil, includeWeChat || !OddotEdition.current.supportsWeChatImport {
             var wx = ConnectorInfo.wechat
-            wx.wechatPackage = package
-            catalog.append(wx)
+            wx.wechatPackage = try? WeChatPackage(WeChatPackage.path(root))
+            // Migration keeps status.json but can intentionally leave the package behind.
+            wx.readOnlyArchive = !OddotEdition.current.supportsWeChatImport
+            if wx.wechatPackage != nil || wx.readOnlyArchive { catalog.append(wx) }
         }
         let batch=statusFile(root.appendingPathComponent("oddot/background.json"))
         let previous=(try? LocalConnector.read(root.appendingPathComponent("dreaming/sync-v1.json"),max:65536)).flatMap{try? JSONDecoder().decode([String:DreamSyncRun.Attempt].self,from:$0)}
@@ -312,7 +321,7 @@ enum ConnectorBridge {
             func exists(_ part: String) -> Bool { file.fileExists(atPath: base.appendingPathComponent(part).path) }
             item.paused = exists("paused")
             item.legacySchedule = file.fileExists(
-                atPath: agents.appendingPathComponent("local.oddot.\(dir).sync.plist").path)
+                atPath: agents.appendingPathComponent("\(OddotEdition.launchdPrefix).\(dir).sync.plist").path)
             item.scheduled = !item.paused && (item.legacySchedule || unified.contains(dir) || unified.contains(id))
             switch id {
             case "just-press-record", "oddot-pulse":
@@ -415,7 +424,9 @@ enum ConnectorBridge {
                 item.connected = item.lastSync != nil
                 item.issue = errors(st)
                 item.wechatError = st["error"] as? String
-                item.wechatDreaming = WeChatSnapshot.permitted(root)
+                // Display archived status without enabling reads or changing authorization.
+                if item.readOnlyArchive { item.selected = false }
+                item.wechatDreaming = !item.readOnlyArchive && WeChatSnapshot.permitted(root)
                 if item.wechatDreaming { item.wechatInventory = try? WeChatSnapshot.inventory(root) }
                 if let chats = st["sessions"] as? Int, let messages = st["messages"] as? Int, chats >= 0,
                     messages >= 0
@@ -484,13 +495,17 @@ enum ConnectorBridge {
         if providerOnly != nil { return builtin }
         let accounts = accountItems(root: root, primary: builtin, rules: rules, previous: previous,
                                     scheduled: unified, batch: batch, unlockedProviders: unlockedProviders)
-        let additional = ExtraSource.all.filter { $0.installed(root) }.map { source in
-            var item = source.item(root)
+        let visible = builtin.filter { item in
+            if item.id == "wechat" { return item.connected || OddotEdition.current.supportsWeChatImport }
+            return item.connected || ConnectorInfo.catalog.contains { $0.id == item.id }
+        }
+        let additional = ExtraSource.visibleItems(root).map { source in
+            var item = source
             item.timing = rules?[item.id] ?? ConnectorTiming(enabled:rules != nil)
-            item.selected = item.timing.enabled
+            item.selected = !item.readOnlyArchive && item.timing.enabled
             return item
         }
-        return builtin + accounts + additional + LocalConnector.list(root: root).map { connector in
+        return visible + accounts + additional + LocalConnector.list(root: root).map { connector in
             var item = connector.info
             item.timing = rules?[item.id] ?? ConnectorTiming(enabled: rules != nil)
             item.selected = item.timing.enabled
@@ -527,6 +542,7 @@ enum ConnectorBridge {
                     if !retained { next = slot.number }
                     continue
                 }
+                if !item.connected && !ConnectorInfo.catalog.contains(where: { $0.id == base.id }) { continue }
                 unlocked = unlocked || item.lastSync != nil
                 item = slot.label(item, adding: false)
                 if !item.connected {
@@ -586,6 +602,7 @@ final class ConnectorHub: ObservableObject {
     private var packageRevision = 0
 
     func importWeChat(_ package: WeChatPackage) throws {
+        guard OddotEdition.current.supportsWeChatImport else { throw LocalConnector.Problem.invalid }
         guard !items.contains(where: { $0.id == "wechat" }) else { throw LocalConnector.Problem.duplicate }
         try WeChatSnapshot.configure(root, enabled: false)
         try package.install(root: root)
@@ -602,6 +619,7 @@ final class ConnectorHub: ObservableObject {
     }
 
     func setWeChatDreaming(_ enabled: Bool) throws {
+        guard OddotEdition.current.supportsWeChatImport else { throw LocalConnector.Problem.invalid }
         guard let i = items.firstIndex(where: { $0.id == "wechat" && $0.wechatPackage != nil }),
             !enabled || (items[i].enabled && !items[i].issue && showsWeChat)
         else { throw LocalConnector.Problem.invalid }
@@ -613,6 +631,7 @@ final class ConnectorHub: ObservableObject {
     }
 
     func setWeChatScope(_ scope: WeChatImportScope) throws {
+        guard OddotEdition.current.supportsWeChatImport else { throw LocalConnector.Problem.invalid }
         guard let i = items.firstIndex(where: { $0.id == "wechat" && $0.wechatPackage != nil && $0.selected })
         else { throw LocalConnector.Problem.invalid }
         try scope.save(root)
@@ -623,7 +642,7 @@ final class ConnectorHub: ObservableObject {
     }
 
     func removeWeChat() throws {
-        guard busyID != "wechat" else { throw LocalConnector.Problem.invalid }
+        guard OddotEdition.current.supportsWeChatImport, busyID != "wechat" else { throw LocalConnector.Problem.invalid }
         try WeChatSnapshot.configure(root, enabled: false)
         let path = WeChatPackage.path(root)
         if FileManager.default.fileExists(atPath: path.path) {
@@ -697,7 +716,7 @@ final class ConnectorHub: ObservableObject {
     }
 
     @discardableResult func setTiming(_ id:String,_ rule:ConnectorTiming)->Bool {
-        guard let i=items.firstIndex(where:{$0.id==id}),id != "oddot" else {return false}
+        guard let i=items.firstIndex(where:{$0.id==id}),id != "oddot", !items[i].readOnlyArchive else {return false}
         if let n=rule.minutes, !(0...10080).contains(n) && !(id=="x" && n == -1) {return false}
         do {
             var changes=try ConnectorTiming.load(root)
@@ -716,7 +735,7 @@ final class ConnectorHub: ObservableObject {
     }
 
     func setSelected(_ id: String, _ selected: Bool) {
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = items.firstIndex(where: { $0.id == id }), !items[i].readOnlyArchive else { return }
         if id == "just-press-record" || id == "oddot-pulse" {
             let gate = root.appendingPathComponent(id + "/disabled")
             do {
@@ -842,7 +861,7 @@ final class ConnectorHub: ObservableObject {
         }
         for i in next.indices {
             next[i].timing = rules[next[i].id] ?? next[i].timing
-            next[i].selected = !disabled.contains(next[i].id) && next[i].timing.enabled && (next[i].id != "orca" || next[i].timing.orcaLink == true)
+            next[i].selected = !next[i].readOnlyArchive && !disabled.contains(next[i].id) && next[i].timing.enabled && (next[i].id != "orca" || next[i].timing.orcaLink == true)
             if next[i].id != "codex-remote" && next[i].issue && next[i].lastSync == nil && next[i].connected {
                 next[i].lastSync = items.first(where: { $0.id == next[i].id })?.lastSync
             }
@@ -1030,7 +1049,7 @@ enum ConnectorAction: Sendable {
             "LC_ALL": "en_US.UTF-8", "GH_PROMPT_DISABLED": "1",
         ]
         if let tmp = ProcessInfo.processInfo.environment["TMPDIR"] { environment["TMPDIR"] = tmp }
-        task.environment = environment
+        task.environment = environment.merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
         let diagnostic = id.map { ConnectorReadFailure.supports($0) } == true ? Pipe() : nil
         if let diagnostic { task.standardError = diagnostic } else { task.standardError = FileHandle.nullDevice }
         task.standardOutput = FileHandle.nullDevice
@@ -1099,7 +1118,8 @@ extension ConnectorHub {
     func perform(_ action: ConnectorAction, id: String, project: URL, english: Bool) {
         guard busyID == nil else { return }
         if id == "wechat" {
-            guard showsWeChat, items.contains(where: { $0.id == id && $0.selected }) else { return }
+            guard OddotEdition.current.supportsWeChatImport, showsWeChat,
+                  items.contains(where: { $0.id == id && $0.selected }) else { return }
         }
         if case .remoteCodex(let profile, _) = action { busyRemoteServerID = profile.id }
         busyID = id

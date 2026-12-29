@@ -22,6 +22,29 @@ struct ExtraSource:Identifiable,Sendable {
         Self(id:"slack",zh:"Slack",en:"Slack",scope:"指定频道的消息",english:"Selected channel history"),
         Self(id:"wechat-export",zh:"微信",en:"WeChat",scope:"本地桥接自动同步或明文导入",english:"Local bridge sync or plaintext import")]
     static let all=native+downloads
+    // The complete registries above also back signature validation and profile migration.
+    static let available = OddotEdition.usesFullCatalog ? all :
+        OddotEdition.current.extraSourceIDs.compactMap { info($0) }
+    static var availableDownloads: [Self] { available.filter(\.thirdParty) }
+    static func visibleItems(_ root: URL) -> [ConnectorInfo] {
+        let legacy = all.compactMap { source -> ConnectorInfo? in
+            guard !available.contains(where: { $0.id == source.id }) else { return nil }
+            var row = source.item(root)
+            guard row.connected else { return nil }
+            // Migration can preserve a receipt and snapshot without the signed
+            // definition. Such a receipt never grants the reader access.
+            row.readOnlyArchive = !source.installed(root)
+            return row
+        }
+        return available.filter { $0.installed(root) }.map { $0.item(root) } + legacy
+    }
+
+    // Validate the entire signed index before curating it. Community guides have
+    // no built-in reader and keep their original order after the supported readers.
+    static func availablePackages(_ entries: [ExchangePackage]) -> [ExchangePackage] {
+        availableDownloads.compactMap { source in entries.first { $0.id == source.id } }
+            + entries.filter { $0.builtin == nil }
+    }
     static var ids:Set<String> {Set(all.map(\.id))}
     var thirdParty:Bool {Self.downloads.contains{$0.id==id}}
     var cloud:Bool {thirdParty && id != "wechat-export"}
@@ -88,7 +111,7 @@ struct ExtraSource:Identifiable,Sendable {
         throw Failure("keychain")
         #else
         let account=WorkLaunch.digest([root.standardizedFileURL.path,id])
-        var q:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"local.oddot.source",kSecAttrAccount as String:account]
+        var q:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:OddotEdition.keychainPrefix + ".source",kSecAttrAccount as String:account]
         if remove {
             let rc=SecItemDelete(q as CFDictionary)
             guard rc==errSecSuccess || rc==errSecItemNotFound else {throw Failure("keychain")}
@@ -120,6 +143,7 @@ struct ExtraSource:Identifiable,Sendable {
         proc.standardError=FileHandle.nullDevice
         proc.standardInput=input == nil ? FileHandle.nullDevice : stream.fileHandleForReading
         proc.environment=["PATH":"/usr/bin:/bin","HOME":NSHomeDirectory(),"LC_ALL":"en_US.UTF-8"]
+            .merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
         try proc.run()
         let timeout=DispatchWorkItem { if proc.isRunning {proc.terminate()} }
         DispatchQueue.global().asyncAfter(deadline:.now()+seconds,execute:timeout)

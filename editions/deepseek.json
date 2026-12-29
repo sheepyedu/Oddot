@@ -1,0 +1,14 @@
+{
+  "id": "deepseek",
+  "bundleID": "local.oddot.desktop.deepseek",
+  "swiftCondition": "ODDOT_EDITION_DEEPSEEK",
+  "builtInConnectorIDs": [
+    "feishu", "tencent-meeting", "calendar", "oddot-pulse", "just-press-record",
+    "messages", "browser", "usage", "github", "notion", "imap", "eml", "claude",
+    "codex", "codex-remote", "antigravity", "orca"
+  ],
+  "extraSourceIDs": [
+    "wecom", "wechat-export", "apple-reminders", "apple-notes", "apple-weather"
+  ],
+  "supportsWeChatImport": true
+}

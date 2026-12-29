@@ -43,6 +43,26 @@ BUILTINS = set(("antigravity browser calendar claude codex codex-remote eml feis
                 "usage whatsapp x zoom").split())
 EXTRAS = set(("apple-notes apple-reminders apple-weather google-workspace "
               "linear ms-teams slack wechat-export wecom").split())
+EDITION_IDS = {"codex": "local.oddot.desktop", "deepseek": "local.oddot.desktop.deepseek"}
+
+
+def audit_edition(info, resources):
+    """Bind the signed identity to exactly one reviewed, byte-identical catalog."""
+    if any(info.get(key) != "Oddot" for key in ("CFBundleExecutable", "CFBundleName", "CFBundleDisplayName")):
+        raise ValueError("Unexpected production app name")
+    names = [name for name, bundle in EDITION_IDS.items() if info.get("CFBundleIdentifier") == bundle]
+    bundled = [name for name in EDITION_IDS if (resources / f"{name}.json").exists()]
+    if len(names) != 1 or bundled != names:
+        raise ValueError("Unexpected production app identity or mismatched catalog")
+    edition = names[0]
+    path = resources / f"{edition}.json"
+    expected = Path(__file__).resolve().parents[2] / "editions" / path.name
+    if path.is_symlink() or not path.is_file() or path.read_bytes() != expected.read_bytes():
+        raise ValueError("Unexpected edition manifest")
+    manifest = json.loads(expected.read_bytes())
+    if manifest.get("id") != edition or manifest.get("bundleID") != EDITION_IDS[edition]:
+        raise ValueError("Mismatched edition metadata")
+    print("PASS production app identity and matching connector manifest")
 
 
 def audit_resources(root):
@@ -95,8 +115,7 @@ def audit(app):
         raise ValueError("Missing Oddot release executable")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    if info.get("CFBundleIdentifier") != "local.oddot.desktop" or info.get("CFBundleExecutable") != "Oddot":
-        raise ValueError("Unexpected production app identity")
+    audit_edition(info, app / "Contents/Resources")
     for permission in ("RemindersFullAccess", "CalendarsFullAccess", "AppleEvents", "DocumentsFolder", "DesktopFolder"):
         key = "NS" + permission + "UsageDescription"
         assert info.get(key), key

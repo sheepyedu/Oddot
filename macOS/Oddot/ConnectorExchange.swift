@@ -137,6 +137,9 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
         return signature
     }
     static func install(_ data:Data,source:ExtraSource,root:URL,signature:String?=nil, market: ConnectorMarket = .oddot)throws {
+        guard ExtraSource.availableDownloads.contains(where: { $0.id == source.id }) else {
+            throw LocalConnector.Problem.invalid
+        }
         guard trusted(data,for:source,signature:signature,market:market) else { throw LocalConnector.Problem.mismatch }
         let folder=source.location(root)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -150,7 +153,8 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
         try data.write(to:source.file(root,"definition.json"),options:.atomic)
     }
     @MainActor func download(_ hub:ConnectorHub, from market: ConnectorMarket = .oddot) async throws->ConnectorInfo {
-        guard valid else{throw LocalConnector.Problem.invalid}
+        guard valid, builtin == nil || ExtraSource.availableDownloads.contains(where: { $0.id == id })
+        else { throw LocalConnector.Problem.invalid }
         let data = try await Self.request("packages/"+id+".json", market: market)
         try Task.checkCancellation()
         return try await importDefinition(data, into: hub, from: market)
@@ -300,7 +304,7 @@ private struct MarketContent: View {
         do {
             let data = try await ExchangePackage.request("index.json", market: market)
             try Task.checkCancellation()
-            items = try ExchangePackage.index(data)
+            items = ExtraSource.availablePackages(try ExchangePackage.index(data))
         } catch {
             if !Task.isCancelled { issue = .catalog }
         }
