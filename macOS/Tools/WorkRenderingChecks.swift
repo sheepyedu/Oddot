@@ -271,6 +271,9 @@ import WebKit
             ("night", AnyView(WorkBubble(row: WorkLine(mine: false, text: sheet), agent: .antigravity)), 625, true),
             ("narrow", AnyView(WorkBubble(row: WorkLine(mine: false, text: stress), agent: .claude)), 444, false),
             ("home", AnyView(ChatEntryView(item: Entry(user: false, text: progress))), 746, false),
+            ("home-deepseek", AnyView(ChatEntryView(item: Entry(user: false,
+                text: "今天的展览准备已经完成两项。\n\n- 确认了展柜尺寸和展品顺序。\n- 整理了第一版导览手册。\n\n明天上午还需要和场馆核对布展时间。", provider: "deepseek", model: "private-model",
+                providerDestination: "配置名称 · private.example.invalid · private-model"))), 465, true),
             ("home-small", AnyView(ChatEntryView(item: Entry(user: false, text: progress))), 465, true),
             ("console", AnyView(WorkConsoleReply(source: progress, english: false)), 746, false),
             (

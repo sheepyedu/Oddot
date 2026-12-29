@@ -10,6 +10,31 @@ struct TodoDesk: View {
         TodoWorkspace(planner: app.planner, index: TodoInspectionIndex(desk: app.desk, records: memories.allRecords))
     }
 }
+// A displayed action can represent several reminders. The projected row may
+// stay identical when a different member changes while the alert is open.
+struct TodoRemoval: Equatable {
+    let item: JournalTodo
+    private let members: [JournalTodo]
+    private let pairs: [TaskPair]
+    private let tasks: [MemoryRecord]
+
+    init(_ item: JournalTodo, desk: PersonalDesk, records: [MemoryRecord]) {
+        self.item = item
+        members = desk.todos.filter { $0.id == item.id || (item.actionGroup != nil && $0.actionGroup == item.actionGroup) }
+        let ids = Set(members.map(\.id))
+        pairs = (desk.taskPairs ?? []).filter { ids.contains($0.todo) }
+        let owners = Set(pairs.map(\.task))
+        tasks = records.filter { owners.contains($0.id) }
+    }
+
+    func isCurrent(in desk: PersonalDesk, records: [MemoryRecord]) -> Bool {
+        guard self == Self(item, desk: desk, records: records),
+              members.contains(where: { $0.id == item.id && $0.actionGroup == item.actionGroup }) else { return false }
+        let visible = Set(desk.chatTodos(in: records).map(\.id))
+        return members.allSatisfy { visible.contains($0.id) }
+    }
+}
+
 private struct TodoWorkspace: View {
     @ObservedObject var planner:TodoPlanner
     let index: TodoInspectionIndex
@@ -17,7 +42,7 @@ private struct TodoWorkspace: View {
     @EnvironmentObject private var memories: MemoryStore
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var filter = 0
-    @State private var deleting: JournalTodo?
+    @State private var deleting: TodoRemoval?
     @State private var day = Date()
     @State private var listRequest = 0
     @State private var selection: TodoSelection?
@@ -96,11 +121,17 @@ private struct TodoWorkspace: View {
         .alert(
             app.t("删除这项待办？", "Delete this to-do?"),
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting
-        ) { item in
+        ) { request in
             Button(app.t("取消", "Cancel"), role: .cancel) {}
             Button(app.t("删除", "Delete"), role: .destructive) {
-                guard !app.memoryReadOnly, item.privateTaskID == nil, live(item) != nil else { return }
-                app.discardTodo(item)
+                guard !app.memoryReadOnly, live(request.item) != nil else { return }
+                guard request.isCurrent(in: app.desk, records: memories.allRecords),
+                      !app.storageProblem, !memories.error, memories.matchesSavedLibrary(),
+                      AssistantEdits.matchesSavedDesk(app) else {
+                    app.flash(app.t("待办或关联任务已变化，请重新查看。", "The to-do or a linked task changed. Review it again."))
+                    return
+                }
+                app.discardTodo(request.item)
             }
         }
         .onChange(of: app.desk.todos.map(\.id)) { old, new in
@@ -306,7 +337,10 @@ private struct TodoWorkspace: View {
                 }
                 if item.privateTaskID == nil && !app.memoryReadOnly {
                     Divider()
-                    Button(app.t("删除", "Delete"), systemImage: "trash", role: .destructive) { deleting = item }
+                    Button(app.t("删除", "Delete"), systemImage: "trash", role: .destructive) {
+                        guard live(item) != nil else { return }
+                        deleting = TodoRemoval(item, desk: app.desk, records: memories.allRecords)
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis").font(.title3).frame(width: 22, height: 28)
@@ -591,29 +625,104 @@ private struct DispatchPlane: View {
     }
 }
 
+// The sheet can outlive a Dreaming pass or a sync. Keep its opening state
+// separate from the draft and apply only edits to the four visible fields.
+struct TodoEditSession {
+    enum Failure: Error { case changed, storage }
+    let original: JournalTodo
+    let creating: Bool
+    private let owner: UUID?
+
+    init(_ original: JournalTodo, desk: PersonalDesk) {
+        self.original = original
+        owner = desk.taskPairs?.first { $0.todo == original.id }?.task
+        creating = original.privateTaskID == nil && owner == nil &&
+            !desk.todos.contains { $0.id == original.id } &&
+            desk.todoNumbers?.isReserved(original.id) != true
+    }
+
+    @MainActor func save(_ draft: JournalTodo, in app: OddotStore) throws {
+        guard !app.memoryReadOnly, !app.storageProblem, let library = app.assistantLibrary,
+              !library.error, !library.dreamWriting, !DreamTransaction.hasPending(home: app.home),
+              library.matchesSavedLibrary(), AssistantEdits.matchesSavedDesk(app) else { throw Failure.storage }
+        let id = original.id
+        let title = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard draft.id == id, draft.privateTaskID == original.privateTaskID,
+              !title.isEmpty, title.count <= 1600 else { throw Failure.changed }
+        let desk = app.desk
+        var latest: JournalTodo
+        if creating {
+            // An ID reserved for a deleted reminder is never a new reminder.
+            guard !desk.todos.contains(where: { $0.id == id }), desk.todoNumbers?.isReserved(id) != true,
+                  !library.allRecords.contains(where: { $0.id == id || $0.privateReminder?.id == id }),
+                  desk.taskPairs?.contains(where: { $0.todo == id || $0.task == id }) != true
+            else { throw Failure.changed }
+            latest = original
+        } else if let task = original.privateTaskID {
+            // Project the current private task, including its own reminder metadata.
+            // It must never fall through into the shareable desk after deletion.
+            guard id == task, let row = library.records.first(where: { $0.id == task && $0.isPrivate && $0.category == .tasks }),
+                  let current = TaskSync.visible([row], desk, at: Date(), finished: row.state >= 4)
+                    .first(where: { $0.privateTaskID == task }) else { throw Failure.changed }
+            latest = current
+        } else {
+            // Use the actual reminder, not an action group's display-only fields.
+            guard let current = desk.chatTodos(in: library.allRecords).first(where: { $0.id == id }),
+                  current.created == original.created else { throw Failure.changed }
+            let pair = desk.taskPairs?.first { $0.todo == id }
+            guard owner == nil || owner == pair?.task else { throw Failure.changed }
+            latest = current
+            // A paired task may already have changed before the queued sync
+            // publishes its fields to the desk. Do not overwrite such an edit.
+            if let pair, let task = library.records.first(where: { $0.id == pair.task }) {
+                if title != original.text && TodoDiscovery.hash(task.title) != pair.titleHash && title != task.title ||
+                    draft.due != original.due && task.taskDeadline != pair.due && draft.due != task.taskDeadline ||
+                    draft.priority != original.priority && (task.importance == 2) != pair.important && draft.priority != (task.importance == 2) ||
+                    draft.taskDomain != original.taskDomain && task.taskDomain != pair.domain && draft.taskDomain != task.taskDomain {
+                    throw Failure.changed
+                }
+            }
+        }
+        let before = latest
+        func apply<T: Equatable>(_ key: WritableKeyPath<JournalTodo, T>, _ value: T) throws {
+            let prior = original[keyPath: key]
+            guard creating || value != prior else { return }
+            guard latest[keyPath: key] == prior || latest[keyPath: key] == value else { throw Failure.changed }
+            latest[keyPath: key] = value
+        }
+        try apply(\.text, title)
+        try apply(\.priority, draft.priority)
+        try apply(\.due, draft.due)
+        try apply(\.taskDomain, draft.taskDomain)
+        guard creating || latest != before else { return }
+        guard app.persist(latest) else { throw Failure.storage }
+    }
+}
+
 struct TodoEditor: View {
     @EnvironmentObject var app: OddotStore
     @Environment(\.dismiss) var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduced
     @FocusState private var writing: Bool
-    @State private var failed = false
+    @State private var session: TodoEditSession?
+    @State private var failure: TodoEditSession.Failure?
     @State private var fallbackDate: Date?
     @State var item: JournalTodo
     private var title: String { item.text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var valid: Bool { !title.isEmpty && title.count <= 1600 }
     private var tint: Color { item.taskDomain == TopicArea.life.rawValue ? Aizuri.jade : app.accent }
     private func save() {
-        guard !app.memoryReadOnly, valid else { return }
-        var saved = item
-        saved.text = title
-        guard app.persist(saved) else { failed = true; return }
+        guard !app.memoryReadOnly, valid, let session else { return }
+        do { try session.save(item, in: app) }
+        catch let reason as TodoEditSession.Failure { failure = reason; return }
+        catch { failure = .storage; return }
         app.flash(app.t("已保存到待办", "Saved to to-dos"))
         dismiss()
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                SheetHeading(item.privateTaskID != nil || app.desk.todos.contains(where: { $0.id == item.id })
+                SheetHeading(session?.creating == false || item.privateTaskID != nil || app.desk.todos.contains(where: { $0.id == item.id })
                              ? app.t("编辑待办", "Edit to-do") : app.t("新建待办", "New to-do"),
                              "checkmark.circle.fill", tone: tint)
                 Spacer()
@@ -672,8 +781,10 @@ struct TodoEditor: View {
             HStack(spacing: 10) {
                 if app.memoryReadOnly {
                     SheetNote(app.dreamReadOnlyHint)
-                } else if failed {
-                    SheetNote(app.t("保存失败，请检查权限后重试。", "Couldn’t save. Check permissions and try again."), warning: true)
+                } else if failure == .changed {
+                    SheetNote(app.t("待办已变更或移除。请复制草稿后重新打开。", "To-do changed or removed. Copy your draft and reopen."), warning: true)
+                } else if failure == .storage {
+                    SheetNote(app.t("暂时无法保存，请保留草稿后重试。", "Couldn’t save. Keep your draft and retry."), warning: true)
                 } else if title.count > 1600 {
                     SheetNote(app.t("请精简至 1,600 字以内。", "Limit the text to 1,600 characters."), warning: true)
                 }
@@ -687,7 +798,10 @@ struct TodoEditor: View {
             }.sheetControls()
         }
         .padding(22).sheetBounds(width: 488, height: 424).sheetTint(tint)
-        .onAppear { writing = true }
+        .onAppear {
+            if session == nil { session = TodoEditSession(item, desk: app.desk) }
+            writing = true
+        }
     }
 }
 

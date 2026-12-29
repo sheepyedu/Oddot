@@ -181,7 +181,7 @@ struct BriefingRequest: Identifiable {
         autoThrough: Date? = nil, weeklyInput: String? = nil, autoTrace: (() -> DreamTrace?)? = nil,
         afterSave: (() -> Void)? = nil, coverage: DailyReviewCoverage? = nil,
         isFirstEdition: Bool? = nil, revisionCount: Int? = nil, reviewFactDigests: [String]? = nil,
-        canSave: @escaping @MainActor () -> Bool = { true }
+        inputs: DreamInputSnapshot? = nil, canSave: @escaping @MainActor () -> Bool = { true }
     ) {
         let key = request.key
         load(key)
@@ -211,6 +211,7 @@ struct BriefingRequest: Identifiable {
                     try await (generate ?? answer)(request.prompt).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 guard !Task.isCancelled, running[key] == request.id else { return }
+                try inputs?.check()
                 guard canSave(), !result.isEmpty else {
                     issues[key] = .generation
                     return
@@ -231,6 +232,9 @@ struct BriefingRequest: Identifiable {
                     try save(page, to: key)
                     afterSave?()
                 } catch { issues[key] = .write }
+            } catch is DreamInputSnapshot.Changed {
+                // The scheduler will rebuild this automatic report with fresh inputs.
+                return
             } catch {
                 if !Task.isCancelled && running[key] == request.id { issues[key] = .from(error) }
             }

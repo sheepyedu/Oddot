@@ -202,8 +202,8 @@ struct DreamDesk: View {
             DreamIntervalPicker()
             Text(
                 t(
-                    "已授权来源导入新资料后自动整理。「立即整理」也会检查导入来源中遗漏的旧记录。每天 21:30 归纳，22:00 生成复盘，周日和月末进行长期整理。",
-                    "New imports from authorized sources trigger Dreaming. Run now also checks older imports. Daily synthesis starts at 21:30 and review at 22:00. Longer reviews run on Sundays and at month-end."
+                    "新资料按计划整理。单个来源一次新增 1000 条或以上，可选择提前整理。「立即整理」也会补查旧记录。每天 21:30 归纳，22:00 复盘，周日和月末做长期整理。",
+                    "Imports follow the schedule. For 1,000+ new records from one source, you can run early. Run now also checks older imports. Daily summary at 21:30, review at 22:00. Longer reviews on Sundays and at month-end."
                 )
             )
             .font(.callout).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)

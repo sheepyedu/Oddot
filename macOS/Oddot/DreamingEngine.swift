@@ -207,7 +207,8 @@ enum OddotModel {
         }
     }
 
-    func command(_ name: String, args: Object, app: OddotStore, memories: MemoryStore, through: Date? = nil) throws
+    func command(_ name: String, args: Object, app: OddotStore, memories: MemoryStore, through: Date? = nil,
+                 inputs: DreamInputSnapshot? = nil) throws
         -> Object
     {
         guard app.homeAccess == .full else { throw MemoryTools.Issue.unavailable }
@@ -216,7 +217,7 @@ enum OddotModel {
             guard app.homeProviderReady, app.dreamRouteAuthorized else { throw WorkIssue.authorization }
         }
         if name == "review_generate" || name == "review_status" {
-            return try review(name, args, app, memories, through: through)
+            return try review(name, args, app, memories, through: through, inputs: inputs)
         }
         guard ["dream_status", "dream_first"].contains(name) else { throw MemoryTools.Issue.invalidArguments }
         let file = app.home.deletingLastPathComponent().appendingPathComponent("dreaming/initial-v1.json")
@@ -322,7 +323,7 @@ enum OddotModel {
                 try FileManager.default.createDirectory(
                     at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let lock = open(
-                    folder.appendingPathComponent("initial.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+                    folder.appendingPathComponent("initial.lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
                 guard lock >= 0 else { throw MemoryTools.Issue.unavailable }
                 defer { close(lock) }
                 guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
@@ -547,7 +548,7 @@ enum OddotModel {
     func supplement(_ original:DreamEntry,app:OddotStore,library:MemoryStore,scope:Set<String>) async throws {
         let home=app.home, folder=DreamHistory.file(home).deletingLastPathComponent()
         let file=folder.appendingPathComponent("supplement-v1.json")
-        let lock=open(folder.appendingPathComponent("initial.lock").path,O_CREAT | O_RDWR | O_NOFOLLOW,0o600)
+        let lock=open(folder.appendingPathComponent("initial.lock").path,O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,0o600)
         guard lock>=0 else{throw DreamCompletion.Problem.busy}
         defer{close(lock)}
         guard flock(lock,LOCK_EX | LOCK_NB)==0, job==nil else{throw DreamCompletion.Problem.busy}
@@ -559,8 +560,8 @@ enum OddotModel {
               !scope.isEmpty,scope==loadSources().intersection(Set(setup.confirmedIDs ?? [])) else{
             throw MemoryTools.Issue.unavailable
         }
-        try app.beginDreamWrites(library)
-        defer { app.endDreamWrites(library) }
+        guard !app.memoryReadOnly, !library.dreamWriting else { throw DreamTransaction.Failure.busy }
+        let snapshot = DreamInputSnapshot(app, library)
         let root=sourceRoot ?? home.deletingLastPathComponent()
         let project=app.evidenceProject, sessions=sessionRoot
         setup.scopeRevision=DreamSetup.fingerprint(scope,root:home.deletingLastPathComponent())
@@ -580,13 +581,14 @@ enum OddotModel {
         state.unavailable=inputs.unavailable
         state.clipped=inputs.clipped
         state.undated=inputs.undated
-        try await initializeTimeline(&state,file,inputs,setup,history,app,library,selection:scope,repairOf:original.id)
+        try await initializeTimeline(&state,file,inputs,setup,history,app,library,selection:scope,repairOf:original.id,snapshot:snapshot)
     }
 
 
     private func initializeTimeline(
         _ state:inout Checkpoint, _ file:URL, _ inputs:DreamInputBatch, _ setup:DreamSetup,
-        _ history:DreamHistory, _ app:OddotStore, _ library:MemoryStore, selection:Set<String>, repairOf:UUID?=nil
+        _ history:DreamHistory, _ app:OddotStore, _ library:MemoryStore, selection:Set<String>, repairOf:UUID?=nil,
+        snapshot: DreamInputSnapshot? = nil
     ) async throws {
         guard let id=setup.runID, let start=state.fullHistoryStart else { throw MemoryTools.Issue.unavailable }
         let end=state.end, boundary=end.addingTimeInterval(-DreamSetup.span(30))
@@ -601,6 +603,7 @@ enum OddotModel {
         }
         func check() throws {
             try Task.checkCancellation()
+            try snapshot?.check()
             guard authorized() else {throw MemoryTools.Issue.unavailable}
         }
         try check()
@@ -630,6 +633,8 @@ enum OddotModel {
             let writer=FirstBatchWriter(app:app,library:library,run:key,timeline:timeline,history:history,allowed:authorized)
             var pass=DreamPass(app,library,stage:.initial,start:start,end:end,replay:false,rows:[],
                                history:history,indexed:true,excluding:writer.ids,answer:answer,allowed:authorized)
+            writer.inputs = snapshot
+            pass.inputs = snapshot
             let live=FirstDreamActivity(home:home)
             live.writer=writer
             activity=live
@@ -661,6 +666,7 @@ enum OddotModel {
             try check()
             pass=DreamPass(app,library,stage:.initial,start:start,end:end,replay:false,rows:[],
                            history:try DreamHistory.read(home),indexed:true,answer:answer,allowed:authorized)
+            pass.inputs = snapshot
             let cited=Set(writer.items.flatMap(\.refs))
             let coverageTask=Task.detached(priority:.utility) {
                 try timeline.coverage(read:draftRefs,cited:cited)
@@ -854,7 +860,7 @@ enum OddotModel {
         }
         var momentRefs = Set<String>(), momentSources = Set<String>()
         let receipts = history.entries.reversed().filter {
-            $0.end > day && $0.start < end && ($0.end <= end || $0.stage == .increment)
+            ($0.lateDays?.contains(day) == true || ($0.end > day && $0.start < end && ($0.end <= end || $0.stage == .increment)))
                 && $0.stage != .initial && $0.stage != .review && $0.synthesisDeclined != true
         }
         for receipt in receipts {
@@ -918,7 +924,8 @@ enum OddotModel {
             keepPrevious: previous != nil && reduced && !newFacts)
     }
 
-    private func review(_ name: String, _ args: Object, _ app: OddotStore, _ library: MemoryStore, through: Date?)
+    private func review(_ name: String, _ args: Object, _ app: OddotStore, _ library: MemoryStore, through: Date?,
+                        inputs: DreamInputSnapshot?)
         throws -> Object
     {
         let f = DateFormatter()
@@ -963,6 +970,7 @@ enum OddotModel {
                         root: root, sources: sources, start: day, end: end, project: project, sessionRoot: sessionRoot
                     )
                 }.value
+                do { try inputs?.check() } catch { return }
                 guard app.homeAccess == .full, app.dreamAccountStamp == approvedStamp, loadSources() == sources, book.pages[key]?.id == oldPage else {
                     return
                 }
@@ -989,7 +997,7 @@ enum OddotModel {
                     self.book.start(
                         BriefingRequest(key: key, prompt: prompt), autoThrough: through,
                         coverage: input.coverage, isFirstEdition: firstEdition, revisionCount: revisionCount,
-                        reviewFactDigests: input.digests, canSave: permission)
+                        reviewFactDigests: input.digests, inputs: inputs, canSave: permission)
                     return
                 }
                 let task = DreamCompletion(
@@ -1009,14 +1017,14 @@ enum OddotModel {
                 self.book.start(
                     request,
                     generate: { input in
-                        try await task.perform(input, corpus: [], allowed: permission) { body, trace in
+                        try await task.perform(input, corpus: [], inputs: inputs, allowed: permission) { body, trace in
                             self.reviewTraces[key] = trace
                             return body
                         }
                     }, autoThrough: through, autoTrace: { through != nil ? self.reviewTraces[key] : nil },
                     afterSave: { try? task.clearPending() }, coverage: input.coverage,
                     isFirstEdition: firstEdition, revisionCount: revisionCount,
-                    reviewFactDigests: input.digests, canSave: permission)
+                    reviewFactDigests: input.digests, inputs: inputs, canSave: permission)
             }
             response["status"] = "running"
         } else if let id = unchangedReviews[key], id == book.pages[key]?.id {

@@ -14,6 +14,62 @@ import SwiftUI
         let app = OddotStore(dataFolder: root.appendingPathComponent("desktop"))
         let memory = MemoryStore(folder: root.appendingPathComponent("memory"))
         let day = Calendar.current.startOfDay(for: Date()).addingTimeInterval(-86400)
+        precondition(!app.showsFirstDreamShortcut && !app.allowsDreamImportNotice)
+        precondition(DreamImportOffer.threshold == 1_000)
+        let queued = DreamImportOffer(id: "test", source: "calendar", title: "Old title", count: 1_000)
+        var calendar = ConnectorInfo("calendar", "日历", "Calendar", "", "")
+        calendar.connected = true
+        calendar.lastSync = day
+        let history = DreamHistory()
+        precondition(queued.displayTitle(in: [calendar], history: history, english: false) == "日历")
+        precondition(queued.displayTitle(in: [calendar], history: history, english: true) == "Calendar")
+        precondition(queued.displayTitle(in: [], history: history, english: true) == nil)
+        var another = ConnectorInfo("other-calendar", "另一日历", "Another calendar", "", "")
+        another.connected = true
+        another.lastSync = day
+        precondition(queued.displayTitle(in: [another], history: history, english: true) == nil)
+        var consumed = history
+        DreamImports([calendar]).record(in: &consumed, missing: [])
+        precondition(queued.displayTitle(in: [calendar], history: consumed, english: true) == nil)
+        calendar.paused = true
+        precondition(queued.displayTitle(in: [calendar], history: history, english: true) == nil)
+        calendar.paused = false
+        calendar.selected = false
+        precondition(queued.displayTitle(in: [calendar, another], history: history, english: false) == nil)
+        for resuming in [false, true] {
+            let zh = FirstDreamHelp.accessHint(false, resuming: resuming)
+            let en = FirstDreamHelp.accessHint(true, resuming: resuming)
+            precondition(zh.contains("1000") && zh.contains("按计划") && zh.contains("提前整理"))
+            precondition(en.contains("1,000") && en.contains("on schedule") && en.contains("run early"))
+        }
+        for stage in [DreamSetup.Stage.selecting, .deferred, .authorized] {
+            app.firstDream = DreamSetup(stage: stage)
+            precondition(app.showsFirstDreamShortcut && !app.allowsDreamImportNotice)
+        }
+        app.didCompleteFirstDream = true
+        app.firstDream = DreamSetup(stage: .deferred)
+        precondition(!app.showsFirstDreamShortcut && app.needsDreamConfirmation && !app.allowsDreamImportNotice)
+        app.firstDream = DreamSetup(stage: .authorized, days: 30, chosenAt: day)
+        precondition(!app.showsFirstDreamShortcut && app.allowsDreamImportNotice)
+        app.showSettings = true
+        precondition(!app.allowsDreamImportNotice)
+        app.showSettings = false
+        app.editTodo = JournalTodo(text: "Unsent draft")
+        precondition(!app.allowsDreamImportNotice)
+        app.editTodo = nil
+        app.firstReady = true
+        precondition(!app.allowsDreamImportNotice)
+        app.firstReady = false
+        app.pending = UUID()
+        precondition(!app.allowsDreamImportNotice)
+        app.pending = nil
+        precondition(app.allowsDreamImportNotice)
+        for state in [AppUpdater.State.idle, .checking, .current, .failed] {
+            precondition(!state.showsSidebarUpdate)
+        }
+        for state in [AppUpdater.State.available, .downloading, .waiting, .installing] {
+            precondition(state.showsSidebarUpdate)
+        }
         var h = DreamHistory()
         h.initialStart = day.addingTimeInterval(-70 * 86400)
         h.cursor = day.addingTimeInterval(86400)
@@ -53,6 +109,11 @@ import SwiftUI
         for r in MemoryPreview.records(false) { precondition(memory.save(r)) }
         app.account = WorkAccount(signedIn: true)
         app.dreamDay = day
+        // Completed onboarding is the normal state for background work.
+        // A fresh profile would animate its memory tour over the controls.
+        app.tour.begin(.memory)
+        app.tour.end(skipped: true)
+        app.visualStyle = .aizuri
         let window = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         var series = memory.records.filter { $0.category != .people && $0.category != .tasks }
@@ -89,6 +150,7 @@ import SwiftUI
         precondition(onlyClosed.length(2, expanded: false) == 10 && onlyClosed.extra == 11)
         let narrow = TaskSections(tasks.filter { $0.state != 2 }, focused: false)
         precondition(narrow.length(2, expanded: false) == 2)
+        var renderCount = 0
         for (index, width) in [734, 930].enumerated() {
             let dark = index == 0
             app.english = dark
@@ -99,7 +161,7 @@ import SwiftUI
                     rootView: value.padding(.horizontal, 19).padding(.vertical, 12).background(DeskBackground())
                         .environmentObject(app).environmentObject(memory).environment(
                             \.colorScheme, dark ? .dark : .light
-                        ).environment(\.locale, app.locale))
+                        ).environment(\.locale, app.locale).environment(\.oddotStyle, app.visualStyle))
                 window.setContentSize(size)
                 window.contentView = host
                 host.frame = NSRect(origin: .zero, size: size)
@@ -115,6 +177,7 @@ import SwiftUI
                 }
                 try rep.representation(using: .png, properties: [:])!.write(
                     to: out.appendingPathComponent("\(key)-\(width).png"))
+                renderCount += 1
             }
             app.navigate(.page(.memory))
             try await render(MemoryView(), "overview")
@@ -130,8 +193,10 @@ import SwiftUI
                     TopBar().frame(height: TopBar.height)
                     DreamDesk()
                 }, "header")
+            app.didCompleteFirstDream = false
             app.firstDream = DreamSetup(stage: .authorized, days: 30, chosenAt: day)
             try app.beginDreamWrites(memory)
+            precondition(app.showsFirstDreamShortcut && !app.allowsDreamImportNotice)
             app.firstRunning = true
             app.navigate(.page(.memory))
             try await render(
@@ -142,9 +207,19 @@ import SwiftUI
                         MemoryView()
                     }
                 }, "dream-browse")
+            // Exercise the real banner placement rather than only a manual
+            // stack. Keep the same window and show the editable view as well.
+            app.collapsed = true
+            try await render(DeskSurface(), "first-readonly")
+            app.visualStyle = .flow
+            try await render(DeskSurface(), "first-readonly-flow")
             app.firstRunning = false
             app.endDreamWrites(memory)
-            app.collapsed = true
+            app.didCompleteFirstDream = true
+            precondition(!app.showsFirstDreamShortcut && app.allowsDreamImportNotice)
+            try await render(DeskSurface(), "editable-flow")
+            app.visualStyle = .aizuri
+            try await render(DeskSurface(), "editable")
             app.navigate(.page(.oddot))
             app.mode = .dream
             try await render(
@@ -153,9 +228,34 @@ import SwiftUI
                     DreamDesk()
                 }, "dream-compact")
             app.collapsed = false
+            app.navigate(.page(.memory))
+            for style in [OddotStyle.aizuri, .flow] {
+                app.visualStyle = style
+                for en in [false, true] {
+                    app.english = en
+                    let title = dark
+                        ? (en ? "Remote Codex · Very long project workspace name" : "远程 Codex · 名称很长的项目工作区")
+                        : "Gmail"
+                    let offer = DreamImportOffer(id: "fixture", source: dark ? "remote-codex" : "gmail",
+                                                 title: title, count: dark ? 152_041 : 2_480)
+                    let cardWidth: CGFloat = dark ? 304 : 388
+                    let card = DreamImportOfferCard(offer: offer, source: title, english: en) { _ in
+                        preconditionFailure("Rendering cannot accept or dismiss an import")
+                    }.frame(width: cardWidth)
+                    let probe = NSHostingView(rootView: card.environment(\.oddotStyle, style)
+                        .environment(\.locale, app.locale).environment(\.colorScheme, dark ? .dark : .light))
+                    let fit = probe.fittingSize
+                    precondition(fit.width == cardWidth && fit.height > 90 && fit.height < 270, "import card \(fit)")
+                    try await render(DeskSurface().overlay(alignment: .topTrailing) {
+                        card.padding(.top, 66).padding(.horizontal, 16)
+                    }, "import-\(style.rawValue)-\(en ? "en" : "zh")")
+                }
+            }
+            app.visualStyle = .aizuri
         }
+        precondition(renderCount == 30)
         print(
-            "PASS: 14 native layouts including read-only Dreaming and compact controls, 33 people, 25 tasks, collapsed and expanded lane bounds, header and local-day counting."
+            "PASS: 30 native layouts including bilingual import offers, both styles of first-pass read-only and editable memory, compact controls, 33 people, 25 tasks, collapsed and expanded lane bounds, header and local-day counting."
         )
     }
 }

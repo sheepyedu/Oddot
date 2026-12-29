@@ -18,9 +18,9 @@ struct DreamButton: View {
     private var active: Bool { runtime.running != nil || app.memoryReadOnly }
     private var title: String {
         if app.needsFirstDream { return app.t("首次 Dream", "First Dream") }
-        if active { return app.t("整理中", "Dreaming…") }
-        if runtime.paused { return app.t("已暂停", "Paused") }
-        return "Dreaming"
+        if active { return app.t("首次整理中", "First Dream…") }
+        if runtime.paused { return app.t("首次整理已暂停", "First Dream paused") }
+        return app.t("首次 Dream", "First Dream")
     }
 
     var body: some View {
@@ -36,7 +36,7 @@ struct DreamButton: View {
                         Image(systemName: runtime.paused ? "moon.zzz.fill" : "moon.stars.fill")
                     }
                     if !compact {
-                        Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                        Text(title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 0)
                         if app.needsFirstDream { Image(systemName: "chevron.right").font(.caption) }
                     }
@@ -252,7 +252,8 @@ struct FirstDreamPanel: View {
                     FirstDreamHelp.estimate(true)), systemImage: "clock"
             ).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
         }
-        Label(t("整理期间可继续浏览和使用 Work，记忆和待办暂时只读。此后导入新资料会自动整理。", "Browse and use Work while memories and to-dos are read-only. New imports trigger Dreaming automatically."), systemImage: "macwindow")
+        Label(FirstDreamHelp.accessHint(app.english, resuming: app.didCompleteFirstDream), systemImage: "macwindow")
+            .fixedSize(horizontal: false, vertical: true)
         Text(
             app.homeProviderDestination + "  ·  "
                 + selected.map { $0.title(app.english) }.joined(separator: " · ")
@@ -323,13 +324,15 @@ struct FirstDreamStatus: View {
     @ObservedObject var runtime = DreamRuntime.shared
     @State private var info: DreamingEngine.FirstProgress?
     var body: some View {
-        FirstDreamCaption(info: info, english: app.english, paused: runtime.paused) {
-            runtime.setPaused(!runtime.paused, app: app)
-        }
-        .task {
-            while !Task.isCancelled {
-                info = try? runtime.engine.firstProgress(app.home)
-                try? await Task.sleep(for: .seconds(1))
+        if app.showsFirstDreamShortcut {
+            FirstDreamCaption(info: info, english: app.english, paused: runtime.paused) {
+                runtime.setPaused(!runtime.paused, app: app)
+            }
+            .task {
+                while !Task.isCancelled {
+                    info = try? runtime.engine.firstProgress(app.home)
+                    try? await Task.sleep(for: .seconds(1))
+                }
             }
         }
     }
@@ -337,6 +340,20 @@ struct FirstDreamStatus: View {
 
 struct FirstDreamHelp:View {
     let english:Bool
+    static func accessHint(_ en: Bool, resuming: Bool) -> String {
+        let threshold = DreamImportOffer.threshold
+        if en {
+            let access = resuming
+                ? "You can chat, use Work and edit memories and to-dos during updates."
+                : "During the first pass, memories and to-dos are read-only. You can still browse and use Work."
+            let count = threshold.formatted(.number.locale(Locale(identifier: "en_US")))
+            return access + " New records are organized on schedule. With \(count)+ new records from one source in a single import, you can run early."
+        }
+        let access = resuming
+            ? "增量整理期间可继续聊天、使用 Work、编辑记忆和待办。"
+            : "首次整理期间，记忆和待办暂时只读。你可以继续浏览和使用 Work。"
+        return access + "后续按计划自动整理。单个来源一次新增 \(threshold) 条或以上，可选择提前整理。"
+    }
     static func estimate(_ en:Bool)->String {
         en ? "Oddot will notify you when First Dreaming finishes. For 150,000 records, the estimate is about 20 minutes and 1% of the weekly GPT Pro 100 allowance. Actual time and usage vary." :
             "首次 Dreaming 完成后，奇异点会通知你。预计用时 20 分钟左右，消耗约 1% 的 GPT Pro 100 周额度（以 15 万条数据计算）。实际耗时和用量会有差异。"

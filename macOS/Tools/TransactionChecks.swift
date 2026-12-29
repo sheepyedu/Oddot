@@ -141,6 +141,10 @@ import Foundation
                 precondition(restored.feedback.count == count && restored.feedback["next"] == "applied")
                 precondition(!fm.fileExists(atPath: journal.path))
             }
+            try linkedTaskRemoval(base.appendingPathComponent("remove-task"), interrupt: false)
+            try linkedTaskRemoval(base.appendingPathComponent("remove-recovery"), interrupt: true)
+            try linkedTaskRemoval(base.appendingPathComponent("remove-private"), interrupt: false, privateOwner: true)
+            print("PASS linked task removal, stale prompts, grouped reminders, activity and recovery")
             try taskMirrors(base.appendingPathComponent("mirrors"))
             for i in 0...1 { try interruptedTasks(base.appendingPathComponent("tasks-\(i)"), after: i) }
             print("PASS task transactions, history isolation, private mirrors, interrupted sync and batch recovery")
@@ -161,6 +165,67 @@ import Foundation
                 try work()
                 preconditionFailure("Expected transaction failure: \(reason)")
             } catch let failure as DreamTransaction.Failure where failure == reason {}
+        }
+
+        private static func linkedTaskRemoval(_ base: URL, interrupt: Bool, privateOwner: Bool = false) throws {
+            let home = base.appendingPathComponent("desktop")
+            let folder = base.appendingPathComponent("memory")
+            let app = OddotStore(dataFolder: home)
+            let store = MemoryStore(folder: folder)
+            app.assistantLibrary = store
+            app.homeAccess = .selected
+            try DreamHistory().save(home)
+            let history = try Data(contentsOf: DreamHistory.file(home))
+            let group = UUID()
+            let todo = JournalTodo(text: "Delete just this task", actionGroup: group)
+            let other = JournalTodo(text: "Another action", actionGroup: group)
+            var first = TaskSync.mirror(todo, id: UUID())
+            first.isPrivate = privateOwner
+            let second = TaskSync.mirror(other, id: UUID())
+            let project = MemoryRecord(title: "Project", body: "Keep", category: .projects, links: [first.id, second.id])
+            precondition(store.save(first) && store.save(second) && store.save(project))
+            let expected = store.records.first { $0.id == first.id }!
+            let pair = TaskPair(expected, todo: todo.id, fromTodo: privateOwner)
+            let keep = TaskPair(second, todo: other.id, fromTodo: false)
+            app.desk.todos = [todo, other]
+            app.desk.taskPairs = [pair, keep]
+            let otherNumber = app.desk.todoNumber(other.id)
+            let remove = { try DreamTransaction.removeLinkedTask(expected, todo: todo, app: app, library: store) }
+            if interrupt {
+                DreamTransaction.interruptAfterFile = 0
+                defer { DreamTransaction.interruptAfterFile = nil }
+                try reject(.storage, remove)
+                DreamTransaction.interruptAfterFile = nil
+                precondition(DreamTransaction.hasPending(home: home))
+                try DreamTransaction.recover(home: home)
+                try DreamTransaction.recover(home: home)
+            } else {
+                app.desk.todos[0].priority.toggle()
+                try reject(.conflict, remove)
+                app.desk.todos[0] = todo
+                app.desk.taskPairs?.append(TaskPair(second, todo: todo.id, fromTodo: false))
+                try reject(.conflict, remove)
+                app.desk.taskPairs = [pair, keep]
+                var changed = expected
+                changed.body = "Edited after the alert opened"
+                precondition(store.save(changed))
+                try reject(.conflict, remove)
+                let current = store.records.first { $0.id == first.id }!
+                precondition(current.body == changed.body && app.desk.todos == [todo, other])
+                try DreamTransaction.removeLinkedTask(current, todo: todo, app: app, library: store)
+                precondition(app.desk.todos == [other] && !store.allRecords.contains { $0.id == first.id })
+            }
+            let reopened = OddotStore(dataFolder: home)
+            let records = MemoryStore(folder: folder).allRecords
+            let activity = reopened.desk.activity ?? []
+            precondition(reopened.desk.todos == [other] && reopened.desk.taskPairs == [keep])
+            precondition(otherNumber != nil && reopened.desk.todoNumber(other.id) == otherNumber)
+            precondition(records.count == 2 && records.contains { $0.id == second.id })
+            precondition(records.first { $0.id == project.id }?.links == [second.id])
+            precondition(activity.filter { $0.target == first.id && $0.area == "memory" && !$0.viaAssistant }.count == (privateOwner ? 0 : 1))
+            precondition(activity.filter { $0.target == todo.id && $0.area == "todo" }.count == (privateOwner ? 0 : 1))
+            let after = try Data(contentsOf: DreamHistory.file(home))
+            precondition(history == after && !DreamTransaction.hasPending(home: home))
         }
 
         private static func taskMirrors(_ base: URL) throws {

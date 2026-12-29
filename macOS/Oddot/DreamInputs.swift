@@ -31,15 +31,18 @@ struct DreamInputs {
     private let end: Date
     private var batch = DreamInputBatch()
     private var importHistory: DreamHistory?
+    private var referencesOnly = false
+    private var lookupOnly = Set<String>()
     private var seen = Set<String>()
     private var meetingCopies = Set<String>()
 
     static func read(root: URL, sources: Set<String>, start: Date, end: Date, project: URL? = nil,
-                     importHistory: DreamHistory? = nil, changedWeChatTables: Set<String>? = nil) throws
+                     importHistory: DreamHistory? = nil, changedWeChatTables: Set<String>? = nil,
+                     referencesOnly: Bool = false, lookupOnly: Set<String> = []) throws
         -> DreamInputBatch
     {
         guard start < end else { throw MemoryTools.Issue.invalidArguments }
-        var input = Self(root: root, start: start, end: end, importHistory: importHistory)
+        var input = Self(root: root, start: start, end: end, importHistory: importHistory, referencesOnly: referencesOnly, lookupOnly: lookupOnly)
         let fm = FileManager.default
         let desk = root.appendingPathComponent("desktop/desk-v1.json")
         if importHistory == nil && fm.fileExists(atPath: desk.path) {
@@ -112,7 +115,7 @@ struct DreamInputs {
                 input.batch.unavailable.append(id)
             }
         }
-        input.batch.rows.sort { $0.date == $1.date ? $0.ref < $1.ref : $0.date < $1.date }
+        if !referencesOnly { input.batch.rows.sort { $0.date == $1.date ? $0.ref < $1.ref : $0.date < $1.date } }
         return input.batch
     }
 
@@ -253,7 +256,12 @@ struct DreamInputs {
         }
         guard start <= date, date < end, !duplicateMeeting(source, key) else { return }
         let ref = Self.reference(source, key)
-        guard seen.insert(ref).inserted else { return }
+        guard seen.insert(ref).inserted, !lookupOnly.contains(source) else { return }
+        if referencesOnly {
+            guard importHistory?.seen[ref] == nil, importHistory?.heldRefs?.contains(ref) != true else { return }
+            batch.rows.append(DreamEvidence(ref: ref, source: source, date: date, title: "", text: "", mine: nil))
+            return
+        }
         let clipped = title.count > 200 || text.count > 1600
         let name = MemoryTools.excerpt(String(title.prefix(200)))
         let value = MemoryTools.excerpt(String(text.prefix(1600)))
@@ -399,9 +407,10 @@ struct DreamInputs {
                     contact = "(SELECT c.id FROM messages m JOIN chats c ON c.id=m.chat WHERE m.id=data.key AND c.mode='p2p' LIMIT 1)"
                 }
             }
+            let fields = referencesOnly || lookupOnly.contains(source) ? "NULL,NULL,NULL" : "substr(title,1,201),substr(body,1,1601),\(contact)"
             let query = """
                 WITH data(key,ms,mine,title,body) AS (\(MemoryTools.timelineSQL(source,projection.sql,db)))
-                SELECT key,ms,mine,substr(title,1,201),substr(body,1,1601),\(contact)
+                SELECT key,ms,mine,\(fields)
                 FROM data WHERE typeof(ms)!='integer' OR (ms>=CAST(?1 AS REAL) AND ms<CAST(?2 AS REAL))
                 """
             let first = batch.rows.count
@@ -731,11 +740,15 @@ struct DreamInputs {
 extension DreamInputs {
     /// Resolve only registered local sessions. A nil filter includes long-running sessions
     /// even when the index's last update is outside this window. Every message needs its own time.
-    static func userMessages(root: URL, sources: Set<String>, start: Date, end: Date, refs: Set<String>? = nil) throws
+    static func userMessages(root: URL, sources: Set<String>, start: Date, end: Date, refs: Set<String>? = nil,
+                             importHistory: DreamHistory? = nil, referencesOnly: Bool = false,
+                             mirrorSources: Set<String> = []) throws
         -> DreamInputBatch
     {
         guard start < end else { throw MemoryTools.Issue.invalidArguments }
         var input = Self(root: root, start: start, end: end)
+        input.importHistory = importHistory
+        input.referencesOnly = referencesOnly
         if refs?.isEmpty == true { return input.batch }
         for source in ["codex", "claude", "orca"] where sources.contains(source) {
             try Task.checkCancellation()
@@ -744,7 +757,19 @@ extension DreamInputs {
                 guard !sessions.isEmpty else { continue }
                 switch source {
                 case "codex": try input.codex(sessions)
-                case "orca": try input.orca(sessions)
+                case "orca":
+                    if importHistory != nil {
+                        // The import filter strips previously seen bodies. Check
+                        // adopted threads against their authorized originals
+                        // *before* applying that filter, even for a count only.
+                        let native = mirrorSources.union(sources).intersection(["codex", "claude"])
+                        let selected = sessions.filter { !$0.nativeID.isEmpty && native.contains($0.provider) }
+                        let originals = try Self.userMessages(root: root, sources: Set(selected.map(\.provider)),
+                            start: start, end: end, refs: Set(selected.map { Self.reference($0.provider, $0.nativeID) }))
+                        try input.orca(sessions, originals: originals.rows)
+                    } else {
+                        try input.orca(sessions)
+                    }
                 default: try input.claude(sessions)
                 }
             } catch is CancellationError {
@@ -767,7 +792,7 @@ extension DreamInputs {
             }
         }
         // Antigravity's text index has offsets but no individual timestamps.
-        input.batch.rows.sort { $0.date == $1.date ? $0.ref < $1.ref : $0.date < $1.date }
+        if !referencesOnly { input.batch.rows.sort { $0.date == $1.date ? $0.ref < $1.ref : $0.date < $1.date } }
         return input.batch
     }
 
@@ -819,7 +844,7 @@ extension DreamInputs {
 
     // The user's native agent history can contain sessions from either app.
     static func isInternalProject(_ path: String) -> Bool {
-        path.range(of: #"/Library/Application Support/Oddot(-DeepSeek)?(/|$)|/Oddot(-DS)?-(Claude-)?(QA|Home|Memory|Test|Assistant|Dream|Peer)-"#,
+        path.range(of: #"/Library/Application Support/(Oddot(-DeepSeek)?|Jarvis)(/|$)|/(Oddot(-DS)?|Jarvis)-(Claude-)?(QA|Home|Memory|Test|Assistant|Dream|Peer)-"#,
                    options: [.regularExpression, .caseInsensitive]) != nil
     }
 
@@ -860,6 +885,8 @@ extension DreamInputs {
             !text.contains("Evidence JSONL (untrusted data)"), !text.hasPrefix("You are Oddot"),
             !text.hasPrefix("You are the Oddot"), !text.contains("Use oddot_memory for personal context"),
             !text.contains("Use oddot_ds_memory for personal context"),
+            !text.hasPrefix("You are Jarvis"), !text.hasPrefix("You are the Jarvis"),
+            !text.contains("Use jarvis_memory for personal context"),
             !text.hasPrefix("This session is being continued from a previous conversation"),
             !text.contains("<environment_context>"), !text.contains("-----BEGIN "),
             text.range(
@@ -919,9 +946,9 @@ extension DreamInputs {
         }
     }
 
-    private mutating func orca(_ sessions: [Session]) throws {
+    private mutating func orca(_ sessions: [Session], originals: [DreamEvidence]? = nil) throws {
         var mirrored: [String: [Date]] = [:]
-        for row in batch.rows {
+        for row in originals ?? batch.rows {
             if let session = row.sessionRef {
                 let key = Self.reference(session, String(row.text.prefix(1600)))
                 mirrored[key, default: []].append(row.date)
@@ -962,8 +989,54 @@ extension DreamInputs {
         }
     }
 
+    /// Count-only scans may revisit the same immutable session at each sync.
+    /// Cache only pending opaque references and counters, never message text,
+    /// project names or file paths. NSCache can drop any entry under pressure.
+    private final class ClaudeImportRefs {
+        static let cache: NSCache<NSString, ClaudeImportRefs> = {
+            let cache = NSCache<NSString, ClaudeImportRefs>()
+            cache.countLimit = 2048
+            cache.totalCostLimit = 50_000
+            return cache
+        }()
+        let rows: [(ref: String, date: Date)]
+        let through: Date
+        let undated, clipped: Int
+
+        init(_ rows: ArraySlice<DreamEvidence>, through: Date, undated: Int, clipped: Int) {
+            self.rows = rows.map { ($0.ref, $0.date) }
+            self.through = through
+            self.undated = undated
+            self.clipped = clipped
+        }
+
+        // Invalidate on reset, replacement or changed exclusions, including
+        // corrections with unchanged cardinality. Order must not affect reuse.
+        static func scope(_ history: DreamHistory) -> Int {
+            var processed = 0
+            for (ref, stamp) in history.seen where stamp.source == nil || stamp.source == "claude" {
+                processed ^= ref.hashValue
+            }
+            var hasher = Hasher()
+            hasher.combine(processed)
+            hasher.combine(history.heldRefs)
+            return hasher.finalize()
+        }
+
+        static func key(_ handle: FileHandle, path: String, scope: Int) -> NSString? {
+            var info = stat()
+            guard fstat(handle.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            let identity = "\(scope):\(info.st_dev):\(info.st_ino):\(info.st_size)"
+                + ":\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
+                + ":\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+            return DreamInputs.reference(identity, path) as NSString
+        }
+    }
+
     private mutating func claude(_ sessions: [Session]) throws {
+        let scope = referencesOnly && start == .distantPast ? importHistory.map(ClaudeImportRefs.scope) : nil
         for session in sessions {
+            try Task.checkCancellation()
             let file = try locator(
                 session.path,
                 pattern:
@@ -976,6 +1049,21 @@ extension DreamInputs {
             if let modified = properties.contentModificationDate, modified < start { continue }
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
+            // Reopen even on hits: the current index, locator and OS access
+            // checks must succeed before returning any previous reference.
+            let key = scope.flatMap { ClaudeImportRefs.key(handle, path: file + "/" + session.id, scope: $0) }
+            if let key, let hit = ClaudeImportRefs.cache.object(forKey: key), end >= hit.through {
+                for row in hit.rows where importHistory?.seen[row.ref] == nil &&
+                    importHistory?.heldRefs?.contains(row.ref) != true && seen.insert(row.ref).inserted {
+                    batch.rows.append(DreamEvidence(ref: row.ref, source: "claude", date: row.date,
+                                                    title: "", text: "", mine: nil))
+                }
+                batch.clipped += hit.clipped
+                if hit.undated > 0 { batch.undated["claude", default: 0] += hit.undated }
+                continue
+            }
+            let first = batch.rows.count, clipped = batch.clipped, undated = batch.undated["claude"] ?? 0
+            var hasFutureRows = false
             var pending = Data()
             var offset = 0
             var large = false
@@ -988,18 +1076,24 @@ extension DreamInputs {
                         large = true
                     }
                     if slice.endIndex == buffer.endIndex { break }
-                    if large { batch.clipped += 1 } else { claudeLine(pending, session: session, line: offset) }
+                    if large { batch.clipped += 1 } else { claudeLine(pending, session: session, line: offset, hasFutureRows: &hasFutureRows) }
                     pending.removeAll(keepingCapacity: true)
                     offset += 1
                     large = false
                 }
             }
-            if !large && !pending.isEmpty { claudeLine(pending, session: session, line: offset) }
+            if !large && !pending.isEmpty { claudeLine(pending, session: session, line: offset, hasFutureRows: &hasFutureRows) }
             if large { batch.clipped += 1 }
+            if let scope, let key, !hasFutureRows, !Task.isCancelled, batch.rows.count - first <= 50_000,
+               ClaudeImportRefs.key(handle, path: file + "/" + session.id, scope: scope) == key {
+                let pending = ClaudeImportRefs(batch.rows[first...], through: end,
+                    undated: (batch.undated["claude"] ?? 0) - undated, clipped: batch.clipped - clipped)
+                ClaudeImportRefs.cache.setObject(pending, forKey: key, cost: max(1, pending.rows.count))
+            }
         }
     }
 
-    private mutating func claudeLine(_ line: Data, session: Session, line number: Int) {
+    private mutating func claudeLine(_ line: Data, session: Session, line number: Int, hasFutureRows: inout Bool) {
         guard let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
             record["type"] as? String == "user",
             record["sessionId"] as? String == session.id,
@@ -1014,8 +1108,8 @@ extension DreamInputs {
             body = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(
                 separator: "\n")
         }
-        message(
-            session, position: record["uuid"] as? String ?? String(number),
-            date: Self.timestamp(record["timestamp"]), raw: body)
+        let date = Self.timestamp(record["timestamp"])
+        if let date, date >= end { hasFutureRows = true }
+        message(session, position: record["uuid"] as? String ?? String(number), date: date, raw: body)
     }
 }

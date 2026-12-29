@@ -295,8 +295,8 @@ struct PersonalDesk: Codable {
     var initialPermissionOffer = false
     @Published var firstPanel:FirstPanel?
     @Published var firstRunning = false
-    // Live writers are suspended only for the duration of an actual pass.
-    // DreamTransaction writes to its own staged stores, then adopts the result.
+    // Only the first import suspends interactive writers. Later passes validate
+    // their input snapshot and serialize just the actual transaction.
     @Published private(set) var memoryReadOnly = false
 
     func beginDreamWrites(_ library: MemoryStore) throws {
@@ -312,7 +312,7 @@ struct PersonalDesk: Codable {
     }
 
     var dreamReadOnlyHint: String {
-        t("整理中，记忆和待办暂时只读。可继续浏览和搜索。", "Dreaming · Memories and to-dos are read-only. You can browse and search.")
+        t("首次整理中，记忆和待办暂时只读。可继续浏览和搜索。", "First Dream · Memories and to-dos are read-only. You can browse and search.")
     }
     @Published var firstReady = false
     var firstSelection = Set<String>()

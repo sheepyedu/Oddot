@@ -28,7 +28,7 @@ import SQLite3
         precondition(timed && source.receipt(root)?.count == 2 && source.receipt(root)?.wechatScope == allow)
         let app = OddotStore(dataFolder: root.appendingPathComponent("desktop"))
         let memory = MemoryStore(folder: root.appendingPathComponent("memory"))
-        let clock = Calendar.current.date(from: DateComponents(year: 2026, month: 8, day: 12, hour: 10))!
+        var clock = Calendar.current.date(from: DateComponents(year: 2026, month: 8, day: 12, hour: 10))!
         var ledger = DreamHistory()
         ledger.initialStart = clock.addingTimeInterval(-3600)
         ledger.cursor = clock
@@ -41,6 +41,8 @@ import SQLite3
         })
         let runtime = DreamRuntime(engine: engine)
         let imported = DreamImports([source.item(root)])
+        guard let due = ledger.nextTrigger else { preconditionFailure("missing export window") }
+        clock = due
         try await runtime.advance(to: clock, app: app, library: memory, imports: imported)
         precondition(calls == 1 && runtime.history.seen.values.filter { $0.source == source.id }.count == 2)
         precondition(runtime.history.pendingCount == 0 && imported.changes(since: runtime.history).isEmpty)
@@ -188,8 +190,8 @@ import SQLite3
         precondition(restored.count == rows.count)
         print("PASS WeChat conversation list, allow/block rules, types, empty scope, invalid rules and filtered reads")
 
-        // The newest text and last_ok are unchanged. Only a historical import
-        // inside the selected conversation may wake the scheduler.
+        // The newest text and last_ok are unchanged. Only an import inside
+        // the selected conversation should change the local revision.
         try hub.setWeChatScope(WeChatImportScope(mode: .allow, peers: ["p1"]))
         try await wait(hub)
         let before = DreamImports(hub.items)
@@ -247,15 +249,21 @@ import SQLite3
         var selected = Set<String>()
         var imported = 0
         var cancel = false
+        var editDuringImport = false
         var runtime: DreamRuntime!
         let book = BriefingStore { _ in "Synthetic review" }
         let engine = DreamingEngine(book: book, clock: { clock }, sources: { selected }, initialDays: 7,
             answer: { prompt in
-                precondition(app.memoryReadOnly && library.dreamWriting && app.dreamSafeAccess == .memory)
-                precondition(!library.save(record) && !library.remove(record.id) && !library.error)
-                precondition(!app.persist(JournalTodo(text: "blocked")))
-                app.discardTodo(todo)
-                precondition(app.desk.todos.contains { $0.id == todo.id })
+                if runtime == nil {
+                    precondition(app.memoryReadOnly && library.dreamWriting && app.dreamSafeAccess == .memory)
+                    precondition(!library.save(record) && !library.remove(record.id) && !library.error)
+                    precondition(!app.persist(JournalTodo(text: "blocked")))
+                    app.discardTodo(todo)
+                    precondition(app.desk.todos.contains { $0.id == todo.id })
+                } else {
+                    precondition(!app.memoryReadOnly && !library.dreamWriting && app.dreamSafeAccess == .full)
+                    precondition(prompt.contains("· late ·"), "only historical material is pending")
+                }
                 app.navigate(.page(.memory))
                 precondition(app.section == .memory && library.matching("before").count == 1)
                 app.navigate(.page(.work))
@@ -263,7 +271,7 @@ import SQLite3
                 if prompt.contains("· late ·") {
                     imported += 1
                     if imported == 1 {
-                        // Two arrivals while the model works become one follow-up.
+                        // Two arrivals while the model works wait for the next clock window.
                         for id in [12, 13] {
                             try add(id)
                             await hub.refreshAndWait()
@@ -271,6 +279,12 @@ import SQLite3
                         }
                     }
                     if cancel { runtime.setPaused(true, app: app) }
+                    if editDuringImport {
+                        editDuringImport = false
+                        var edited = todo
+                        edited.priority = true
+                        precondition(app.persist(edited))
+                    }
                 }
                 return #"{"summary":"ok","edits":[]}"#
             })
@@ -278,6 +292,33 @@ import SQLite3
             for _ in 0..<500 where runtime.busy { try await Task.sleep(for: .milliseconds(20)) }
             precondition(!runtime.busy && !app.memoryReadOnly && !library.dreamWriting,
                          "stage \(runtime.running ?? "-") calls \(imported) issue \(runtime.issue ?? "-")")
+        }
+        func refreshBeforeDeadline(calls: Int, pending: Int, deadline: Date) async throws {
+            precondition(clock < deadline)
+            let cursor = runtime.history.cursor
+            let anchor = runtime.history.manualAnchor
+            for _ in 0..<3 {
+                await hub.refreshAndWait()
+                runtime.tick(app: app, memories: library)
+                precondition(!runtime.busy && runtime.importOffer == nil && imported == calls)
+            }
+            // The local inspection runs independently of the model. Wait for
+            // its persisted receipt so a missing inspection cannot pass as quiet.
+            guard let revision = DreamImports(hub.items).revisions["wechat"] else {
+                preconditionFailure("missing selected snapshot revision")
+            }
+            for _ in 0..<500 {
+                if let state = try DreamImportMonitor.read(app.home).sources["wechat"], state.revision == revision {
+                    precondition(state.pending.count == pending)
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let inspected = try DreamImportMonitor.read(app.home).sources["wechat"]
+            precondition(inspected?.revision == revision && inspected?.pending.count == pending)
+            precondition(!runtime.busy && runtime.importOffer == nil && imported == calls
+                && runtime.history.cursor == cursor && runtime.history.manualAnchor == anchor
+                && runtime.nextTrigger == deadline && DreamImports(hub.items).changes(since: runtime.history).contains("wechat"))
         }
         // Finish a first run without WeChat, then authorize its existing snapshot.
         _ = try engine.command("dream_first", args: [:], app: app, memories: library)
@@ -291,7 +332,25 @@ import SQLite3
         engine.sourceRoot = root
         selected = ["wechat"]
         runtime = DreamRuntime(engine: engine, hub: hub)
-        clock.addTimeInterval(1)
+        runtime.load(app)
+        guard let firstDue = runtime.nextTrigger else { preconditionFailure("missing first interval") }
+        clock = firstDue.addingTimeInterval(-1)
+        try await refreshBeforeDeadline(calls: 0, pending: 4, deadline: firstDue)
+        clock = firstDue
+        runtime.tick(app: app, memories: library)
+        try await settle()
+        let firstWindow = runtime.history.seen.values.filter { $0.source == "wechat" }
+        precondition(firstWindow.count == 4 && imported == 1 && runtime.issue == nil)
+        precondition(firstWindow.filter { $0.at.timeIntervalSince1970 <= Double(historical) }.count == 1)
+        precondition(runtime.history.manualAnchor == nil && runtime.history.cursor == firstDue)
+        // Records 12 and 13 arrived after this input snapshot. Neither the
+        // completion callback nor later connector refreshes may submit them.
+        guard let secondDue = runtime.nextTrigger, secondDue > firstDue else {
+            preconditionFailure("missing second interval")
+        }
+        clock = secondDue.addingTimeInterval(-1)
+        try await refreshBeforeDeadline(calls: 1, pending: 2, deadline: secondDue)
+        clock = secondDue
         runtime.tick(app: app, memories: library)
         try await settle()
         let organized = runtime.history.seen.values.filter { $0.source == "wechat" }
@@ -305,10 +364,16 @@ import SQLite3
         runtime = DreamRuntime(engine: engine, hub: hub)
         runtime.tick(app: app, memories: library)
         try await settle()
+        precondition(imported == 2 && runtime.history.cursor == secondDue)
+        // Move the next deadline off the even-hour schedule with an explicit scan.
+        clock.addTimeInterval(17 * 60)
         runtime.runNow(app: app, memories: library)
         try await settle()
         precondition(imported == 2 && runtime.history.manualAnchor == clock)
         let anchor = runtime.history.manualAnchor
+        guard let anchoredDue = runtime.nextTrigger, anchoredDue == clock.addingTimeInterval(runtime.history.period) else {
+            preconditionFailure("manual scan did not move the next deadline")
+        }
         clock.addTimeInterval(1)
         try add(14)
         await hub.refreshAndWait()
@@ -316,7 +381,10 @@ import SQLite3
         runtime.tick(app: app, memories: library)
         precondition(!runtime.busy)
         app.homeAccess = .full
+        clock = anchoredDue.addingTimeInterval(-1)
+        try await refreshBeforeDeadline(calls: 2, pending: 1, deadline: anchoredDue)
         cancel = true
+        clock = anchoredDue
         runtime.tick(app: app, memories: library)
         try await settle()
         precondition(runtime.history.manualAnchor == anchor)
@@ -324,11 +392,32 @@ import SQLite3
         runtime.tick(app: app, memories: library)
         precondition(!runtime.busy)
         cancel = false
+        clock.addTimeInterval(5)
         runtime.runNow(app: app, memories: library)
         try await settle()
         precondition(imported == 4 && !runtime.paused && runtime.history.seen.values.filter { $0.source == "wechat" }.count == 7)
+        precondition(runtime.history.manualAnchor == clock && runtime.nextTrigger == clock.addingTimeInterval(runtime.history.period))
         precondition(library.save(record) && app.persist(todo) && app.dreamSafeAccess == .full)
-        print("PASS Dreaming backfills old scoped WeChat records, coalesces arrivals, respects pause, unlocks writes and deduplicates on restart")
+        // No new hub revision. Only a manual scan sees this old row. A local
+        // edit during that scan must preserve the same scope for the next tick.
+        try add(15)
+        clock.addTimeInterval(1)
+        let manualTime = clock
+        editDuringImport = true
+        runtime.runNow(app: app, memories: library)
+        try await settle()
+        precondition(!editDuringImport && imported == 5 && runtime.issue == nil && runtime.history.retry == nil)
+        precondition(runtime.history.seen.values.filter { $0.source == "wechat" }.count == 7)
+        precondition(DreamImports(hub.items).changes(since: runtime.history).isEmpty)
+        clock.addTimeInterval(65)
+        runtime.tick(app: app, memories: library)
+        try await settle()
+        precondition(imported == 6 && runtime.history.manualAnchor == manualTime && runtime.issue == nil)
+        precondition(runtime.nextTrigger == manualTime.addingTimeInterval(runtime.history.period))
+        precondition(runtime.history.seen.values.filter { $0.source == "wechat" }.count == 8)
+        precondition(app.desk.todos.first { $0.id == todo.id }?.priority == true)
+        print("PASS automatic tick resumes interrupted manual backfill without changing schedule or charging retries")
+        print("PASS scoped WeChat refreshes stay local; scheduled windows, queued arrivals, pause, manual backfill and restart verified")
     }
 
     static func tryHours(_ root: URL, _ calendar: Calendar, _ from: Date, _ until: Date) -> Int? {

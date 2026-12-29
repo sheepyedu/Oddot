@@ -68,6 +68,18 @@ import SwiftUI
         #else
         try expect(OddotEdition.isCodex && !OddotEdition.isDeepSeek && !DeepSeekHarness.isActive, "Codex edition")
         #endif
+        let destination = "Test profile · private.example.invalid · internal-model"
+        let reply = Entry(user: false, text: "Test", provider: "deepseek", model: "internal-model",
+                          providerDestination: destination)
+        let saved = try JSONDecoder().decode(Entry.self, from: JSONEncoder().encode(reply))
+        try expect(saved.providerDestination == destination && saved.model == "internal-model" &&
+                   saved.chatProviderCaption == nil, "retain routing metadata without rendering it")
+        let legacy = Entry(user: false, text: "Test", provider: "deepseek", model: "internal-model")
+        try expect(legacy.chatProviderCaption == nil, "no model fallback on legacy DeepSeek replies")
+        let other = Entry(user: false, text: "Test", provider: "codex", model: "sample")
+        try expect(other.chatProviderCaption == (OddotEdition.isDeepSeek ? nil : "Codex · sample"),
+                   "migrated history and native Codex attribution")
+        print("PASS stored reply captions and retained destination metadata")
         let prefix = OddotEdition.isDeepSeek ? "oddot_ds_" : "oddot_"
         try expect(DeepSeekHarness.dreamMCPServerName == prefix + "dream" &&
                    DeepSeekHarness.memoryMCPServerName == prefix + "memory" &&

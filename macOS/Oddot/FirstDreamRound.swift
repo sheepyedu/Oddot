@@ -173,7 +173,7 @@ extension DreamPass {
             + todos.map { key, row in key + "=" + row.id.uuidString + "." + AssistantEdits.revision(row) }
         return try await ticket.perform(
             prompt, corpus: inventory, bindings: versions.sorted(), through: end,
-            deepReview: round.draft != nil, stage: .initial, discovery: round,
+            deepReview: round.draft != nil, stage: .initial, discovery: round, inputs: inputs,
             allowed: { allowed() && app.homeAccess == .full }, validate: decode)
     }
 }

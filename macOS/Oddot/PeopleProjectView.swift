@@ -307,43 +307,53 @@ private struct PeopleProjectMembers: View {
     private func members(_ people: [MemoryRecord]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 174), spacing: 8)], spacing: 8) {
             ForEach(people) { person in
-                let chosen = person.id == selected
-                let keys = comparison.membership[person.id] ?? []
-                let subtitle = keys.isEmpty ? person.circle.name(app.english) : comparison.title(keys)
-                let evidence = keys.map { i in
-                    let project = projects[i]
-                    if case .task(let task) = project.links[person.id] {
-                        return app.t("\(project.title) · 任务「\(task)」", "\(project.title) via task “\(task)”")
-                    }
-                    return app.t("\(project.title) · 直接关联", "\(project.title) · Direct link")
-                }.joined(separator: "\n")
-                Button { select(chosen ? nil : person.id) } label: {
-                    HStack(spacing: 9) {
-                        MemoryAvatar(row: person, size: 34, tint: PeopleInk.graphite)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(person.personName).fontWeight(.semibold)
-                            ViewThatFits(in: .horizontal) {
-                                Text(subtitle).fixedSize()
-                                if projects.count == 2 || projects.count == 3 {
-                                    Text(keys.map { PeopleProjectDiagram.letters[$0] }.joined(separator: " ∩ "))
-                                } else {
-                                    Text(subtitle)
-                                }
-                            }.font(.caption).foregroundStyle(Aizuri.secondary)
-                        }.lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 0)
-                        Image(systemName: person.isPrivate ? "lock.fill" : "chevron.right").font(.caption).foregroundStyle(Aizuri.caption)
-                    }
-                    .padding(10).contentShape(Rectangle()).modifier(MemoryPanel(selected: chosen))
-                }
-                .buttonStyle(.plain)
-                .help(evidence.isEmpty ? person.title : person.title + "\n" + evidence)
-                .accessibilityLabel((person.isPrivate ? app.t("私密 · ", "Private · ") : "") + person.title)
-                .accessibilityValue(evidence.isEmpty ? subtitle : evidence)
-                .accessibilityHint(chosen ? app.t("收起详情", "Close details") : app.t("查看人物详情", "Show profile"))
-                .accessibilityAddTraits(chosen ? .isSelected : [])
-                .accessibilityIdentifier("people.projects.member.\(person.id)")
+                memberButton(person)
             }
         }
+    }
+
+    private func memberButton(_ person: MemoryRecord) -> some View {
+        let chosen = person.id == selected
+        let keys = comparison.membership[person.id] ?? []
+        let subtitle = keys.isEmpty ? person.circle.name(app.english) : comparison.title(keys)
+        let evidence = keys.map { i in
+            let project = projects[i]
+            if case .task(let task) = project.links[person.id] {
+                return app.t("\(project.title) · 任务「\(task)」", "\(project.title) via task “\(task)”")
+            }
+            return app.t("\(project.title) · 直接关联", "\(project.title) · Direct link")
+        }.joined(separator: "\n")
+        let compactSubtitle: String
+        if projects.count == 2 || projects.count == 3 {
+            compactSubtitle = keys.map { PeopleProjectDiagram.letters[$0] }.joined(separator: " ∩ ")
+        } else {
+            compactSubtitle = subtitle
+        }
+        return Button { select(chosen ? nil : person.id) } label: {
+            memberLabel(person, chosen: chosen, subtitle: subtitle, compactSubtitle: compactSubtitle)
+        }
+        .buttonStyle(.plain)
+        .help(evidence.isEmpty ? person.title : person.title + "\n" + evidence)
+        .accessibilityLabel((person.isPrivate ? app.t("私密 · ", "Private · ") : "") + person.title)
+        .accessibilityValue(evidence.isEmpty ? subtitle : evidence)
+        .accessibilityHint(chosen ? app.t("收起详情", "Close details") : app.t("查看人物详情", "Show profile"))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("people.projects.member.\(person.id)")
+    }
+
+    private func memberLabel(_ person: MemoryRecord, chosen: Bool, subtitle: String, compactSubtitle: String) -> some View {
+        HStack(spacing: 9) {
+            MemoryAvatar(row: person, size: 34, tint: PeopleInk.graphite)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(person.personName).fontWeight(.semibold)
+                ViewThatFits(in: .horizontal) {
+                    Text(subtitle).fixedSize()
+                    Text(compactSubtitle)
+                }.font(.caption).foregroundStyle(Aizuri.secondary)
+            }.lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            Image(systemName: person.isPrivate ? "lock.fill" : "chevron.right").font(.caption).foregroundStyle(Aizuri.caption)
+        }
+        .padding(10).contentShape(Rectangle()).modifier(MemoryPanel(selected: chosen))
     }
 }

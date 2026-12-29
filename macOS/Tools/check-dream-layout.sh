@@ -13,4 +13,4 @@ xcrun swiftc -parse-as-library -D ODDOT_MEMORY_TEST -whole-module-optimization -
 mkdir -p "$tmp/project/connectors"
 touch "$tmp/project/connectors/CONNECTORS.md"
 mkdir -p "$tmp/home"
-CFFIXED_USER_HOME="$tmp/home" HOME="$tmp/home" ODDOT_PROJECT_ROOT="$tmp/project" "$tmp/DreamLayoutChecks" "$out"
+CFFIXED_USER_HOME="$tmp/home" HOME="$tmp/home" ODDOT_PROJECT_ROOT="$tmp/project" /usr/bin/sandbox-exec -f Tools/check-preferences.sb "$tmp/DreamLayoutChecks" "$out"

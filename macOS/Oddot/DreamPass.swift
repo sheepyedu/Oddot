@@ -8,6 +8,43 @@ enum DreamPromptBudget {
     struct Split: Error {}
 }
 
+/// A model may be working for minutes before it proposes a write. Keep the
+/// user-owned inputs by value (copy-on-write), including frozen/private rows
+/// and pairings. Do not invalidate a pass for chat streaming or navigation.
+/// Only advance this baseline synchronously after our own successful writes.
+@MainActor final class DreamInputSnapshot {
+    struct Changed: Error {}
+    private let app: OddotStore
+    private let library: MemoryStore
+    private var records: [MemoryRecord]
+    private var todos: [JournalTodo]
+    private(set) var pairs: [TaskPair]?
+    private var notes: [String: String]
+
+    init(_ app: OddotStore, _ library: MemoryStore) {
+        self.app = app
+        self.library = library
+        records = library.allRecords
+        todos = app.desk.todos
+        pairs = app.desk.taskPairs
+        notes = app.desk.notes
+    }
+
+    func check() throws {
+        guard !app.storageProblem, !library.error else { throw MemoryTools.Issue.unavailable }
+        guard !app.memoryReadOnly, !library.dreamWriting,
+              records == library.allRecords, todos == app.desk.todos,
+              pairs == app.desk.taskPairs, notes == app.desk.notes else { throw Changed() }
+    }
+
+    func didCommit() {
+        records = library.allRecords
+        todos = app.desk.todos
+        pairs = app.desk.taskPairs
+        notes = app.desk.notes
+    }
+}
+
 /// One chronological model pass. The caller supplies the observation horizon.
 /// The model chooses significance and actions, while Swift binds IDs, versions and evidence.
 @MainActor struct DreamPass {
@@ -27,6 +64,7 @@ enum DreamPromptBudget {
     let initialSummaryIDs: Set<String>?
     var answer: ((String) async throws -> String)?
     var allowed: () -> Bool
+    var inputs: DreamInputSnapshot?
     var guidance = ""
     // Additional evidence for cross-page resolution, filtered to this job's time
     // horizon and never treated as another delivered batch.
@@ -162,11 +200,14 @@ enum DreamPromptBudget {
     }
 
     func generate() async throws -> Draft {
+        try inputs?.check()
         let route = DeepSeekHarness.interactiveConfig
         if OddotEdition.isDeepSeek && !replay {
             guard let route, allowed(), route.routeDigest == app.dreamAccountStamp else { throw WorkIssue.authorization }
         }
-        return try await DeepSeekHarness.$authorizedRoute.withValue(route) { try await generateOnRoute() }
+        let draft = try await DeepSeekHarness.$authorizedRoute.withValue(route) { try await generateOnRoute() }
+        try inputs?.check()
+        return draft
     }
 
     /// Screen the original messages before clipping. Older profiles may have
@@ -389,7 +430,7 @@ enum DreamPromptBudget {
             records.map { key, row in key + "=" + row.id.uuidString + "." + AssistantEdits.revision(row) }
             + todos.map { key, row in key + "=" + row.id.uuidString + "." + AssistantEdits.revision(row) }
         return try await job.perform(
-            prompt, corpus: corpus, bindings: versions.sorted(), through: end, deepReview: stage.consolidates || stage == .audit, stage: stage,
+            prompt, corpus: corpus, bindings: versions.sorted(), through: end, deepReview: stage.consolidates || stage == .audit, stage: stage, inputs: inputs,
             allowed: { allowed() && app.homeAccess == .full }
         ) { value, trace in
             var draft = try parse(value, index: index)
@@ -408,18 +449,26 @@ enum DreamPromptBudget {
         }
     }
 
+    func verifiedVersion(for item: DreamRow, deltaRefs: Set<String>) -> String? {
+        guard let kind = DreamHistory.CardKind(rawValue: item.collection), let version = item.version,
+              let id = kind == .memory ? records[item.id]?.id : todos[item.id]?.id,
+              !(item.citations ?? []).contains(where: deltaRefs.contains) else { return nil }
+        return history.verifiedVersion(kind, id: id, matching: version)
+    }
+
     func generateDelta(_ index: DreamDeltaIndex, inventory: [DreamRow]) async throws -> Draft {
         let readableDeltaRefs = index.deltas.filter {
             $0.changeKind != .deleted && index.offsets[$0.ref] != nil
         }.map(\.ref)
+        let newEvidence = Set(readableDeltaRefs)
         var verifiedCardVersions = [String: String]()
         var versions = [String]()
         var directory = [[String]]()
         for item in inventory {
             guard let version = item.version,
-                  let uuid = records[item.id]?.id ?? todos[item.id]?.id else { continue }
+                  records[item.id] != nil || todos[item.id] != nil else { continue }
             versions.append(item.id + "=" + version)
-            verifiedCardVersions[item.id] = history.verifiedCards?[uuid.uuidString]
+            verifiedCardVersions[item.id] = verifiedVersion(for: item, deltaRefs: newEvidence)
             let state = item.frozen == true ? "frozen" : records[item.id]?.stateName(false)
                 ?? (item.isOpen == true ? "open" : "done")
             directory.append([item.id, item.source ?? "", String(item.label.prefix(90)), state,
@@ -518,7 +567,7 @@ enum DreamPromptBudget {
             verifiedCardVersions: verifiedCardVersions,
             supersededFrozenIDs: supersededFrozen.isEmpty ? nil : supersededFrozen.sorted(),
             currentHorizon: max(end, history.cursor ?? end),
-            deltaIndex: index,
+            deltaIndex: index, inputs: inputs,
             allowed: { allowed() && app.homeAccess == .full }, validate: decode)
     }
 
@@ -676,6 +725,7 @@ extension DreamPass {
                  initialStamps:[String:DreamStamp]? = nil, archive: Bool = false) throws
         -> (DreamHistory, DreamEntry, Int)
     {
+        try inputs?.check()
         var newlyCommitted = false
         let output = try DreamTransaction.commit(app: app, library: library) { desk, store in
             var current = try DreamHistory.read(desk.home)
@@ -694,18 +744,18 @@ extension DreamPass {
             // Include newly promoted reminders in the same atomic receipt, not a later model turn.
             if app.taskObserver != nil && !replay {
                 let prior = Set(desk.desk.todos.map(\.id))
-                var rows = store.allRecords
-                var snapshot = desk.desk
-                if TaskSync.reconcile(&rows, &snapshot, at: end) {
-                    guard rows == store.allRecords || store.commitConsolidation(rows) else {
-                        throw MemoryTools.Issue.unavailable
-                    }
-                    desk.desk = snapshot
-                    let extra = snapshot.todos.map(\.id).filter { !prior.contains($0) }
-                    if !extra.isEmpty {
-                        receipt.addedTodos += extra.count
-                        receipt.newTodoIDs = (receipt.newTodoIDs ?? []) + extra
-                    }
+                // Backfills have a historical horizon, but reminder eligibility
+                // must agree with the live task observer's clock.
+                #if ODDOT_SANDBOX
+                let now = SandboxRuntime.shared.now()
+                #else
+                let now = Date()
+                #endif
+                try DreamTransaction.reconcileReminders(in: desk, store: store, at: inputs == nil ? end : now)
+                let extra = desk.desk.todos.map(\.id).filter { !prior.contains($0) }
+                if !extra.isEmpty {
+                    receipt.addedTodos += extra.count
+                    receipt.newTodoIDs = (receipt.newTodoIDs ?? []) + extra
                 }
             }
             if receipt.held != nil { current.hold(rows) }
@@ -726,10 +776,16 @@ extension DreamPass {
                                                         source: change.source, revision: change.revision)
                 }
             } else if let deltaIndex {
+                var late = [DreamEvidence]()
                 let delivered = deltaIndex.deltas.compactMap { item -> DreamEvidence? in
                     guard item.changeKind != .deleted, item.changeKind != .context,
                           let offset = deltaIndex.offsets[item.ref] else { return nil }
-                    return deltaIndex.rows[offset]
+                    let row = deltaIndex.rows[offset]
+                    if item.isLate { late.append(row) }
+                    return row
+                }
+                if stage == .increment || stage == .daily || stage == .late {
+                    current.recordLateArrivals(late, receipt: &receipt)
                 }
                 current.log(receipt, rows: delivered + suppressed)
             } else if let initialStamps,stage == .initial,discovery != nil {
@@ -740,20 +796,20 @@ extension DreamPass {
                 current.log(receipt, rows: stage.consolidates || stage == .audit ? [] : page)
             }
             if discovery == nil, let versions = draft.entry.trace.audit?.versions {
-                var cached = current.verifiedCards ?? [:]
+                // Cache the exact version that MCP read, never the post-edit revision.
                 for (id, version) in versions {
-                    let prefix = String(version.prefix(36))
-                    guard let uuid = records[id]?.id ?? todos[id]?.id ?? UUID(uuidString: prefix),
-                          version.hasPrefix(uuid.uuidString + ".") else { continue }
-                    cached[uuid.uuidString] = version
+                    if let row = records[id] {
+                        current.rememberVerification(version, for: .memory, id: row.id, revision: AssistantEdits.revision(row))
+                    } else if let row = todos[id] {
+                        current.rememberVerification(version, for: .todo, id: row.id, revision: AssistantEdits.revision(row))
+                    }
                 }
-                current.verifiedCards = cached
             }
             if stage == .initial {current.initialStart=min(current.initialStart ?? start,start)}
             if (stage == .increment || (stage == .daily && deltaIndex != nil)) && finalWindow {
                 current.cursor = max(current.cursor ?? end, end)
             }
-            if stage == .late && (deltaIndex == nil || receipt.affectsReview || !current.has(.daily, day: start)) {
+            if stage == .late && (deltaIndex == nil || (archive && (receipt.affectsReview || !current.has(.daily, day: start)))) {
                 // Historical imports update memories without replaying years of
                 // daily reviews. Keep corrections for the active review window.
                 let floor = max(current.initialStart ?? .distantPast, (current.cursor ?? end).addingTimeInterval(-7 * 86400))
@@ -762,13 +818,17 @@ extension DreamPass {
             if stage == .increment {
                 // An on-time transcript may also go offline between the
                 // incremental commit and the evening pass.
-                let recordings = page.filter { $0.source == "just-press-record" }
+                let lateRecordings = Set((deltaIndex?.deltas ?? []).lazy.filter {
+                    $0.isLate && $0.source == "just-press-record"
+                }.map(\.ref))
+                let recordings = page.filter { $0.source == "just-press-record" && !lateRecordings.contains($0.ref) }
                 if !recordings.isEmpty { current.enqueueLate(recordings) }
             }
             try current.save(desk.home)
             newlyCommitted = true
             return (current, receipt, oldCount)
         }
+        inputs?.didCommit()
         if newlyCommitted && !replay && OddotHookRegistry.shared.hasHandlers(.dreamAfterCommit) {
             let receipt = output.1
             OddotHookRegistry.shared.notify(point: .dreamAfterCommit, payload: .init(

@@ -44,9 +44,15 @@ import SQLite3
             try await unrestrictedReductions(root)
             try await backgroundPartialUnavailable(root)
             try await coalesceAndCrossDay(root)
+            try await mixedLateWindows(root)
+            try await lateBatchThreshold(root)
+            try await concurrentDeltaEdits(root)
             try await notifications(root)
             try manifest(root)
             try await tickets(root)
+            try await pairedCardRevisions(root)
+            try lateReceiptDates(root)
+            try await importPrompt(root)
             print("PASS Dreaming 2.0 offline regression suite")
         } catch {
             print("FAIL Dreaming 2.0", error)
@@ -926,6 +932,237 @@ import SQLite3
         print("PASS background bulkLate partial-unavailable digestion and narrow sourceRecovery split")
     }
 
+    static func concurrentDeltaEdits(_ root: URL) async throws {
+        // Run the scheduler, including its disk scan and transaction, rather than
+        // submitting a hand-built draft. The clock is ahead of real UI save dates
+        // so these records stay in the replay inventory on the second attempt.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let day = cal.date(from: DateComponents(year: 2054, month: 6, day: 15))!
+        func at(_ hour: Int) -> Date { cal.date(bySettingHour: hour, minute: 0, second: 0, of: day)! }
+        for stage in [DreamStage.increment, .daily, .late] {
+            let base = root.appendingPathComponent("concurrent-" + stage.rawValue)
+            let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
+            let folder = base.appendingPathComponent("memory")
+            let library = MemoryStore(folder: folder)
+            // The late event predates the cursor. No fresh forward window
+            // should be needed to recover that event after a conflict.
+            let clock = at(stage == .daily ? 22 : 12)
+            let prior = stage == .late ? clock : at(stage == .daily ? 18 : 10)
+            let event = Entry(user: true, text: "Fixture activity", time: at(stage == .daily ? 19 : 11))
+            let ref = DreamInputs.reference("oddot", event.id.uuidString)
+            let todo = JournalTodo(text: "Existing task", created: day.addingTimeInterval(-3600))
+            app.desk.chats = [ChatLog(entries: [event])]
+            app.desk.todos = [todo]
+            let first = MemoryRecord(title: "Original", body: "First", category: .knowledge, updated: day)
+            let other = MemoryRecord(title: "Other", body: "Second", category: .knowledge, updated: day)
+            let parent = MemoryRecord(title: "Related", body: "Third", category: .knowledge, updated: day)
+            try expect(library.commitConsolidation([first, other, parent]), "seed concurrent edits")
+            var history = DreamHistory()
+            history.deltaModeEnabled = true
+            history.initialStart = day
+            history.cursor = prior
+            history.nextDaily = day
+            try history.save(app.home)
+
+            var calls = 0
+            weak var active: DreamRuntime?
+            let engine = DreamingEngine(book: BriefingStore { _ in "# Review\n\n## Summary\nRecorded." },
+                clock: { clock }, sources: { [] }, replay: true, sourceRoot: base, answer: { _ in
+                    calls += 1
+                    try expect(active?.running == stage.rawValue, "scheduled \(stage) pass")
+                    try expect(!app.memoryReadOnly && !library.dreamWriting, "UI writable during \(stage)")
+                    if calls > 1 { return #"{"summary":"fresh","edits":[]}"# }
+                    switch stage {
+                    case .increment:
+                        var renamed = first
+                        renamed.title = "Renamed by user"
+                        try expect(library.save(renamed), "edit card during increment")
+                        // A stale create would silently recreate the old title.
+                        return #"{"summary":"stale","edits":[{"tool":"memory_create","arguments":{"category":"knowledge","title":"Original","body":"Obsolete"},"evidence":["e1"]}]}"#
+                    case .daily:
+                        var changed = todo
+                        changed.priority = true
+                        try expect(app.persist(changed), "edit to-do during daily synthesis")
+                        // Title and due date are unchanged, but this plan is stale.
+                        return #"{"summary":"stale","edits":[],"todoPlan":[{"id":"t1","importance":1,"progress":20,"action":"Obsolete"}]}"#
+                    case .late:
+                        var linked = parent
+                        linked.links = [other.id]
+                        try expect(library.save(linked), "add incoming link during late pass")
+                        // Neither merge operand changed. The newly linked third
+                        // card must not have its association silently redirected.
+                        return #"{"summary":"stale","edits":[],"merges":[{"keep":"m1","from":["m2"],"body":"Stale merge","reason":"same topic"}]}"#
+                    default: throw Failure(check: "unexpected conflict fixture stage")
+                    }
+                })
+            let runtime = DreamRuntime(engine: engine)
+            active = runtime
+            func verifyUserEdit() throws {
+                let cards = MemoryStore(folder: folder).allRecords
+                let persisted = OddotStore(dataFolder: app.home).desk.todos
+                try expect(cards == library.allRecords && cards.count == 3 && persisted == app.desk.todos
+                    && persisted.count == 1 && persisted.first?.plan == nil, "no stale writes on disk: \(stage)")
+                if stage == .increment {
+                    try expect(cards.first { $0.id == first.id }?.title == "Renamed by user", "rename survived")
+                } else if stage == .daily {
+                    try expect(persisted.first?.priority == true, "priority survived")
+                } else {
+                    try expect(cards.contains(other) && cards.first { $0.id == parent.id }?.links == [other.id],
+                               "incoming link survived")
+                }
+            }
+            do {
+                try await runtime.advance(to: clock, app: app, library: library)
+                throw Failure(check: "accepted stale \(stage) response")
+            } catch is DreamInputSnapshot.Changed {}
+            let rejected = try DreamHistory.read(app.home)
+            try expect(calls == 1 && rejected.cursor == prior && rejected.seen[ref] == nil
+                && rejected.entries.isEmpty && rejected.retry == nil && rejected.lastError == nil,
+                "conflict consumed evidence, advanced cursor or charged failure: \(stage)")
+            try verifyUserEdit()
+            try await runtime.advance(to: clock, app: app, library: library)
+            let retried = try DreamHistory.read(app.home)
+            let receipts = retried.entries.filter { $0.stage == stage }
+            try expect(calls == 2 && retried.cursor == clock && retried.seen[ref] != nil
+                && receipts.count == 1 && receipts.first?.summary == "fresh",
+                "fresh retry committed exactly once: \(stage)")
+            try verifyUserEdit()
+        }
+        print("PASS delta increment, daily and late UI edits supersede stale responses; cursor and retry verified")
+    }
+
+    static func mixedLateWindows(_ root: URL) async throws {
+        let cal = Calendar.current
+        let yesterday = cal.date(from: DateComponents(year: 2026, month: 6, day: 16))!
+        let today = cal.date(byAdding: .day, value: 1, to: yesterday)!
+        for stage in [DreamStage.increment, .late, .daily] {
+            let base = root.appendingPathComponent("mixed-late-" + stage.rawValue)
+            let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
+            let library = MemoryStore(folder: base.appendingPathComponent("memory"))
+            let original = Entry(user: true, text: "Earlier note", time: yesterday.addingTimeInterval(18 * 3600))
+            let earlier = Entry(user: true, text: "Earlier today", time: today.addingTimeInterval(9 * 3600))
+            let live = Entry(user: true, text: "Current window", time: today.addingTimeInterval(11 * 3600))
+            let hidden = Entry(user: true, text: "Held text", time: today.addingTimeInterval(8 * 3600))
+            func ref(_ entry: Entry) -> String { DreamInputs.reference("oddot", entry.id.uuidString) }
+            app.desk.chats = [ChatLog(entries: [original])]
+            var history = DreamHistory()
+            history.deltaModeEnabled = true
+            history.initialStart = yesterday
+            history.nextDaily = yesterday
+            history.cursor = yesterday.addingTimeInterval(16 * 3600)
+            try history.save(app.home)
+
+            var clock = yesterday.addingTimeInterval(22 * 3600)
+            var calls = [String]()
+            var reviews = [String]()
+            var reject = false
+            weak var active: DreamRuntime?
+            let book = BriefingStore { prompt in
+                reviews.append(prompt)
+                return "# Review \(reviews.count)\n\n## Summary\nRecorded."
+            }
+            let engine = DreamingEngine(book: book, clock: { clock }, sources: { [] }, replay: true,
+                sourceRoot: base, answer: { prompt in
+                    if clock < today { return #"{"summary":"first edition","edits":[]}"# }
+                    try expect(active?.running == stage.rawValue, "mixed pass stage \(stage)")
+                    calls.append(prompt)
+                    if reject { throw DreamCompletion.Problem.provider_failed }
+                    return #"{"summary":"merged","edits":[],"moments":[{"title":"Corrected earlier note","detail":"Yesterday's correction","evidence":["e1"]}]}"#
+                })
+            let runtime = DreamRuntime(engine: engine)
+            active = runtime
+            try await runtime.advance(to: clock, app: app, library: library)
+            history = try DreamHistory.read(app.home)
+            try expect(reviews.count == 1 && history.has(.review, day: yesterday), "first daily report")
+            let prior = today.addingTimeInterval(10 * 3600)
+            history.cursor = prior
+            history.nextDaily = today
+            history.heldRefs = [ref(hidden)]
+            try history.save(app.home)
+            app.desk.chats[0].entries[0].text = "Revised yesterday"
+            app.desk.chats[0].entries += [hidden, earlier]
+            if stage != .late { app.desk.chats[0].entries.append(live) }
+            clock = today.addingTimeInterval(stage == .daily ? 22 * 3600 : 12 * 3600)
+
+            reject = true
+            do {
+                try await runtime.advance(to: clock, app: app, library: library)
+                throw Failure(check: "mixed pass failure must propagate")
+            } catch DreamCompletion.Problem.provider_failed {}
+            let failed = try DreamHistory.read(app.home)
+            try expect(failed.cursor == prior && failed.entries.count == history.entries.count
+                && failed.seen[ref(original)]?.signature == history.seen[ref(original)]?.signature
+                && failed.seen[ref(earlier)] == nil && failed.seen[ref(live)] == nil, "no partial checkpoint")
+            reject = false
+            try await runtime.advance(to: clock, app: app, library: library)
+            let saved = try DreamHistory.read(app.home)
+            let merged = saved.entries.filter { $0.summary == "merged" }
+            try expect(calls.count == 2 && calls.allSatisfy { $0.contains("is_late=2") && $0.contains("updated=1") },
+                       "one combined session per attempt, with both late changes")
+            try expect(merged.count == 1 && merged[0].stage == stage && merged[0].lateDays == [yesterday]
+                && merged[0].moments.first?.at == original.time && merged[0].moments.first?.refs == [ref(original)]
+                && merged[0].held == 1, "original dates, citations and privacy survive coalescing")
+            try expect(saved.cursor == clock && saved.seen[ref(original)]?.revision == 1
+                && saved.seen[ref(earlier)]?.at == earlier.time && saved.seen[ref(hidden)] != nil
+                && (stage == .late || saved.seen[ref(live)]?.at == live.time), "all delivered refs committed")
+            if stage == .daily {
+                try expect(saved.pendingDays?.contains(yesterday) == true && saved.has(.review, day: today),
+                           "evening retains earlier correction without delaying today's review")
+            } else {
+                try expect(reviews.count == 2 && reviews.last?.contains("Corrected earlier note") == true
+                    && reviews.last?.contains("Current window") == false && saved.pendingDays?.contains(yesterday) != true,
+                    "only yesterday's corrected facts reach its revised report")
+            }
+            try await runtime.advance(to: clock, app: app, library: library)
+            try expect(calls.count == 2, "same input never starts another combined pass")
+        }
+        print("PASS mixed increment, late-only and evening deltas preserve evidence, privacy, retry and review dates")
+    }
+
+    static func lateBatchThreshold(_ root: URL) async throws {
+        let cal = Calendar.current
+        let yesterday = cal.date(from: DateComponents(year: 2026, month: 6, day: 16))!
+        let today = cal.date(byAdding: .day, value: 1, to: yesterday)!
+        let clock = today.addingTimeInterval(12 * 3600)
+        for count in [999, 1000] {
+            let base = root.appendingPathComponent("late-threshold-\(count)")
+            let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
+            let library = MemoryStore(folder: base.appendingPathComponent("memory"))
+            let late = (1...count).map {
+                Entry(user: true, text: "History \($0)", time: yesterday.addingTimeInterval(Double($0)))
+            }
+            let live = Entry(user: true, text: "Live", time: clock.addingTimeInterval(-60))
+            app.desk.chats = [ChatLog(entries: late + [live])]
+            var history = DreamHistory()
+            history.deltaModeEnabled = true
+            history.initialStart = yesterday
+            history.nextDaily = today
+            history.cursor = clock.addingTimeInterval(-7200)
+            history.entries = [DreamEntry(stage: .daily, start: yesterday, end: today, replay: true)]
+            try history.save(app.home)
+            var prompts = [String]()
+            let engine = DreamingEngine(clock: { clock }, sources: { [] }, replay: true, sourceRoot: base,
+                answer: { prompt in
+                    prompts.append(prompt)
+                    return #"{"summary":"combined","edits":[]}"#
+                })
+            let runtime = DreamRuntime(engine: engine)
+            // Prevent the idle worker from consuming the queue in the same tick.
+            try await runtime.advance(to: clock, app: app, library: library, manual: true)
+            let saved = try DreamHistory.read(app.home)
+            let admitted = count == 999 ? count : 0
+            try expect(prompts.count == 1 && prompts[0].contains("is_late=\(admitted)。")
+                && saved.cursor == clock && saved.seen.count == admitted + 1
+                && saved.seen[DreamInputs.reference("oddot", live.id.uuidString)] != nil, "late threshold \(count)")
+            let queue = saved.backgroundQueue ?? []
+            try expect(count == 999 ? queue.isEmpty :
+                queue.count == 1 && queue[0].kind == .bulkLate && queue[0].day == yesterday && queue[0].eventCount == count,
+                "preserve the full deferred batch at the threshold")
+        }
+        print("PASS 999 ordinary late events share the increment; 1000 stay queued without moving their seen stamps")
+    }
+
     static func coalesceAndCrossDay(_ root: URL) async throws {
         // Issue #4 regression:
         // (A) 22:00 evening run coalesces unprocessed 18:00-22:00 directly into a single daily + review (no increment).
@@ -1198,5 +1435,292 @@ import SQLite3
                 && state.outcomes?.first?.receiptStatus == "accepted", "non-initial ticket \(stage.rawValue)")
         }
         print("PASS mock CLI and real MCP completion outcomes for increment, daily and late")
+    }
+
+    // Exercise real CLI/MCP bindings (mock provider), staging and relaunch. A
+    // native reminder's generated memory normally shares the reminder UUID.
+    static func pairedCardRevisions(_ root: URL) async throws {
+        let base = root.appendingPathComponent("paired-card-revisions")
+        let home = base.appendingPathComponent("desktop")
+        let folder = base.appendingPathComponent("memory")
+        let old = now.addingTimeInterval(-86400)
+        var todo = JournalTodo(text: "Paired reminder", due: old, priority: true, created: old)
+        todo.plan = TodoPlan(action: "Check status", importance: 1, progress: 30)
+        var memory = TaskSync.mirror(todo, id: todo.id)
+        memory.evidenceTrail = [row(4).ref]
+        try expect(MemoryStore(folder: folder).commitConsolidation([memory]), "create mirror")
+        let initial = OddotStore(dataFolder: home)
+        initial.desk.todos = [todo]
+        initial.desk.taskPairs = [TaskPair(memory, todo: todo.id, fromTodo: true, createdTask: true)]
+        let id = todo.id
+        let memoryVersion = id.uuidString + "." + AssistantEdits.revision(memory)
+        let todoVersion = id.uuidString + "." + AssistantEdits.revision(todo)
+        func run(_ number: Int, _ expected: Set<String>) async throws {
+            let app = OddotStore(dataFolder: home)
+            let library = MemoryStore(folder: folder)
+            let event = row(number)
+            let end = event.date.addingTimeInterval(0.5)
+            let index = try DreamDeltaIndex.build(rows: [event], deltas: [
+                .init(ref: event.ref, source: event.source, occurred: event.date, discovered: end, changeKind: .new,
+                      isLate: false, signature: DreamStamp.signature(event), revision: nil)
+            ], end: end, coverage: [])
+            defer { index.cleanUp() }
+            let pass = DreamPass(app, library, stage: .increment, start: end.addingTimeInterval(-1), end: end,
+                replay: true, rows: [event], history: try DreamHistory.read(home), deltaIndex: index, allowed: { true })
+            var draft = try await pass.prepare()
+            guard let audit = draft.entry.trace.audit else { throw Failure(check: "missing paired-card audit") }
+            try expect(Set(audit.required) == expected, "paired-card focus \(number): \(audit.required)")
+            if number == 1 {
+                // Re-emitting an unchanged plan cannot invalidate the next pass.
+                draft.response["todoPlan"] = [["id": "t1", "action": "Check status", "importance": 1, "progress": 30] as Object]
+            }
+            _ = try pass.install(draft, all: [event], unavailable: [], finalWindow: true)
+        }
+        try await run(1, ["m1", "t1"])
+        let cache = try DreamHistory.read(home)
+        try expect(cache.verifiedVersion(.memory, id: id, matching: memoryVersion) == memoryVersion &&
+                   cache.verifiedVersion(.todo, id: id, matching: todoVersion) == todoVersion, "independent revisions")
+        try await run(2, [])
+        let edited = OddotStore(dataFolder: home)
+        edited.desk.todos[0].priority.toggle()
+        try await run(3, ["t1"])
+        try await run(4, ["m1", "t1"]) // A new citation affects the card and its paired reminder.
+        memory.body = "Updated by the user"
+        try expect(MemoryStore(folder: folder).commitConsolidation([memory]), "edit only memory")
+        try await run(5, ["m1"])
+        try await run(6, [])
+
+        var legacy = DreamHistory()
+        legacy.verifiedCards = [id.uuidString: memoryVersion]
+        try expect(legacy.verifiedVersion(.memory, id: id, matching: memoryVersion) == memoryVersion &&
+                   legacy.verifiedVersion(.todo, id: id, matching: todoVersion) == nil, "legacy exact match only")
+        legacy.rememberVerification(todoVersion, for: .todo, id: id, revision: AssistantEdits.revision(todo))
+        try expect(legacy.verifiedVersion(.memory, id: id, matching: memoryVersion) == memoryVersion,
+                   "migrating one side preserves the other")
+        let revision = AssistantEdits.revision(memory)
+        let latest = id.uuidString + "." + revision
+        legacy.rememberVerification(latest, for: .memory, id: id, revision: revision)
+        legacy.rememberVerification(memoryVersion, for: .memory, id: id, revision: revision)
+        try expect(legacy.verifiedVersion(.memory, id: id, matching: memoryVersion) == nil &&
+                   legacy.verifiedVersion(.memory, id: id, matching: latest) == latest,
+                   "stale audit and legacy fallback cannot supersede current verification")
+        print("PASS shared UUID, six consecutive MCP increments, no-op plan, independent edits and fresh citations")
+    }
+
+    static func lateReceiptDates(_ root: URL) throws {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        func date(_ offset: Int, _ hour: Int) -> Date {
+            let day = calendar.date(byAdding: .day, value: offset, to: today)!
+            return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day)!
+        }
+        let end = date(0, 23)
+        let earlier = date(-1, 0)
+        let events = [date(-9, 12), date(-1, 9), date(-1, 14), date(0, 9)].enumerated().map { i, time in
+            DreamEvidence(ref: row(i).ref, source: "notes", date: time, title: "Late", text: "Example", mine: true)
+        }
+        let index = try DreamDeltaIndex.build(rows: events, deltas: events.map {
+            .init(ref: $0.ref, source: $0.source, occurred: $0.date, discovered: end, changeKind: .new,
+                  isLate: true, signature: DreamStamp.signature($0), revision: nil)
+        }, end: end, coverage: [])
+        defer { index.cleanUp() }
+        for stage in [DreamStage.increment, .daily, .late] {
+            let base = root.appendingPathComponent("late-receipt-" + stage.rawValue)
+            let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
+            let library = MemoryStore(folder: base.appendingPathComponent("memory"))
+            let start = stage == .increment ? date(0, 22) : today
+            var history = DreamHistory()
+            history.cursor = start
+            if stage == .increment {
+                history.entries = [.init(stage: .daily, start: today, end: start),
+                                   .init(stage: .review, start: today, end: start)]
+            }
+            try history.save(app.home)
+            let pass = DreamPass(app, library, stage: stage, start: start, end: end, replay: true,
+                rows: events, history: history, deltaIndex: index, allowed: { true })
+            var entry = DreamEntry(stage: stage, start: start, end: end)
+            entry.moments = [.init(at: events[1].date, title: "Update", detail: "Test", refs: [events[1].ref], sources: ["notes"])]
+            let draft = DreamPass.Draft(entry: entry, response: [:], creates: [], index: [:])
+            let (_, receipt, _) = try pass.install(draft, all: events, unavailable: [], finalWindow: true)
+            let saved = try DreamHistory.read(app.home)
+            let pending: Set<Date> = stage == .daily ? [earlier] : [earlier, today]
+            try expect(receipt.lateDays == [earlier] && saved.entries.last?.lateDays == [earlier] &&
+                       saved.pendingDays == pending && saved.seen.count == events.count &&
+                       saved.cursor == (stage == .late ? start : end), "atomic late dates and cursor for \(stage)")
+        }
+        var ignored = DreamHistory()
+        ignored.entries = [.init(stage: .daily, start: earlier, end: today)]
+        var sameDay = DreamEntry(stage: .increment, start: date(0, 22), end: end)
+        ignored.recordLateArrivals([events[3]], receipt: &sameDay)
+        try expect(sameDay.lateDays == nil && ignored.pendingDays == [today], "same day does not add receipt metadata")
+        ignored.hold([events[1]])
+        ignored.recordLateArrivals([events[1]], receipt: &sameDay)
+        try expect(sameDay.lateDays == nil && ignored.pendingDays == [today], "held events do not reopen reviews")
+        var offline = DreamHistory()
+        offline.lastScan = end
+        offline.cursor = date(-15, 0)
+        var old = DreamEntry(stage: .late, start: date(-9, 0), end: date(-8, 0))
+        offline.recordLateArrivals([events[0]], receipt: &old)
+        try expect(offline.pendingDays == nil && old.lateDays == nil, "bound old-only revisions to the active scan")
+        print("PASS atomic correction days for increment, daily and late; seven-day limit and held events")
+    }
+}
+
+extension Dream2Checks {
+    static func importPrompt(_ root: URL) async throws {
+        let suite = "local.oddot.dream-import." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let base = root.appendingPathComponent("prompt/Library/Application Support/Oddot")
+        let dir = base.appendingPathComponent("messages")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let hub = ConnectorHub(defaults: defaults, root: base)
+        let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
+        let library = MemoryStore(folder: base.appendingPathComponent("memory"))
+        let day = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 17))!
+        let start = day.addingTimeInterval(10 * 3600)
+        var clock = start.addingTimeInterval(600)
+        app.account = WorkAccount(signedIn: true)
+        app.homeAccess = .full
+        app.firstDream = DreamSetup(stage: .authorized, days: 7, chosenAt: day, completedNotice: true)
+        try app.firstDream?.store(app.home)
+        app.didCompleteFirstDream = true
+        var history = DreamHistory()
+        history.initialStart = day.addingTimeInterval(-7 * 86400)
+        history.cursor = start
+        history.nextDaily = day
+        history.deltaModeEnabled = true
+        try history.save(app.home)
+        var calls = 0
+        var offline = false
+        let engine = DreamingEngine(book: BriefingStore { _ in "# Fixture" }, clock: { clock },
+            sources: { ["messages"] }, replay: true, initialDays: 7, sourceRoot: base, answer: { _ in
+                try expect(!app.memoryReadOnly && !library.dreamWriting, "prompt must use normal background action")
+                calls += 1
+                if offline { throw DreamInterruption.offline }
+                return #"{"summary":"ok","edits":[]}"#
+            })
+        var runtime = DreamRuntime(engine: engine, hub: hub)
+        func tick(restart: Bool = false) async throws {
+            if restart { runtime = DreamRuntime(engine: engine, hub: hub) }
+            runtime.tick(app: app, memories: library)
+            await runtime.waitForImportInspection()
+        }
+        func settle() async throws {
+            for _ in 0..<500 where runtime.busy { try await Task.sleep(for: .milliseconds(20)) }
+            await runtime.waitForImportInspection()
+            try expect(!runtime.busy && runtime.issue == nil, "manual/automatic action \(runtime.issue ?? "-")")
+        }
+        var total = 0, serial = 1700000000
+        func add(_ n: Int, at: Date) async throws {
+            var db: OpaquePointer?
+            try expect(sqlite3_open(dir.appendingPathComponent("events.sqlite3").path, &db) == SQLITE_OK, "fixture open")
+            defer { sqlite3_close(db) }
+            let sql = """
+                CREATE TABLE IF NOT EXISTS events(chat_id,id,chat,ts,mine,body,attachment,kind);
+                WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<\(n))
+                INSERT INTO events SELECT 'c',CAST(x+\(total) AS TEXT),'fixture',\(Int(at.timeIntervalSince1970 * 1000)),1,'private-body-'||x,0,'text' FROM seq;
+                """
+            try expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK, "fixture rows")
+            total += n
+            serial += 1
+            let json = #"{"ok":true,"last_ok":\#(serial),"sessions":1,"messages":\#(total)}"#
+            try Data(json.utf8).write(to: dir.appendingPathComponent("status.json"), options: .atomic)
+            await hub.refreshAndWait()
+            try expect(DreamImports(hub.items).revisions["messages"] != nil, "authorized fixture receipt")
+            try await tick()
+        }
+        let old = day.addingTimeInterval(-20 * 86400)
+        try await add(999, at: old)
+        let stored = try DreamImportMonitor.read(app.home)
+        try expect(stored.sources["messages"]?.pending.count == 999 && runtime.importOffer == nil, "999 pending messages")
+        try expect(!String(decoding: JSONEncoder().encode(stored), as: UTF8.self).contains("private-body"), "body-free receipt")
+        var withBacklog = try DreamHistory.read(app.home)
+        withBacklog.backgroundQueue = [.init(id: "other-day", kind: .bulkLate, day: day.addingTimeInterval(-86400),
+            enqueuedAt: day.addingTimeInterval(-30 * 86400), sources: ["messages"])]
+        try withBacklog.save(app.home)
+        try await tick(restart: true)
+        try await settle()
+        try expect(runtime.history.backgroundQueue?.isEmpty == true && runtime.history.seen.isEmpty &&
+                   runtime.history.importRevisions?["messages"] == nil && calls == 0,
+                   "deferred day must not consume a different pending import")
+        try await add(1, at: old)
+        try expect(runtime.importOffer == nil && !runtime.busy && calls == 0, "do not sum two small syncs")
+        try await add(1000, at: old)
+        guard let first = runtime.importOffer else { throw Failure(check: "missing 1000-row offer") }
+        try expect(first.count == 1000 && calls == 0 && runtime.history.cursor == start, "count before model")
+        try await tick(restart: true)
+        try expect(runtime.importOffer == first, "unanswered offer survives restart")
+        runtime.respondToImport(first, runNow: false, app: app, memories: library)
+        runtime.respondToImport(first, runNow: true, app: app, memories: library)
+        try await tick(restart: true)
+        try expect(runtime.importOffer == nil && !runtime.busy && calls == 0 && runtime.history.manualAnchor == nil,
+                   "dismissal survives restart, stale click ignored")
+        try await add(1001, at: start.addingTimeInterval(1))
+        guard let second = runtime.importOffer else { throw Failure(check: "missing second offer") }
+        try expect(first.id != second.id && second.count == 1001, "new, distinct receipt")
+        runtime.respondToImport(second, runNow: true, app: app, memories: library)
+        runtime.respondToImport(second, runNow: true, app: app, memories: library)
+        try await settle()
+        let recorded = runtime.history.seen.count
+        try expect(calls > 0 && recorded == total && runtime.history.manualAnchor == clock && runtime.importOffer == nil,
+                   "one manual action commits old and current imports, seen \(recorded) of \(total), calls \(calls)")
+        let due = clock.addingTimeInterval(runtime.history.period), before = calls
+        clock.addTimeInterval(30)
+        try await add(1000, at: clock.addingTimeInterval(-5))
+        guard let third = runtime.importOffer else { throw Failure(check: "missing third offer") }
+        runtime.respondToImport(third, runNow: false, app: app, memories: library)
+        clock = due.addingTimeInterval(-1)
+        try await tick(restart: true)
+        try expect(calls == before && !runtime.busy && runtime.importOffer == nil, "wait until anchored deadline")
+        clock = due
+        try await tick()
+        try await settle()
+        try expect(calls > before && runtime.history.seen.count == total && runtime.history.cursor == due &&
+                   runtime.importOffer == nil, "declined sync still processed automatically")
+        print("PASS real connector refresh, 999+1/1000/1001, body-free counting, restart, dismissal, double click, run-now and next automatic interval")
+
+        // Change a row outside the lookback without replacing the connector's receipt.
+        var handle: OpaquePointer?
+        try expect(sqlite3_open(dir.appendingPathComponent("events.sqlite3").path, &handle) == SQLITE_OK, "reopen")
+        let edit = sqlite3_exec(handle, "UPDATE events SET body='older correction' WHERE id='1'", nil, nil, nil)
+        sqlite3_close(handle)
+        try expect(edit == SQLITE_OK && DreamImports(hub.items).changes(since: runtime.history).isEmpty, "unchanged receipt")
+        clock.addTimeInterval(120)
+        let anchor = clock
+        let prior = calls
+        offline = true
+        do {
+            try await runtime.advance(to: clock, app: app, library: library, manual: true, imports: DreamImports(hub.items))
+            throw Failure(check: "offline manual supplement must not succeed")
+        } catch DreamInterruption.offline {}
+        let interrupted = try DreamHistory.read(app.home)
+        try expect(interrupted.pendingManualScan == true && calls == prior + 1, "manual scope persisted before interruption")
+        offline = false
+        clock.addTimeInterval(61)
+        try await tick(restart: true)
+        try await settle()
+        try expect(calls == prior + 2 && runtime.history.pendingManualScan == nil &&
+                   runtime.history.manualAnchor == anchor && runtime.history.seen.count == total, "restart must recover manual scope")
+        print("PASS interrupted manual scan without a new source receipt resumes on relaunch, no additional anchor")
+
+        var monitor = DreamImportMonitor(), excluded = DreamHistory()
+        for source in ["a", "b"] {
+            let rows = (0..<600).map { id in
+                DreamEvidence(ref: "\(source)-\(id)", source: source, date: start, title: "", text: "", mine: nil)
+            }
+            try expect(monitor.observe(rows + rows, source: source, title: source, revision: "1",
+                        history: excluded) == nil, "duplicates and different sources are separate")
+        }
+        let rows = (0..<1001).map { id in
+            DreamEvidence(ref: "c-\(id)", source: "c", date: start, title: "", text: "", mine: nil)
+        }
+        excluded.hold([rows[1]])
+        excluded.seen[rows[0].ref] = DreamStamp(at: start, signature: "old", source: "c")
+        try expect(monitor.observe(rows, source: "c", title: "source", revision: "1",
+                    history: excluded) == nil && monitor.sources["c"]?.pending.count == 999,
+                   "held and edited records must not inflate the prompt")
+        print("PASS duplicate rows, multiple sources, held records and revisions excluded from prompt threshold")
     }
 }
