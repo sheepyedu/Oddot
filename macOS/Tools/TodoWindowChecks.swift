@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 // These transparent markers exist only in the window test build. They follow
@@ -110,7 +111,16 @@ extension View {
         return nil
     }
 
-    static func click(_ id: String, in window: NSWindow, trackMouse: Bool = false,
+    // The reference buttons write to the system clipboard. Inspect their actual
+    // labels without pressing them, including when separate launches share IDs.
+    static func checkReference(_ expected: String, in window: NSWindow, inspector: Bool = false) async throws {
+        try await wait("expected \(expected) on \(inspector ? "inspector" : "row")") {
+            let id = inspector ? "todoInspectorReference" : "todoRowReference"
+            return (target(id, window.contentView) as? Target)?.value == expected
+        }
+    }
+
+    static func click(_ id: String, in window: NSWindow, trackMouse: Bool = false, firstWord: Bool = false,
                       beforeClick: () throws -> Void = {}) async throws {
         // A newly attached hosting view can report nonempty bounds before
         // SwiftUI has moved the button to its final hit-testing location.
@@ -129,10 +139,15 @@ extension View {
             return stableSince.duration(to: .now) >= .milliseconds(350)
         }
         try beforeClick()
-        guard !NSApp.isActive, window.windowNumber > 0, let content = window.contentView,
-            let button = target(id, content), button.window === window else { throw Failure.failed(id) }
-        let point = button.convert(CGPoint(x: trackMouse ? 8 : button.bounds.midX, y: button.bounds.midY), to: nil)
-        guard content.bounds.contains(content.convert(point, from: nil)) else { throw Failure.failed(id) }
+        guard let button = target(id, window.contentView), button.window === window else { throw Failure.failed(id) }
+        let top = button.isFlipped ? button.bounds.minY + 8 : button.bounds.maxY - 8
+        let point = CGPoint(x: trackMouse || firstWord ? 8 : button.bounds.midX, y: firstWord ? top : button.bounds.midY)
+        try sendClick(id, at: button.convert(point, to: nil), in: window, trackMouse: trackMouse)
+    }
+
+    static func sendClick(_ id: String, at point: NSPoint, in window: NSWindow, trackMouse: Bool = false) throws {
+        guard !NSApp.isActive, window.windowNumber > 0, window.isVisible, let content = window.contentView,
+              content.bounds.contains(content.convert(point, from: nil)) else { throw Failure.failed(id) }
         // Dispatch both halves to the same test window. The application event
         // queue can drop a click in a locked session. This still exercises
         // AppKit hit testing and SwiftUI buttons without global input or focus.
@@ -231,7 +246,285 @@ extension View {
         print("PASS to-do inspection, inline links, draft contents, stale and private tasks")
     }
 
+    // Keep the same DeskSurface mounted across the actual DeskHome transitions.
+    // The editor fixture intentionally unmounts it on leaving the to-do list.
+    static func checkPages(_ window: NSWindow, home: URL) async throws {
+        let app = OddotStore(dataFolder: home.appendingPathComponent("desktop"))
+        let memory = MemoryStore(folder: home.appendingPathComponent("memory"))
+        app.english = false
+        app.mode = .tasks
+        app.assistantLibrary = memory
+        let date = Date()
+        let person = MemoryRecord(title: "小鹿", body: "虚构联络人", category: .people)
+        let project = MemoryRecord(title: "纸鸢", body: "虚构展览", category: .projects)
+        guard memory.commitConsolidation([person, project]) else { throw Failure.failed("page records") }
+        var desk = PersonalDesk()
+        for i in 1...6 {
+            let start = i.isMultiple(of: 2) ? "明天 10:15 和小鹿检查纸鸢展览" : "联系同组成员并检查风筝展览"
+            let action = start + "，确认第\(i)组展台的场地与音响安排，整理反馈并附上演示清单。"
+            let proof = TodoProof(id: "proof-\(i)", appID: "manual", date: date,
+                                  summary: "展台 \(i)", excerpt: "测试摘要", mine: true)
+            var item = JournalTodo(text: "准备展台 \(i)", due: i > 4 ? date : nil,
+                                   created: date.addingTimeInterval(Double(i - 6)), proofs: [proof])
+            item.plan = TodoPlan(action: action, importance: 1, progress: i * 10)
+            desk.todos.append(item)
+        }
+        app.desk = desk
+        app.bindTaskSync(memory)
+        app.syncTasks()
+        var history = DreamHistory()
+        history.cursor = date
+        for i in 0..<10 {
+            let end = date.addingTimeInterval(-Double(i) * 3600)
+            history.entries.append(DreamEntry(stage: .increment, start: end.addingTimeInterval(-600),
+                                              end: end, saved: end, sources: ["manual": 1], summary: "整理 \(i)"))
+        }
+        try history.save(app.home)
+
+        window.setContentSize(NSSize(width: 1210, height: 780))
+        window.contentView = NSHostingView(rootView: DeskSurface().environmentObject(app)
+            .environmentObject(memory).environment(\.locale, app.locale))
+        // A synthetic profile starts with the standard 230 pt sidebar and a
+        // centered Chinese tab strip. Verify the resulting destination each time.
+        func switchTo(_ mode: DeskMode, offset: CGFloat) async throws {
+            guard let view = window.contentView else { throw Failure.failed("missing desk") }
+            let point = NSPoint(x: (view.frame.width + 230) / 2 + offset, y: view.frame.height - 33)
+            let leavingRows = app.mode == .tasks && mode != .tasks && target("toggle", view) != nil
+            let start = ContinuousClock.now
+            try sendClick(mode.rawValue, at: point, in: window)
+            try await wait("mode \(mode)") { app.mode == mode }
+            if leavingRows {
+                // Inspect the first layout. Waiting for the fade to finish would
+                // miss a retained lazy list updating its menus during navigation.
+                view.layoutSubtreeIfNeeded()
+                CATransaction.flush()
+                guard target("toggle", view) == nil, target("inspect", view) == nil else {
+                    throw Failure.failed("outgoing to-do rows still mounted on \(mode)")
+                }
+            }
+            // Force another main-queue turn. A synchronous state change alone
+            // can succeed just before layout starts starving subsequent input.
+            try await Task.sleep(for: .milliseconds(25))
+            guard start.duration(to: .now) < .seconds(2) else { throw Failure.failed("stalled on \(mode)") }
+        }
+        for narrow in [false, true] {
+            if narrow { window.setContentSize(NSSize(width: 950, height: 690)) }
+            // Newest and furthest along is displayed first, but keeps number six.
+            try await checkReference("#6", in: window)
+            try await click("inspect", in: window, firstWord: true)
+            try await wait("inline date") { (target("inspectHeading", window.contentView) as? Target)?.value == "时间" }
+            try await checkReference("#6", in: window, inspector: true)
+            app.reviewDay = date
+            try await switchTo(.review, offset: 40)
+            try await wait("review mounted") { app.reviewDay == nil }
+            // Exercise both a completed fade and a second click mid-transition.
+            if !narrow { try await Task.sleep(for: .milliseconds(250)) }
+            try await switchTo(.dream, offset: 120)
+            try await wait("history loaded and outgoing list removed") {
+                DreamRuntime.shared.history.entries.first?.id == history.entries.first?.id
+                    && target("inspect", window.contentView) == nil
+            }
+            try await switchTo(.tasks, offset: -40)
+            try await checkReference("#6", in: window)
+            try await click("source", in: window)
+            try await wait("source after transition") {
+                (target("inspectHeading", window.contentView) as? Target)?.value == "来源摘要"
+            }
+            try await checkReference("#6", in: window, inspector: true)
+            try await click("inspectClose", in: window)
+            try await wait("close after transition") { target("inspectClose", window.contentView) == nil }
+        }
+        // Moving between filters must preserve the identity of the clicked row.
+        guard let lastID = desk.todos.last?.id else { throw Failure.failed("missing page fixture") }
+        try await click("toggle", in: window)
+        try await wait("wrong completed row") {
+            app.desk.todos.filter { $0.finished != nil }.map(\.id) == [lastID]
+        }
+        try await checkReference("#5", in: window)
+        try await click("completed", in: window)
+        try await checkReference("#6", in: window)
+        try await click("toggle", in: window)
+        try await wait("completed list after reopening") {
+            app.desk.todos.allSatisfy { $0.finished == nil } && target("toggle", window.contentView) == nil
+        }
+        try await switchTo(.review, offset: 40)
+        try await switchTo(.tasks, offset: -40)
+        try await checkReference("#6", in: window)
+        guard !app.storageProblem, !memory.error, app.editTodo == nil, window.attachedSheet == nil else {
+            throw Failure.failed("switch side effect")
+        }
+        print("PASS to-do references, inline dates and page transitions at two widths")
+    }
+
+    // Stream a valid, roughly 58 MiB ledger. Building the entire dictionary
+    // first would make fixture allocation dominate the memory measurement.
+    private static func checkboxHistory(_ desktop: URL) throws {
+        let encoder = JSONEncoder()
+        let stamp = DreamStamp(at: Date(timeIntervalSinceReferenceDate: 700_000_000),
+                               signature: "synthetic-test-stamp", source: "manual", revision: 1)
+        let value = String(decoding: try encoder.encode(stamp), as: UTF8.self)
+        let data = try encoder.encode(DreamHistory())
+        guard let seen = data.range(of: Data("\"seen\":{}".utf8)) else { throw Failure.failed("history format") }
+        let path = DreamHistory.file(desktop)
+        try data.prefix(seen.upperBound - 1).write(to: path)
+        let file = try FileHandle(forWritingTo: path)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        for start in stride(from: 0, to: 570_000, by: 1_000) {
+            var chunk = ""
+            for i in start..<(start + 1_000) {
+                if i != 0 { chunk += "," }
+                chunk += "\"synthetic-task-\(i)\":\(value)"
+            }
+            try file.write(contentsOf: Data(chunk.utf8))
+        }
+        try file.write(contentsOf: data.suffix(from: seen.upperBound - 1))
+        print("Checkbox history bytes", try file.offset())
+    }
+
+    private static func checkCheckboxes(_ home: URL) async throws {
+        let desktop = home.appendingPathComponent("desktop")
+        let folder = home.appendingPathComponent("memory")
+        let app = OddotStore(dataFolder: desktop)
+        let memory = MemoryStore(folder: folder)
+        app.assistantLibrary = memory
+        app.mode = .tasks
+        app.english = false
+        let now = Date()
+        var desk = PersonalDesk()
+        let project = MemoryRecord(title: "纸鸢", body: "展览", category: .projects)
+        var cards = [project] + (1...116).map { MemoryRecord(title: "资料 \($0)", body: "样例", category: .knowledge) }
+        for local in [false, true] {
+            for i in 0..<(local ? 7 : 6) {
+                let created = now.addingTimeInterval(Double(i - 20) * 60)
+                let prefix = local ? "本机样例" : "展览样例"
+                let text = "\(prefix) \(i) 明天和小鹿检查纸鸢展览，确认场地与音响安排，整理反馈并附上演示清单。"
+                let done = i >= (local ? 5 : 4)
+                var todo = JournalTodo(text: text, due: i < 2 ? now : nil, priority: i < 2,
+                                       created: created, finished: done ? created : nil)
+                todo.plan = TodoPlan(action: text, importance: 1, progress: (local ? 99 : 88) - i)
+                if local {
+                    if i == 0 {
+                        todo.suggestCompletion(at: created, reason: "本机材料已交付", evidence: ["test"], sources: ["manual"])
+                    }
+                    var row = MemoryRecord(id: todo.id, title: text, body: "本机正文 \(i)", category: .tasks,
+                                           updated: created, isPrivate: true, state: done ? 4 : 1)
+                    row.importance = i < 2 || i == 4 ? 2 : 1
+                    row.deadline = todo.due
+                    if i != 4 { row.privateReminder = todo } // Also exercise an unbound, projected task.
+                    cards.append(row)
+                } else {
+                    desk.todos.append(todo)
+                    if i == 0 {
+                        var linked = TaskSync.mirror(todo, id: UUID())
+                        linked.links = [project.id]
+                        cards.append(linked)
+                    }
+                }
+            }
+        }
+        guard memory.commitConsolidation(cards) else { throw Failure.failed("checkbox cards") }
+        app.desk = desk
+        app.bindTaskSync(memory)
+        app.syncTasks()
+        // Model an existing library. The initial privacy migration and mirror
+        // creation are complete before the large ledger and user clicks.
+        try checkboxHistory(desktop)
+        func visible(_ done: Bool) -> [JournalTodo] {
+            TaskSync.visible(memory.records, app.desk, at: now, finished: done)
+        }
+        func references(_ store: OddotStore, _ library: MemoryStore) throws -> [UUID: String] {
+            var result: [UUID: String] = [:]
+            for done in [false, true] {
+                for row in TaskSync.visible(library.records, store.desk, at: now, finished: done) {
+                    let prefix = row.privateTaskID == nil ? "#" : "#P"
+                    guard let ref = store.todoReference(row), ref.hasPrefix(prefix),
+                          let number = Int(ref.dropFirst(prefix.count)), number > 0,
+                          result.updateValue(ref, forKey: row.id) == nil else { throw Failure.failed("missing reference") }
+                }
+            }
+            guard result.count == 13, Set(result.values).count == 13 else { throw Failure.failed("duplicate reference") }
+            return result
+        }
+        guard visible(false).count == 9, visible(true).count == 4, memory.records.count == 130,
+              app.desk.taskPairs?.count == 6 else { throw Failure.failed("mixed task fixture") }
+        let original = try references(app, memory)
+        var done = Set(visible(true).map(\.id))
+        func verify() throws {
+            let raw = try Data(contentsOf: desktop.appendingPathComponent("desk-v1.json"))
+            let saved = try JSONDecoder().decode(PersonalDesk.self, from: raw)
+            let rows = try JSONDecoder().decode([MemoryRecord].self,
+                from: Data(contentsOf: folder.appendingPathComponent("library-v1.json")))
+            guard !DreamTransaction.hasPending(home: desktop), !app.storageProblem, !memory.error,
+                  saved.todos.count == 6, saved.taskPairs?.count == 6, rows.count == 130,
+                  Set(TaskSync.visible(rows, saved, at: now, finished: true).map(\.id)) == done,
+                  Set(visible(true).map(\.id)) == done, try references(app, memory) == original
+            else { throw Failure.failed("lost checkmark or changed number") }
+            for pair in saved.taskPairs ?? [] {
+                guard let task = rows.first(where: { $0.id == pair.task }), !task.isPrivate,
+                      pair.done == done.contains(pair.todo), (task.state >= 4) == pair.done
+                else { throw Failure.failed("stale task mirror") }
+            }
+            let json = String(decoding: raw, as: UTF8.self)
+            for row in cards where row.isPrivate {
+                guard !json.localizedCaseInsensitiveContains(row.id.uuidString),
+                      !json.contains(row.title), !json.contains(row.body)
+                else { throw Failure.failed("private task leaked into desk") }
+            }
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1210, height: 780),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = NSHostingView(rootView: DeskSurface().environmentObject(app).environmentObject(memory))
+        window.orderFrontRegardless()
+        let first = Array(visible(false).prefix(3))
+        guard first[0].proposedCompletion != nil, first[1].privateTaskID != nil, first[2].privateTaskID == nil
+        else { throw Failure.failed("expected suggestion, private and linked public tasks") }
+        try app.beginDreamWrites(memory)
+        try await click("toggle", in: window)
+        try verify()
+        app.endDreamWrites(memory)
+        for reopening in [false, true] {
+            if reopening { try await click("completed", in: window) }
+            for item in reopening ? Array(first.reversed()) : first {
+                guard let ref = original[item.id], visible(reopening).first?.id == item.id
+                else { throw Failure.failed("unexpected row order") }
+                try await checkReference(ref, in: window)
+                if !reopening {
+                    try await click("inspect", in: window)
+                    try await checkReference(ref, in: window, inspector: true)
+                }
+                var start = 0.0
+                try await click("toggle", in: window) { start = ProcessInfo.processInfo.systemUptime }
+                let pending = app.taskSyncPending
+                func milliseconds() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+                let returned = milliseconds()
+                if reopening { done.remove(item.id) } else { done.insert(item.id) }
+                try await Task.sleep(for: .milliseconds(16))
+                window.contentView?.layoutSubtreeIfNeeded()
+                CATransaction.flush()
+                let frame = milliseconds()
+                try verify()
+                print("Checkbox", ref, reopening ? "reopen" : "complete", "eventMs", returned, "layoutMs", frame,
+                      "verifiedMs", milliseconds(), "syncPendingAtReturn", pending)
+                guard frame < 2_000 else { throw Failure.failed("slow checkbox " + ref) }
+                try await wait("stale checkbox inspector") { target("inspectClose", window.contentView) == nil }
+            }
+        }
+        let restored = OddotStore(dataFolder: desktop)
+        let library = MemoryStore(folder: folder)
+        restored.assistantLibrary = library
+        restored.bindTaskSync(library)
+        guard try references(restored, library) == original, !NSApp.isActive else { throw Failure.failed("reopened references") }
+        print("PASS checkbox, linked and private tasks, read-only, numbering and persistence")
+    }
+
     static func run(_ phase: String, _ home: URL) async throws {
+        if phase == "checkbox" {
+            try await checkCheckboxes(home.appendingPathComponent("checkbox"))
+            return
+        }
         let desktop = home.appendingPathComponent("desktop")
         let folder = home.appendingPathComponent("memory")
         let receipt = home.appendingPathComponent("ids.json")
@@ -296,8 +589,10 @@ extension View {
                     && app.desk.taskPairs?.count == 1
             }
             try verify(false, first: true)
+            try await checkReference("#1", in: window)
             try await click("inspect", in: window)
             try await wait("right inspector") { target("inspectClose", window.contentView) != nil }
+            try await checkReference("#1", in: window, inspector: true)
             guard app.editTodo == nil, window.attachedSheet == nil,
                   target("workStage", window.contentView) == nil else { throw Failure.failed("row opened editor or draft") }
             try await click("inspectEdit", in: window)
@@ -339,8 +634,10 @@ extension View {
             app.endDreamWrites(memory)
             try verify(false)
         case "complete":
+            try await checkReference("#1", in: window)
             try await click("inspect", in: window)
             try await wait("inspector before completion") { target("inspectClose", window.contentView) != nil }
+            try await checkReference("#1", in: window, inspector: true)
             try await click("toggle", in: window)
             try await wait("row still open") {
                 app.desk.todos.first?.finished != nil && target("toggle", window.contentView) == nil
@@ -353,6 +650,7 @@ extension View {
                 guard target("toggle", window.contentView) == nil else { throw Failure.failed("leaked into open") }
             }
             try await wait("missing completed row") { target("toggle", window.contentView) != nil }
+            try await checkReference("#1", in: window)
             try verify(true)
             app.english = true
             window.setContentSize(NSSize(width: 950, height: 690))
@@ -376,13 +674,16 @@ extension View {
             try await wait("external inspection of completed row") {
                 app.todoInspectionID == nil && target("oddotChat", window.contentView) != nil && app.editTodo == nil
             }
+            try await checkReference("#1", in: window, inspector: true)
             guard app.persist(JournalTodo(text: "Unrelated incoming to-do")) else { throw Failure.failed("incoming fixture") }
+            try await checkReference("#1", in: window, inspector: true)
             try await click("oddotChat", in: window)
             try await wait("Oddot attachment") {
                 let pair = app.desk.taskPairs?.first { $0.todo == item.id }
                 return app.mode == .chat && app.chosen.first == pair?.task && pair != nil
             }
             guard app.section == .oddot, app.pending == nil, app.workDraft.isEmpty else { throw Failure.failed("chat draft") }
+            try await checkPages(window, home: home.appendingPathComponent("pages"))
         default: throw Failure.failed("phase")
         }
         guard !NSApp.isActive, !app.storageProblem, !memory.error else { throw Failure.failed(phase) }
