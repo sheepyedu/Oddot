@@ -365,6 +365,8 @@ struct QuickSearch: View {
     @State var query = ""
     func match(_ s: String) -> Bool { query.isEmpty || s.localizedCaseInsensitiveContains(query) }
     var body: some View {
+        let todoMatches = app.localTodoMatches(query)
+        let localReference = app.hasPrivateTodoReference(query)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(Aizuri.secondary)
@@ -406,15 +408,25 @@ struct QuickSearch: View {
                             chat.archived ? app.t("已归档", "Archived") : app.t("聊天", "Chat")
                         ) { app.openChat(chat.id) }
                     }
-                    ForEach(app.desk.todos.filter { match($0.text) }) { item in
-                        result("checkmark.circle", item.text, app.t("待办", "To-do")) {
-                            app.searchDestination = .todo(item.id)
+                    ForEach(todoMatches) { item in
+                        let category = item.privateTaskID == nil ? app.t("待办", "To-do") : app.t("仅本机", "Local only")
+                        let label = category + (app.todoReference(item).map { " " + $0 } ?? "")
+                        let local = item.privateTaskID.flatMap { app.privateTodoNumber($0) }
+                        result("checkmark.circle", item.text, label) {
+                            if let local {
+                                app.searchDestination = .privateTodo(item.id, number: local)
+                            } else {
+                                app.searchDestination = .todo(item.id)
+                            }
                         }
                     }
                     ForEach(memory.records.filter { !$0.isPrivate && match($0.searchText(app.english)) }) { r in
                         result(r.category.icon, r.title, app.t("提问", "Ask")) { app.ask("", memoryID: r.id) }
                     }
-                    if !query.isEmpty {
+                    if localReference && todoMatches.isEmpty {
+                        Text(app.t("没有找到这个编号对应的本机待办。", "No local to-do matches this number."))
+                            .foregroundStyle(Aizuri.secondary).padding(10)
+                    } else if !query.isEmpty && !localReference {
                         result("sparkles", app.t("问奇异点 · ", "Ask Oddot · ") + query, app.t("奇异点", "Oddot")) { app.ask(query) }
                     }
                 }

@@ -195,6 +195,8 @@ struct PersonalDesk: Codable {
     var dispatchTitles:[UUID:String]? = nil
     var chats: [ChatLog] = []
     var todos: [JournalTodo] = []
+    // Desk-local metadata, deliberately outside JournalTodo's revision and sync payloads.
+    var todoNumbers: TodoNumbers?
     var notes: [String: String] = [:]
     var tracking: TrackingLedger? = nil
     var taskPairs: [TaskPair]? = nil
@@ -370,9 +372,45 @@ struct PersonalDesk: Codable {
     @Published var openDeepSeekSettings = false
     @Published var showSearch = false
     // A new sheet can only be presented after search has finished dismissing.
-    enum SearchDestination { case sidebar, todo(UUID) }
+    enum SearchDestination { case sidebar, todo(UUID), privateTodo(UUID, number: Int) }
     var searchDestination: SearchDestination?
     @Published var todoInspectionID: UUID?
+    /// A private reminder can retain its original desktop UUID in Memory
+    /// after it becomes a projection of a task with a different UUID.
+    private func privateTaskIDs(for ids: Set<UUID>) -> Set<UUID> {
+        guard !ids.isEmpty, let library = assistantLibrary else { return [] }
+        let linked = desk.linkedTodoIDs(ids)
+        return Set(library.allRecords.lazy.filter { row in
+            row.category == .tasks && row.isPrivate && (linked.contains(row.id)
+                || row.privateReminder.map { linked.contains($0.id) } == true)
+        }.map(\.id))
+    }
+
+    func hasPrivateTodoReference(_ query: String) -> Bool {
+        !TodoReference.privateMentions(in: query, scoped: true).isEmpty
+            || !privateTaskIDs(for: Set(TodoReference.uuids(in: query))).isEmpty
+    }
+
+    /// Only an explicit local reference can bring a private reminder into
+    /// search. Keep it out of free-text results and the shareable desk.
+    func localTodoMatches(_ query: String, at now: Date = Date()) -> [JournalTodo] {
+        guard assistantLibrary?.error != true else { return [] }
+        let references = TodoReference(query)
+        let matches = desk.chatTodos(in: assistantLibrary?.allRecords ?? []).filter { item in
+            references.isEmpty ? query.isEmpty || item.text.localizedCaseInsensitiveContains(query)
+                : references.matches(item, in: desk)
+        }
+        guard effectiveHomeAccess == .full, let library = assistantLibrary else { return matches }
+        let localIDs = privateTaskIDs(for: references.ids)
+        guard !references.privateNumbers.isEmpty || !localIDs.isEmpty else { return matches }
+        let records = library.records
+        return matches + [false, true].flatMap { done in
+            TaskSync.visible(records, desk, at: now, finished: done).filter { item in
+                guard item.privateTaskID == item.id, let number = privateTodoNumber(item.id) else { return false }
+                return localIDs.contains(item.id) || references.privateNumbers.contains(number)
+            }
+        }
+    }
     func inspectTodo(_ id: UUID) {
         guard let item = desk.todos.first(where: { $0.id == id }) else {
             flash(t("待办已移除", "This to-do has been removed."))
@@ -398,6 +436,14 @@ struct PersonalDesk: Codable {
         switch searchDestination {
         case .sidebar: editSidebar = true
         case .todo(let id): inspectTodo(id)
+        case .privateTodo(let id, let number):
+            guard localTodoMatches("#P\(number)").contains(where: { $0.privateTaskID == id }) else {
+                flash(t("此本机待办已不可用。", "This local to-do is no longer available."))
+                return
+            }
+            section = .oddot
+            mode = .tasks
+            todoInspectionID = id
         case nil: break
         }
     }
@@ -467,6 +513,7 @@ struct PersonalDesk: Codable {
     @Published var failed: UUID?
     @Published var notify: String?
     @Published var editTodo: JournalTodo?
+    @Published var todoChatChange: TodoChatChange?
     @Published var workApproval: String?
     @Published private var localAccount: WorkAccount?
     @Published private(set) var homeProviderRevision = 0
@@ -513,12 +560,32 @@ struct PersonalDesk: Codable {
         set { if !OddotEdition.isDeepSeek { localAccount = newValue } }
     }
     private var adoptingDesk = false
+    private var assigningTodoNumbers = false
+    // Local projections have their own namespace. This cache is intentionally
+    // outside PersonalDesk, JournalTodo and the model-facing snapshot.
+    @Published var privateTodoNumbers: [UUID: Int] = [:]
+    func privateTodoNumber(_ id: UUID) -> Int? { privateTodoNumbers[id] }
+    func todoReference(_ item: JournalTodo) -> String? {
+        guard let id = item.privateTaskID else { return desk.todoReference(item) }
+        guard id == item.id else { return nil }
+        return privateTodoNumber(id).map { "#P\($0)" }
+    }
     var taskObserver: AnyCancellable?
     var taskSyncPending = false
     var syncingTasks = false
     let sidebarConversations = SidebarConversationIndex()
     @Published var desk = PersonalDesk() {
         didSet {
+            // Also cover bulk replacements. Normal writes and staged transactions
+            // assign the numbers before publishing the updated desk.
+            guard !assigningTodoNumbers else { return }
+            if !adoptingDesk, !oldValue.todos.elementsEqual(desk.todos, by: {
+                $0.id == $1.id && $0.privateTaskID == $1.privateTaskID
+            }), let numbers = desk.updatedTodoNumbers() {
+                assigningTodoNumbers = true
+                desk.todoNumbers = numbers
+                assigningTodoNumbers = false
+            }
             sidebarConversations.invalidate()
             if !adoptingDesk { save() }
             queueTaskSync()
@@ -542,6 +609,15 @@ struct PersonalDesk: Codable {
     }
     private var sendTask: Task<Void, Never>?
     private var workChain: WorkChain?
+    // Inspect the request that owns the channel, even if another chat is now
+    // visible. A tool choosing just the first ID cannot disambiguate the user.
+    var ambiguousHomeTodoEdit: Bool {
+        guard let turn = workChain,
+              let question = desk.chats.first(where: { $0.id == turn.chat })?.entries.first(where: {
+                  $0.user && $0.id == turn.question
+              }) else { return false }
+        return desk.ambiguousTodoEdit(in: question.text)
+    }
     private var activeHomeTurn: UUID?
     private(set) weak var guideDriver: WorkRPC?
     private(set) var guideRouteDigest: String?
@@ -595,6 +671,21 @@ struct PersonalDesk: Codable {
         pending == chatID && pending != nil && upNext.count < 24 && chatInput.pendingTransfers == 0
             && draft.utf8.count <= 512000
     }
+    /// A local reference alone never authorizes a lookup by the model. An
+    /// explicit attachment still goes through the usual send-time checks.
+    private func needsPrivateAttachment(_ text: String) -> Bool {
+        let references = TodoReference(text)
+        let localIDs = privateTaskIDs(for: references.ids)
+        guard !references.privateNumbers.isEmpty || !localIDs.isEmpty else { return false }
+        if !chosen.isEmpty, let library = assistantLibrary, !library.error {
+            let attached = chatAttachments(in: library.records).filter { $0.isPrivate && $0.category == .tasks }.map(\.id)
+            if localIDs.isSubset(of: attached),
+               references.privateNumbers.isSubset(of: attached.compactMap({ privateTodoNumber($0) })) { return false }
+        }
+        flash(t("私密待办编号仅限本机。按 ⌘K 查找待办，或在待办右栏选择“奇异点聊天”主动附上任务。",
+                "Private to-do references are local. Press ⌘K to find the to-do, or choose Oddot chat in its inspector to attach the task."))
+        return true
+    }
     @discardableResult func enqueueHome() -> Bool {
         let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canQueue, let chatID, !body.isEmpty || !chatInput.files.isEmpty else { return false }
@@ -604,6 +695,7 @@ struct PersonalDesk: Codable {
             guard route != nil, DeepSeekHarness.claudePath != nil else { openHomeProviderSetup(); return false }
             guard (try? WorkFiles(chatInput.files, .claude)) != nil else { chatInput.error = attachmentError; return false }
         }
+        guard !needsPrivateAttachment(body) else { return false }
         if let issue = chatInput.imageInputIssue(chatInput.files,english:english) { chatInput.error=issue; return false }
         followUps.append(FollowUp(chat:chatID, access:effectiveHomeAccess, model:chatInput.options,
                                   provider:chatInput.agent, directory:chatInput.folder, text:body,
@@ -760,10 +852,15 @@ struct PersonalDesk: Codable {
             .sink { [weak self] _ in self?.objectWillChange.send() }
         let file = home.appendingPathComponent("desk-v1.json")
         do {
+            var migrated = false
             if FileManager.default.fileExists(atPath: file.path) {
-                desk = try JSONDecoder().decode(PersonalDesk.self, from: Data(contentsOf: file))
+                var restored = try JSONDecoder().decode(PersonalDesk.self, from: Data(contentsOf: file))
+                guard Set(restored.todos.map(\.id)).count == restored.todos.count else { throw CocoaError(.fileReadCorruptFile) }
+                migrated = restored.assignTodoNumbers()
+                desk = restored
             }
             canWrite = true
+            if migrated { save() }
             if dataFolder == nil { WorkSession.shared.restoreDispatches(from:self) }
         } catch { storageProblem = true }
     }
@@ -963,6 +1060,9 @@ struct PersonalDesk: Codable {
             else if row.state >= 4 { row.state = 1 }
             if row.privateReminder != nil || item.finished != nil || item.proposedCompletion != nil {
                 var metadata = item
+                // Projection identity is the task UUID, but the saved reminder
+                // can have its own historical UUID used by older conversations.
+                if let prior = row.privateReminder { metadata.id = prior.id }
                 metadata.privateTaskID = nil
                 if let prior = row.privateReminder,prior.text != item.text || prior.due != item.due || item.finished != nil {
                     metadata.plan = nil
@@ -1013,6 +1113,7 @@ struct PersonalDesk: Codable {
         }
         next.todos.removeAll { $0.id == item.id }
         next.todos.insert(saved, at: 0)
+        next.assignTodoNumbers()
         desk = next
         if storageProblem {
             // Do not leave an uncommitted edit visible or sync it to Memory.
@@ -1109,6 +1210,7 @@ struct PersonalDesk: Codable {
         let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = raw.isEmpty && !chatInput.files.isEmpty ? t("请查看所选附件。", "Please inspect the attachments.") : raw
         guard pending == nil, !text.isEmpty, chatInput.pendingTransfers == 0 else { return }
+        guard !needsPrivateAttachment(text) else { return }
         voice.stop()
         let bound = activeChat?.homeConfiguration
         if chatInput.configuration != bound { chatInput.bindConfiguration(bound) }
@@ -1163,9 +1265,12 @@ struct PersonalDesk: Codable {
         #endif
         client.channelID = channel?.id
         if access == .full {
-            client.recentContext = AssistantChannel.context(liveLibrary?.records ?? records)
+            client.recentContext = AssistantChannel.context(desk.modelMemories(in: liveLibrary?.allRecords ?? records))
             if let history = try? DreamHistory.read(home) {
-                let messages = history.messages.filter { $0.resolved == nil && !$0.replay }.suffix(5).map {
+                let messages = history.messages.filter {
+                    $0.resolved == nil && !$0.replay
+                        && !hasPrivateTodoReference($0.title) && !hasPrivateTodoReference($0.text)
+                }.suffix(5).map {
                     [$0.title, $0.text]
                 }
                 if !messages.isEmpty, let encoded = try? DreamHarness.json(messages) {
@@ -1178,7 +1283,7 @@ struct PersonalDesk: Codable {
         let id = thread.id
         guard
             let prompt = try? client.prompt(
-                question: text, history: thread.entries,
+                question: text, history: thread.entries.filter { !hasPrivateTodoReference($0.text) },
                 attachments: Array(attached), english: english)
         else {
             flash(t("无法准备问题，请稍后重试。", "Could not prepare this question. Try again."))

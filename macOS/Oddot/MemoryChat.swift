@@ -1,5 +1,27 @@
 import SwiftUI
 
+/// Background passes can read a separate library from the live desktop.
+/// Include historical reminder identities and bindings awaiting reconciliation.
+struct PrivateReminderScope {
+    private let ids: Set<UUID>
+
+    init(records: [MemoryRecord], desk: PersonalDesk) {
+        ids = desk.privateTodoIDs(in: records)
+    }
+
+    func contains(_ text: String) -> Bool {
+        !TodoReference.privateMentions(in: text, scoped: true).isEmpty
+            || !ids.isDisjoint(with: TodoReference.uuids(in: text))
+    }
+}
+
+extension OddotStore {
+    var localTodoReferenceNotice: String {
+        t("私密待办编号仅限本机。按 ⌘K 查找待办，或在待办右栏选择“奇异点聊天”主动附上任务。",
+          "Private to-do references are local. Press ⌘K to find the to-do, or choose Oddot chat in its inspector to attach the task.")
+    }
+}
+
 /// Owned by the desktop store, so switching panes doesn't cancel a turn or
 /// replace the Home composer. Neither tracking nor Dreaming reads this journal.
 @MainActor final class MemoryChatSession: ObservableObject {
@@ -15,7 +37,7 @@ import SwiftUI
     @Published var expanded = false
     private var job: Task<Void, Never>?
 
-    enum Issue: Equatable { case invalid, unsaved, failed, stopped, unavailable }
+    enum Issue: Equatable { case invalid, unsaved, failed, stopped, unavailable, localTodo }
     static let starters = [
         ("请帮我对记忆进行整理","Please organize my memories"),
         ("帮我优化记忆内容，保留重要细节。","Refine my memories and keep the important details."),
@@ -139,6 +161,11 @@ import SwiftUI
         let access = scope(app.dreamSafeAccess)
         let text = draft(access, english: app.english).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !busy, !blocked, !text.isEmpty, access != .selected else { return }
+        guard !app.hasPrivateTodoReference(text) else {
+            issue = .localTodo
+            app.flash(app.localTodoReferenceNotice)
+            return
+        }
         if let confirmedEdit {
             guard access == .full, text == confirmedEdit, !Self.isSuggestion(text)
             else { return }
@@ -163,11 +190,6 @@ import SwiftUI
         #endif
         let turn = Entry(user: true, text: text, scope: access.rawValue, provider: client.executedProvider, model: client.executedModel, providerDestination: client.deepSeek?.destination)
         let old = entries(access)
-        guard let prompt = try? client.prompt(question: text, history: old, attachments: [], english: app.english)
-        else {
-            issue = .failed
-            return
-        }
         question = turn
         issue = nil
         tool = nil
@@ -187,6 +209,20 @@ import SwiftUI
                 }
             }
             do {
+                // An earlier public task may now be private. Keep both sides of
+                // that turn on disk, outside the next request's context.
+                guard !app.hasPrivateTodoReference(text) else {
+                    self.issue = .localTodo
+                    return
+                }
+                var context = [Entry]()
+                let local = PrivateReminderScope(records: memory.allRecords, desk: app.desk)
+                for i in stride(from: 0, to: old.count, by: 2) where i + 1 < old.count {
+                    if !local.contains(old[i].text), !local.contains(old[i + 1].text) {
+                        context.append(contentsOf: old[i...i + 1])
+                    }
+                }
+                let prompt = try client.prompt(question: text, history: context, attachments: [], english: app.english)
                 try channel?.open()
                 let server = Task { @MainActor in
                     if let channel {
@@ -438,6 +474,8 @@ private struct MemoryChatPanel: View {
         } else if let issue = session.issue {
             HStack {
                 switch issue {
+                case .localTodo:
+                    Text(app.localTodoReferenceNotice)
                 case .stopped:
                     Text(t("对话已停止。已保存的修改会保留。", "Stopped. Saved edits are retained."))
                 case .failed:

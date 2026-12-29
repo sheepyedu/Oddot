@@ -217,12 +217,37 @@ enum ChannelChecks {
         let open = try await client.call("desktop_search", query)
         let item = (open["items"] as! [Object])[0]
         precondition(item["id"] as? String == todo["id"] as? String && item["priority"] as? Bool == true)
-        try await client.call("todo_update", ["id": item["id"]!, "expectedRevision": item["revision"]!, "done": true])
+        guard let reference = todo["reference"] as? String, reference == item["reference"] as? String else { throw WorkIssue.failed }
+        let lookup = try await client.call("desktop_search", ["kind": "todos", "query": reference])
+        let exact = (lookup["items"] as! [Object])[0]
+        precondition(exact["id"] as? String == todo["id"] as? String)
+        let priority = try await client.call("todo_update", ["id": " \(reference) ", "expectedRevision": exact["revision"]!, "priority": false])
+        let legacy = (exact["id"] as! String).lowercased()
+        let byID = try await client.call("desktop_search", ["kind": "todos", "query": legacy])
+        guard let latest = (byID["items"] as? [Object])?.first, latest["reference"] as? String == reference,
+              latest["revision"] as? String == priority["revision"] as? String, latest["priority"] as? Bool == false
+        else { throw WorkIssue.failed }
+        let receipt = try await client.call("todo_update", ["id": " \t\(legacy)\n", "expectedRevision": latest["revision"]!, "done": true])
+        precondition(receipt["completion"] as? String == "pending_user_confirmation" && receipt["reference"] as? String == reference)
         let done = try await client.call("desktop_search", query)
         precondition((done["items"] as? [Object])?.first?["done"] as? Bool == false)
         guard let pending = app.desk.todos.first, pending.finished == nil, pending.proposedCompletion != nil else { throw WorkIssue.failed }
         app.resolveCompletion(pending,completed:true)
         precondition(app.desk.todos.count == 1 && app.desk.todos.first?.finished != nil && app.desk.todos.first?.proposedCompletion == nil)
+
+        let alias = UUID()
+        var local = MemoryRecord(title: "PRIVATE_MCP_TASK", body: "PRIVATE_MCP_BODY", category: .tasks, isPrivate: true, importance: 2)
+        local.privateReminder = JournalTodo(id: alias, text: local.title)
+        precondition(memories.commitConsolidation(memories.allRecords + [local]))
+        let resultBefore = memories.allRecords
+        for token in [local.id.uuidString, alias.uuidString.lowercased()] {
+            try await client.call("memory_get", ["id": token, "includeFrozen": true], error: "not_found")
+            try await client.call("memory_update", ["id": token, "expectedRevision": AssistantEdits.revision(local), "state": 4], error: "protected_record")
+            try await client.call("todo_create", ["id": token, "text": "Collision"], error: "protected_record")
+        }
+        let blocked = try await client.call("memory_search", ["query": "PRIVATE_MCP"])
+        precondition((blocked["items"] as? [Object])?.isEmpty == true && memories.allRecords == resultBefore)
+        print("PASS full Home MCP private task/alias read, update and creation denials, padded UUID and #N edits")
 
         let name = "样例文件.md"
         let fixture = files.appendingPathComponent(name)

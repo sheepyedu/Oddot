@@ -90,10 +90,19 @@ struct PeopleView: View {
     private enum Presentation { case network, list, projects }
     @State private var group: PeopleGroup = .friends
     @State private var presentation: Presentation = .network
+    @State private var includePrivate = false
     @State private var selected: UUID?
     @State private var editing: MemoryRecord?
     @State private var detail: MemoryRecord?
     @State private var importing = false
+    nonisolated static func endPrivateComparison(_ enabled: inout Bool, selected: inout UUID?) {
+        guard enabled else { return }
+        enabled = false
+        selected = nil
+    }
+    private func childDismissed() {
+        Self.endPrivateComparison(&includePrivate, selected: &selected)
+    }
     private var records: [MemoryRecord] {
         preview ? MemoryPreview.records(app.english) : store.records
     }
@@ -144,7 +153,17 @@ struct PeopleView: View {
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             .accessibilityIdentifier("people.presentation")
             if presentation == .projects {
-                Text(app.t("全部分组", "All groups")).font(.callout).foregroundStyle(Aizuri.secondary)
+                if !preview {
+                    Toggle(isOn: Binding(get: { includePrivate }, set: { value in
+                        selected = nil
+                        includePrivate = value
+                    })) {
+                        Label(app.t("包含私密记忆", "Include private memories"), systemImage: "lock.fill")
+                    }
+                    .toggleStyle(.checkbox).fixedSize()
+                    .help(app.t("仅在本机查看。离开项目视图后自动关闭。", "Local to this view. Turns off when you leave Projects."))
+                    .accessibilityIdentifier("people.projects.private")
+                }
             } else {
                 let picker = Picker(app.t("人物分组", "People group"), selection: $group) {
                     ForEach(PeopleGroup.allCases) { value in
@@ -249,7 +268,10 @@ struct PeopleView: View {
                   refresh[id] == result.request else { return }
             values.merge(result.counts) { _, fresh in fresh }
         }
-        let projects = presentation == .projects ? PeopleProjectIndex(records, query: query, english: app.english) : nil
+        let visible = !managedVisibility || (app.section == .memory && app.memoryCategory == .people)
+        let showPrivate = includePrivate && !preview && visible
+        let projects = presentation == .projects
+            ? PeopleProjectIndex(records, query: query, english: app.english, includePrivate: showPrivate) : nil
         let matches = projects == nil ? matchesByGroup : [:]
         let matchingPeople = projects?.people ?? matches[group] ?? []
         let people = projects?.people ?? sortedPeople(matchingPeople, counts: counts, sample: preview)
@@ -274,7 +296,7 @@ struct PeopleView: View {
                         VStack(spacing: 10) {
                             if let projects {
                                 PeopleProjectView(index: projects, query: query, selected: focused?.id, select: { selected = $0 })
-                                    .id(preview)
+                                    .id(preview ? 0 : showPrivate ? 2 : 1)
                             } else if presentation == .network {
                                 PeopleMap(
                                     rows: people, selected: focused?.id, select: { selected = $0 }, preview: preview, managedVisibility: managedVisibility
@@ -286,11 +308,12 @@ struct PeopleView: View {
                             .modifier(PeopleRegion(inset: reserved))
                             .accessibilityHidden(cover).allowsHitTesting(!cover).opacity(cover ? 0 : 1)
                         if let focused {
-                            PeopleProfile(item: focused, all: projects?.library ?? records, preview: preview, close: { selected = nil }) {
+                            PeopleProfile(item: focused, all: projects?.library ?? records, preview: preview,
+                                          childDismissed: childDismissed, close: { selected = nil }) {
                                 value in
                                 detail = value
                             } add: {
-                                editing = MemoryRecord(title: "", body: "", category: .knowledge, links: [focused.id])
+                                editing = TopicActions.draft(.knowledge, linkedTo: focused)
                             }
                             .frame(width: pane, height: proxy.size.height)
                             .id(focused.id)
@@ -309,14 +332,20 @@ struct PeopleView: View {
             if old != nil, current == nil, old == selected { selected = nil }
         }
         .onChange(of: query) { _, _ in selected = nil }
-        .onChange(of: preview) { _, _ in selected = nil }
+        // Saving a new person can also leave Projects without using the picker.
+        .onChange(of: presentation) { _, next in if next != .projects { includePrivate = false } }
+        .onChange(of: preview) { _, _ in selected = nil; includePrivate = false }
+        .onChange(of: visible) { _, shown in
+            if !shown { childDismissed() }
+        }
+        .onDisappear(perform: childDismissed)
         .animation(reduce ? nil : .smooth(duration: 0.25), value: presentation)
         .animation(reduce ? nil : .smooth(duration: 0.24), value: preview)
         .animation(reduce ? nil : .smooth(duration: 0.26), value: selected != nil)
-        .sheet(item: $editing) { draft in
+        .sheet(item: $editing, onDismiss: childDismissed) { draft in
             MemoryEditor(initial: draft, forcePeople: draft.category == .people) { saved in
                 if saved.category == .people {
-                    if presentation == .projects { presentation = .list }
+                    if presentation == .projects { includePrivate = false; presentation = .list }
                     group = saved.circle
                     selected = saved.id
                     resetSearch()
@@ -326,13 +355,14 @@ struct PeopleView: View {
         .sheet(
             item: $detail,
             onDismiss: {
+                childDismissed()
                 if presentation != .projects, let selected,
                    let person = records.first(where: { $0.id == selected }), person.circle != group {
                     group = person.circle
                 }
             }
-        ) { value in MemoryDetail(initial: value, preview: preview) }
-        .sheet(isPresented: $importing) { PeopleImport(group: group) }
+        ) { value in MemoryDetail(initial: value, preview: preview, linkScope: MemoryLinkScope(projects)) }
+        .sheet(isPresented: $importing, onDismiss: childDismissed) { PeopleImport(group: group) }
         .environment(\.peopleCounts, counts)
         .onChange(of: sources) { _, allowed in
             // Also purge while parked behind a chat. Reauthorizing the same
@@ -421,6 +451,7 @@ private struct PeopleProfile: View {
     let item: MemoryRecord
     let all: [MemoryRecord]
     let preview: Bool
+    let childDismissed: () -> Void
     let close: () -> Void
     let detail: (MemoryRecord) -> Void
     let add: () -> Void
@@ -443,7 +474,7 @@ private struct PeopleProfile: View {
                         Text(item.personSubtitle).font(.callout).foregroundStyle(Aizuri.secondary).multilineTextAlignment(.center)
                     }
                     if !preview {
-                        PersonEditActions(row: item)
+                        PersonEditActions(row: item, onDismiss: childDismissed)
                     }
                     Text(item.fields["0"] ?? item.stateName(app.english)).foregroundStyle(Aizuri.secondary).lineLimit(2)
                     HStack(spacing: 6) {
@@ -580,6 +611,7 @@ struct PersonActions: ViewModifier {
 private struct PersonEditActions: View {
     @EnvironmentObject private var app: OddotStore
     let row: MemoryRecord
+    let onDismiss: () -> Void
     @State private var edit = false
     @State private var confirmRemoval = false
     var body: some View {
@@ -592,7 +624,7 @@ private struct PersonEditActions: View {
                     .background(Aizuri.danger.opacity(0.08),in:.rect(cornerRadius:5))
             }.buttonStyle(.plain).help(app.t("删除人物","Delete person"))
                 .accessibilityLabel(app.t("删除人物","Delete person"))
-        }.disabled(app.memoryReadOnly).sheet(isPresented: $edit) { PersonNameEditor(row: row) }
+        }.disabled(app.memoryReadOnly).sheet(isPresented: $edit, onDismiss: onDismiss) { PersonNameEditor(row: row) }
          .modifier(PersonRemoval(row:row,confirm:$confirmRemoval))
     }
 }

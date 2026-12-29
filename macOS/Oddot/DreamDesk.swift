@@ -16,6 +16,12 @@ struct DreamDesk: View {
     @State private var selectedFocus: DreamAttention?
     @State private var featuredTodo: UUID?
     @State private var pendingTodo: UUID?
+    private struct SummaryRequest: Equatable {
+        let day: Date
+        let calendar: Calendar
+        let revision: UInt64
+    }
+    @State private var summary: (request: SummaryRequest, value: DreamDaySummary)?
     @ObservedObject private var hub = ConnectorHub.shared
     @State private var text = ""
     private func t(_ zh: String, _ en: String) -> String { app.t(zh, en) }
@@ -70,7 +76,6 @@ struct DreamDesk: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .onAppear {
-            runtime.load(app)
             showcase = DreamShowcase.load(app.home)
             day = app.dreamDay ?? Calendar.current.startOfDay(for: Date())
         }
@@ -124,18 +129,27 @@ struct DreamDesk: View {
     }
     private func move(_ n: Int) { day = Calendar.current.date(byAdding: .day, value: n, to: day) ?? day }
     @MainActor private func route() async {
-        guard let id = app.dreamMessageID else { return }
+        guard let id = app.dreamMessageID else {
+            await runtime.refreshForDisplay(app)
+            return
+        }
         setup = false
         showCalendar = false
         page = 2
         // Do not dismiss an in-progress edit or a reply to a different message.
         // Let the current sheet finish before presenting the tapped notification.
-        while app.showSettings || app.showLogin || app.showSearch || app.editSidebar || app.editTodo != nil
-                || showArchive || comparison || selectedMessage != nil {
+        while !Task.isCancelled, app.dreamMessageID == id {
+            if !app.showSettings, !app.showLogin, !app.showSearch, !app.editSidebar, app.editTodo == nil,
+               !showArchive, !comparison, selectedMessage == nil, !runtime.busy {
+                if let generation = await runtime.refreshForDisplay(app),
+                   runtime.isCurrentDisplay(generation, app: app) { break }
+                // A scheduler write or another read of this same profile may
+                // have won. Never clear the notification against a stale copy.
+                guard runtime.requestedHome == app.home, runtime.issue != "history_unreadable" else { return }
+            }
             do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
         }
         guard !Task.isCancelled, app.dreamMessageID == id else { return }
-        runtime.load(app)
         let featured = app.dreamFeaturedTodo
         app.dreamFeaturedTodo = nil
         app.dreamMessageID = nil
@@ -331,6 +345,31 @@ struct DreamDesk: View {
         app.reviewDay = day
         app.mode = .review
     }
+    // Scanning the event index is proportional to the entire import, even for
+    // a quiet day. Only a new day or a new ledger needs another pass.
+    private var dayOverview: some View {
+        let request = SummaryRequest(day: day, calendar: .current, revision: runtime.historyRevision)
+        return Group {
+            if let summary, summary.request == request {
+                DreamOverview(snapshot: summary.value, openTimeline: { page = 1 },
+                              openReview: openReview, reply: { selectedMessage = $0 })
+                    .id(day)
+            } else {
+                ProgressView(t("正在汇总当日记录…", "Summarizing the day…"))
+                    .controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+            }
+        }
+        .task(id: request) {
+            guard summary?.request != request else { return }
+            let history = h
+            let job = Task.detached(priority: .userInitiated) {
+                DreamDaySummary(history: history, day: request.day, calendar: request.calendar)
+            }
+            let value = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
+            guard !Task.isCancelled, request.day == day, request.revision == runtime.historyRevision else { return }
+            summary = (request, value)
+        }
+    }
     private var overview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -362,11 +401,7 @@ struct DreamDesk: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14).dreamPanel(.quaternary.opacity(0.45), radius: 14)
                 }
-                DreamOverview(
-                    snapshot: DreamDaySummary(history: h, day: day), openTimeline: { page = 1 },
-                    openReview: openReview, reply: { selectedMessage = $0 }
-                )
-                .id(day)
+                dayOverview
             }.padding(.horizontal, 3).padding(.bottom, 18)
         }.scrollBounceBehavior(.basedOnSize)
     }
@@ -454,8 +489,9 @@ struct DreamDesk: View {
                         if msg.resolved == nil {
                             HStack {
                                 Button(t("回复", "Reply")) { selectedMessage = msg }
-                                if let id = msg.todo, app.desk.todos.contains(where: { $0.id == id }) {
-                                    Button(t("查看待办", "Open to-do")) { app.inspectTodo(id) }
+                                if let id = msg.todo, let todo = app.desk.todos.first(where: { $0.id == id }) {
+                                    let suffix = app.todoReference(todo).map { " " + $0 } ?? ""
+                                    Button(t("查看待办", "Open to-do") + suffix) { app.inspectTodo(id) }
                                 }
                                 Button(t("已阅", "Dismiss")) { runtime.resolve(msg.id, response: nil, app: app) }
                             }
@@ -472,17 +508,24 @@ struct DreamDesk: View {
             && app.homeAccess == .full && app.homeProviderReady
     }
     private func sendReply(_ msg:DreamMessage) {
-        guard canReply else{return}
-        let response = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        runtime.resolve(msg.id, response: response, app: app)
+        guard canReply, let prompt = Self.prepareReply(msg, draft: &text, app: app, runtime: runtime) else { return }
         selectedMessage = nil
-        text = ""
         app.openChat()
-        app.draft = t(
-            "关于你此前的提醒「\(msg.title)」，我的答复是「\(response)」。请核对相关信息并按我的答复更新。",
-            "My answer to your reminder “\(msg.title)” is “\(response)”. Check the relevant information and update accordingly."
-        )
+        app.draft = prompt
         app.send(records: memories.records)
+    }
+    static func prepareReply(_ msg: DreamMessage, draft: inout String, app: OddotStore, runtime: DreamRuntime) -> String? {
+        let reply = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !app.hasPrivateTodoReference(reply), !app.hasPrivateTodoReference(msg.title) else {
+            app.flash(app.localTodoReferenceNotice)
+            return nil
+        }
+        guard !reply.isEmpty, runtime.resolve(msg.id, response: reply, app: app) else { return nil }
+        draft = ""
+        return app.t(
+            "关于你此前的提醒「\(msg.title)」，我的答复是「\(reply)」。请核对相关信息并按我的答复更新。",
+            "My answer to your reminder “\(msg.title)” is “\(reply)”. Check the relevant information and update accordingly."
+        )
     }
     private func reply(_ msg: DreamMessage) -> some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -493,6 +536,10 @@ struct DreamDesk: View {
             }
             TextField(t("告诉奇异点你的决定", "Your answer"), text: $text, axis: .vertical).lineLimit(3...8)
                 .chatReturn(enabled:canReply) {sendReply(msg)}
+            if app.hasPrivateTodoReference(text) || app.hasPrivateTodoReference(msg.title) {
+                Text(app.localTodoReferenceNotice).font(.callout).foregroundStyle(Aizuri.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button(t("取消", "Cancel")) {
                     selectedMessage = nil

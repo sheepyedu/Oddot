@@ -670,6 +670,20 @@ private struct MobileCheckFailure: Error { let reason: String }
 
         let chat = ChatLog(entries: [Entry(user: true, text: "Question"), Entry(user: false, text: "Answer")])
         app.desk.chats = [chat]
+        let secret = MemoryRecord(title: "Only on this Mac", body: "", category: .tasks, isPrivate: true, importance: 2)
+        try check(memory.save(secret), "private reminder fixture")
+        for token in ["#P1", secret.id.uuidString.lowercased()] {
+            for op in ["chat.send", "chat.steer", "work.launch", "work.steer", "dream.action"] {
+                let response = try await rpc(op, [
+                    "chat_id": chat.id.uuidString, "text": token, "prompt": token, "agent": "codex",
+                    "access": "readOnly", "cwd": root.path, "memory_scope": "off",
+                    "decision": "accept", "response": token,
+                ])
+                try check(response.mobileString("error") == "private_todo_local_only" &&
+                          app.pending == nil && app.desk.chats[0].entries.count == 2 && executed == 0,
+                          "\(op) rejects local references before dispatch")
+            }
+        }
         app.pending = chat.id
         try sync.refresh()
         let beforeTools = sync.syncCursor

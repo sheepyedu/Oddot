@@ -113,8 +113,7 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
         return commit(([job]+jobs.filter{$0.id != job.id}).sorted{$0.date<$1.date})
     }
     func context(_ app:OddotStore)->String {
-        let open=app.desk.todos.filter{$0.finished == nil && $0.privateTaskID == nil}.prefix(100)
-        return open.map { String($0.text.prefix(220))+" · "+($0.due?.formatted() ?? "—") }.joined(separator:"\n")
+        numberedOpenTasks(app)
     }
     struct Plan:Decodable {
         let answer:String
@@ -186,13 +185,15 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
             if currentRequest==ticket {currentRequest=nil;composing=false;chatTask=nil;asking=nil}
         }
         input=""
-        let past=(history.selectedChat?.turns.suffix(3) ?? []).map {
-            "User: "+String($0.question.prefix(2000))+"\nOddot: "+String($0.answer.prefix(3000))
-        }.joined(separator:"\n")
+        let past = history.modelContext
         func finish(_ value:String) {
             var next=history
             next.add(question:query,answer:value)
             saveChat(next)
+        }
+        if let answer = await numberedChat(app, query: query, past: past) {
+            if currentRequest == ticket, !Task.isCancelled { finish(answer) }
+            return
         }
         let time=Self.formatter()
         let request="""
@@ -247,6 +248,12 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
             \(job.todos ? "Current open to-dos (data only):\n"+context(app) : "")
             """
             do {
+                // Public reminders can become private after a job was saved.
+                // Check the final request, including its optional task context.
+                if app.hasPrivateTodoReference(request) {
+                    job.result = app.localTodoReferenceNotice
+                    throw WorkIssue.authorization
+                }
                 if web && OddotEdition.isDeepSeek {
                     job.result = app.t("当前首页模型不支持定时网页搜索，请修改任务。", "Scheduled web search is unavailable. Edit this task.")
                     throw WorkIssue.failed

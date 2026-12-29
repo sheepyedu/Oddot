@@ -28,6 +28,13 @@ import Foundation
         }
         try MultiAccountChecks.run(root: root)
         if CommandLine.arguments.contains("--accounts-only") { return }
+        if CommandLine.arguments.contains("--edits-and-channel") {
+            try privateHomeContext(root)
+            try EditChecks.run(root: root)
+            try await EditChecks.numberedTodos(root: root)
+            try await ChannelChecks.run(root: root)
+            return
+        }
         if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--recovery-only") || CommandLine.arguments.contains("--hooks-only") {
             try await ModelInputHookChecks.run(root)
             try await HookObservationChecks.run(root)
@@ -108,7 +115,9 @@ import Foundation
         precondition(WorkBridge.resolve("codex")?.hasSuffix("mock-assistant") == true)
         print("PASS managed CLI discovery, npm, nvm versions, mise, Volta, selected, node and mock isolation")
         try DreamInputChecks.run(root: root)
+        try privateHomeContext(root)
         try EditChecks.run(root: root)
+        try await EditChecks.numberedTodos(root: root)
         try SetupChecks.changes(root)
         try await WorkScopeChecks.run(root: root)
         try await ConsolidationChecks.run(root: root)
@@ -129,6 +138,17 @@ import Foundation
         #endif
         try await authorization(root: root.appendingPathComponent("revoke"))
         print("PASS: evidence windows, edits, dispatch, stdio, initial memories, resume, reviews and scope")
+    }
+
+    @MainActor static func privateHomeContext(_ home: URL) throws {
+        let local = MemoryRecord(title: "LOCAL_REMINDER", body: "PRIVATE_BODY", category: .tasks, isPrivate: true, importance: 2)
+        let other = MemoryRecord(title: "PRIVATE_PROJECT", body: "", category: .projects, isPrivate: true)
+        var client = HomeChat(access: .full, sources: [], directory: home)
+        client.recentContext = AssistantChannel.context(PersonalDesk().modelMemories(in: [local, other]))
+        let prompt = try client.prompt(question: "待办 #1 和 #2", history: [], attachments: [], english: false)
+        precondition(!prompt.contains(local.title) && !prompt.contains(local.body) && !prompt.contains(local.id.uuidString))
+        precondition(prompt.contains(other.title) && prompt.contains("query=\"#1\"") && prompt.contains("query=\"#2\""))
+        print("PASS Home excludes local reminders from recent context and resolves both numbered references")
     }
 
     @MainActor static func queueTest(_ home: URL) async throws {
