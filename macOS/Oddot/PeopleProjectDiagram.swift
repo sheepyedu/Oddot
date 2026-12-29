@@ -71,7 +71,7 @@ struct PeopleProjectDiagram: View {
     let choose: ([Int]) -> Void
 
     static let letters = ["A", "B", "C"]
-    static let inks = [Aizuri.lake, Aizuri.jade, Aizuri.warning]
+    static var inks: [Color] { [Aizuri.lake, Aizuri.jade, Aizuri.warning] }
 
     var body: some View {
         let layout = PeopleProjectLayout(count: comparison.projects.count, width: width)

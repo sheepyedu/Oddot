@@ -340,7 +340,7 @@ extension WorkSession {
     func accepts(_ app: OddotStore) -> Bool {
         let spokenCallback = app.voice.workCallbacks.owns(self)
         guard policyValid, app.home == home, app.isChatPending(chat) || spokenCallback, app.homeAccess == .full,
-            app.homeProviderReady, (!OddotEdition.isDeepSeek || homeRoute?.stillSelected == true), !app.storageProblem,
+            (!OddotEdition.isDeepSeek || (app.homeProviderReady && homeRoute?.stillSelected == true)), !app.storageProblem,
             let thread = app.desk.chats.first(where: { $0.id == chat })
         else { return false }
         if spokenCallback {

@@ -1035,6 +1035,14 @@ private final class VoicePipe: @unchecked Sendable {
         guard active, activeEngine == .local, stream != nil, reply == nil,
               let text = pendingFollowUp, !text.isEmpty,
               let driver = activeDriver, driver.canGuide else { return }
+        if OddotEdition.isDeepSeek,
+           !(client?.deepSeek?.stillSelected == true && app.homeProviderReady) {
+            if let chatID = activeChatID, let origin = client {
+                pendingFollowUp = nil
+                app.retainVoiceFollowUp(text, chat: chatID, client: origin, uncertain: true)
+            }
+            return
+        }
         let token = turn
         let chatID = activeChatID
         let origin = client

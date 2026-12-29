@@ -223,6 +223,11 @@ def build(tmp, env):
         connectors / "oddot_connectors",
         ignore=shutil.ignore_patterns("__pycache__", "node_modules"),
     )
+    shutil.copytree(
+        CON / "tools",
+        connectors / "tools",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
     (connectors / ".venv").symlink_to(CON / ".venv", target_is_directory=True)
     build_env = dict(env, CONFIGURATION="Debug")
     # A local runner can keep the static library outside the Homebrew prefix.

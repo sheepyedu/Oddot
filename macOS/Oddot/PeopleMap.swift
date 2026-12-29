@@ -1,9 +1,9 @@
 import SwiftUI
 
 enum PeopleInk {
-    static let graphite = Aizuri.slate
-    static let current = Aizuri.accent
-    static let sky = Aizuri.lake
+    static var graphite: Color { Aizuri.slate }
+    static var current: Color { Aizuri.accent }
+    static var sky: Color { Aizuri.lake }
 }
 
 struct ActivityTag: View {

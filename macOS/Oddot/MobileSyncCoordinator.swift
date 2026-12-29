@@ -866,7 +866,7 @@ struct MobileSyncDelta {
         case "chat.steer":
             let message = try text(body, "text")
             if let app {
-                guard app.pending == id, let driver = app.guideDriver, driver.canGuide,
+                guard app.pending == id, app.canSteerCurrentTurn, let driver = app.guideDriver,
                       log.entries.last(where: \.user)?.scope != "full" || (device.maxAccess == .full && unlocked),
                       driver.guide(message, receipt: { _ in }) else { throw MobileError.busy }
             } else if let i = test?.desk.chats.firstIndex(where: { $0.id == id }) {

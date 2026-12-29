@@ -294,6 +294,11 @@ private struct WorkEditorField: NSViewRepresentable {
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let v = scroll.documentView as? WorkTextView else { return }
+        let _ = context.environment.oddotStyle
+        let ink = NSColor(Aizuri.ink)
+        let accent = NSColor(Aizuri.accent)
+        if v.textColor != ink { v.textColor = ink }
+        if v.insertionPointColor != accent { v.insertionPointColor = accent }
         let coordinator = context.coordinator
         coordinator.editor = self
         v.setAccessibilityLabel(work.homeEditor ? SectionID.oddot.title(en) : "Work")

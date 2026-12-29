@@ -462,7 +462,7 @@ struct PersonalDesk: Codable {
     @Published private(set) var homeProviderRevision = 0
     var homeProviderReady: Bool {
         if OddotEdition.isDeepSeek { return DeepSeekHarness.isInteractiveReady }
-        return account?.signedIn == true || ConnectorAI.enabled || WorkDiscovery.shared.accounts[.codex]?.inheritedAPI == true
+        return account?.signedIn == true || ConnectorAI.enabled
     }
     var homeProviderDestination: String {
         if OddotEdition.isDeepSeek {
@@ -534,6 +534,16 @@ struct PersonalDesk: Codable {
     private var workChain: WorkChain?
     private var activeHomeTurn: UUID?
     private(set) weak var guideDriver: WorkRPC?
+    private(set) var guideRouteDigest: String?
+    var canSteerCurrentTurn: Bool {
+        guard guideDriver?.canGuide == true else { return false }
+        if OddotEdition.isDeepSeek {
+            guard let digest = guideRouteDigest,
+                  digest == DeepSeekHarness.interactiveConfig?.routeDigest,
+                  homeProviderReady else { return false }
+        }
+        return true
+    }
     @Published private(set) var liveGoal:WorkGoal?
     @Published private(set) var liveTeam: WorkJournal?
     struct FollowUp: Identifiable {
@@ -626,7 +636,8 @@ struct PersonalDesk: Codable {
     func canGuide(_ item: FollowUp) -> Bool {
         !item.guiding && !item.uncertain && item.files.isEmpty && item.memories.isEmpty
             && item.text.utf8.count <= 32000 && pending == item.chat && sameContext(item)
-            && guideDriver?.canGuide == true
+            && canSteerCurrentTurn
+            && (!OddotEdition.isDeepSeek || item.route?.routeDigest == guideRouteDigest)
     }
     func guide(_ item: FollowUp) {
         guard canGuide(item), let driver = guideDriver,
@@ -1328,12 +1339,14 @@ struct PersonalDesk: Codable {
         defer { endpoint?.endHomeTurn(turn) }
         if client.workFeedback == nil {
             let destination = pending.map { ReplyDestination.home($0) }
+            let routeDigest = client.deepSeek?.routeDigest
             client.onDriver = { [weak self] driver in
                 driver.host?.observesHomeTools = true
                 driver.inputDestination = destination
                 Task { @MainActor in
                     guard let self, self.activeHomeTurn == turn, self.currentRequest == request else { return }
                     self.guideDriver = driver
+                    self.guideRouteDigest = routeDigest
                 }
             }
         } else {
@@ -1356,6 +1369,7 @@ struct PersonalDesk: Codable {
             if activeHomeTurn == turn {
                 activeHomeTurn = nil
                 guideDriver = nil
+                guideRouteDigest = nil
                 liveGoal = nil
                 liveChat = nil
                 liveTeam = nil
