@@ -12,16 +12,18 @@ enum DeepSeekHarness {
     static let defaultModel1214 = "deepseek-v4-1-flash-261214"
     static let defaultModel1017 = "deepseek-v4-1-flash-261017"
 
-    static var dreamMCPServerName: String { OddotEdition.isDeepSeek ? "oddot_ds_dream" : "oddot_dream" }
-    static var memoryMCPServerName: String { OddotEdition.isDeepSeek ? "oddot_ds_memory" : "oddot_memory" }
+    static var dreamMCPServerName: String { OddotEdition.mcpDreamServerName }
+    static var memoryMCPServerName: String { OddotEdition.mcpMemoryServerName }
     static var dreamToolPrefix: String { "mcp__\(dreamMCPServerName)__" }
-    private static var scratchPrefix: String { OddotEdition.isDeepSeek ? "Oddot-DS-Claude-" : "Oddot-DeepSeek-" }
+    private static var scratchPrefix: String { OddotEdition.tempDirPrefix + (OddotEdition.isDeepSeek ? "-Claude-" : "-DeepSeek-") }
 
     static let enabledKey = "oddot.deepseek.harness.enabled.v1"
     static let baseURLKey = "oddot.deepseek.harness.baseURL.v1"
     static let modelKey = "oddot.deepseek.harness.model.v1"
     static let modeKey = "oddot.deepseek.harness.mode.v1"  // "dsh" or "custom"
-    private static let keychainService = "local.oddot.deepseek.harness"
+    // Keep the pre-edition Codex account. The other installation must not
+    // silently reuse that credential when no provider has been selected.
+    static let keychainService = OddotEdition.keychainPrefix + (OddotEdition.isDeepSeek ? ".harness.v1" : ".deepseek.harness")
     private static let keychainAccount = "default"
 
     struct Config: Sendable {
@@ -423,7 +425,7 @@ enum DeepSeekHarness {
     }
 
     private static func writeClaudeConfig(in dir: URL, config: Config) throws -> URL {
-        let cfgDir = dir.appendingPathComponent(OddotEdition.isDeepSeek ? "Oddot-DS-Claude-cfg" : "claude-cfg", isDirectory: true)
+        let cfgDir = dir.appendingPathComponent(OddotEdition.isDeepSeek ? "\(OddotEdition.tempDirPrefix)-Claude-cfg" : "claude-cfg", isDirectory: true)
         try FileManager.default.createDirectory(
             at: cfgDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let settings: Object = [
@@ -455,7 +457,7 @@ enum DeepSeekHarness {
             env[name] = inherited[name]
         }
         #endif
-        let isolatedHome = dir.appendingPathComponent(OddotEdition.isDeepSeek ? "Oddot-DS-Claude-home" : "claude-home", isDirectory: true)
+        let isolatedHome = dir.appendingPathComponent(OddotEdition.isDeepSeek ? "\(OddotEdition.tempDirPrefix)-Claude-home" : "claude-home", isDirectory: true)
         try? FileManager.default.createDirectory(
             at: isolatedHome, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         env["HOME"] = isolatedHome.path

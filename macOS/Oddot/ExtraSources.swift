@@ -106,12 +106,13 @@ struct ExtraSource:Identifiable,Sendable {
         let text = (try? String(contentsOf:dir.appendingPathComponent("SourceGuides/"+id+"/"+(en ? "en":"zh-Hans")+"-human.md"),encoding:.utf8)) ?? ""
         return OddotLanguage.guide(text, english: en)
     }
+    static let keychainService = OddotEdition.keychainPrefix + ".source"
     func keychain(_ root:URL,_ value:String?=nil,remove:Bool=false)throws->String {
         #if ODDOT_SANDBOX
         throw Failure("keychain")
         #else
         let account=WorkLaunch.digest([root.standardizedFileURL.path,id])
-        var q:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:OddotEdition.keychainPrefix + ".source",kSecAttrAccount as String:account]
+        var q:[String:Any]=[kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:Self.keychainService,kSecAttrAccount as String:account]
         if remove {
             let rc=SecItemDelete(q as CFDictionary)
             guard rc==errSecSuccess || rc==errSecItemNotFound else {throw Failure("keychain")}

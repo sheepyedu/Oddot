@@ -166,7 +166,7 @@ final class DeepSeekProviderStore: @unchecked Sendable {
     static let profileDefaults = UserDefaults.standard
     #endif
     static let shared = DeepSeekProviderStore()
-    static let service = "local.oddot.deepseek.profiles.v1"
+    static let service = OddotEdition.keychainPrefix + ".profiles.v1"
     static let metadataKey = "oddot.deepseek.profiles.v1"
     struct Snapshot: Codable, Sendable {
         var profiles = [DeepSeekProviderProfile]()

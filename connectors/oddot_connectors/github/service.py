@@ -3,17 +3,17 @@
 import json
 import os
 import plistlib
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+from .. import detached, runtime_env
 from .api import Problem, gh_path
 from .engine import HOME, Engine
 
-LABEL = "local.oddot.github.sync"
+LABEL = runtime_env.sync_label("github")
 DOMAIN = f"gui/{os.getuid()}"
 PLIST = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
 
@@ -42,22 +42,17 @@ def deploy():
     if not Path(gh_path()).is_file():
         raise Problem("install_gh")
     runner = HOME / "runner"
-    pkg = runner / "github"
-    pkg.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with Engine().locked(), tempfile.TemporaryDirectory(dir=runner) as tmp:
-        for f in Path(__file__).resolve().parent.glob("*.py"):
-            shutil.copyfile(f, Path(tmp) / f.name)
+    with Engine().locked():
         stop()
-        for f in Path(tmp).glob("*.py"):
-            os.replace(f, pkg / f.name)
+        detached.stage_runner(runner, "github")
         data = {
             "Label": LABEL,
             "ProgramArguments": [
                 sys._base_executable,
-                "-E",
-                "-s",
+                "-I",
                 "-S",
-                "-m",
+                "-B",
+                str(runner / "reader.pyz"),
                 "github",
                 "sync",
                 "--background",
@@ -67,6 +62,7 @@ def deploy():
             "ProcessType": "Background",
             "WorkingDirectory": str(runner),
             "EnvironmentVariables": {
+                **runtime_env.environment(),
                 "HOME": str(Path.home()),
                 "PATH": str(Path(gh_path()).parent) + ":/usr/bin:/bin:/usr/sbin:/sbin",
             },

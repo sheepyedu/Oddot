@@ -3,16 +3,16 @@
 import json
 import os
 import plistlib
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+from .. import detached, runtime_env
 from . import HOME, CodexConnector
 
-LABEL = "local.oddot.codex.sync"
+LABEL = runtime_env.sync_label("codex")
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 DOMAIN = f"gui/{os.getuid()}"
 SIGNAL = HOME / "background.json"
@@ -66,11 +66,10 @@ def config():
         "Label": LABEL,
         "ProgramArguments": [
             str(Path(sys._base_executable).resolve()),
-            "-E",
-            "-s",
+            "-I",
             "-S",
             "-B",
-            "-m",
+            str(HOME / "runner/reader.pyz"),
             "codex",
             "local-refresh",
         ],
@@ -78,27 +77,25 @@ def config():
         "RunAtLoad": True,
         "StartInterval": 1200,
         "ProcessType": "Background",
-        "EnvironmentVariables": {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"},
+        "EnvironmentVariables": {
+            "HOME": str(Path.home()),
+            "PATH": "/usr/bin:/bin",
+            **runtime_env.environment(),
+        },
     }
 
 
 def deploy():
     if sys.platform != "darwin" or not CodexConnector().status()["indexed"]:
         raise RuntimeError("sync_local_first")
-    runner = HOME / "runner" / "codex"
+    runner = HOME / "runner"
     if AGENT.exists() and plistlib.loads(AGENT.read_bytes()).get(
         "WorkingDirectory"
-    ) != str(runner.parent):
+    ) != str(runner):
         raise RuntimeError("label_conflict")
-    runner.mkdir(mode=0o700, parents=True, exist_ok=True)
     AGENT.parent.mkdir(parents=True, exist_ok=True)
     stop()
-    with tempfile.TemporaryDirectory(dir=runner.parent) as tmp:
-        for name in ("__init__.py", "__main__.py", "reader.py", "service.py"):
-            staged = Path(tmp) / name
-            shutil.copyfile(Path(__file__).with_name(name), staged)
-            os.chmod(staged, 0o600)
-            os.replace(staged, runner / name)
+    detached.stage_runner(runner, "codex")
     atomic(AGENT, plistlib.dumps(config()))
     PAUSED.unlink(missing_ok=True)
     launch("bootstrap", DOMAIN, str(AGENT))

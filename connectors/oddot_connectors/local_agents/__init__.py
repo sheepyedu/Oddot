@@ -9,10 +9,10 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .. import filter_gate
+from .. import filter_gate, runtime_env
 from . import sources
 
-HOME = Path.home() / "Library/Application Support/Oddot/local_agents"
+HOME = runtime_env.data_home() / "local_agents"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS refs(kind TEXT,id TEXT,origin TEXT,path TEXT,updated INTEGER,project TEXT,lookup TEXT,ready INTEGER,parent TEXT,bytes INTEGER,PRIMARY KEY(kind,id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS links(label TEXT,alias TEXT,kind TEXT,id TEXT,PRIMARY KEY(label,alias,kind,id)) WITHOUT ROWID;

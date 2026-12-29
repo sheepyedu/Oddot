@@ -14,11 +14,11 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 
-from . import accounts
+from . import accounts, runtime_env
 from .core import key
 
 SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
-SERVICE = "local.oddot.connectors.v1"
+SERVICE = runtime_env.LEGACY_SERVICE
 _vault = None
 
 

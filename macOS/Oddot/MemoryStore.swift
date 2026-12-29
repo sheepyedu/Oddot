@@ -201,8 +201,7 @@ final class MemoryStore: ObservableObject {
     init(folder: URL? = nil) {
         let dir =
             folder
-            ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Oddot/memory", isDirectory: true)
+            ?? OddotEdition.appSupportURL.appendingPathComponent("memory", isDirectory: true)
         file = dir.appendingPathComponent("library-v1.json")
         do {
             let data = try Data(contentsOf: file)

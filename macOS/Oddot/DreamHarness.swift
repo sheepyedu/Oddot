@@ -76,10 +76,10 @@ enum DreamHarness {
     private static func folder(_ id: UUID) -> URL {
         #if ODDOT_SANDBOX
         SandboxRuntime.scratchDirectory.appendingPathComponent(
-            "Oddot-Dream-" + id.uuidString, isDirectory: true)
+            "\(OddotEdition.tempDirPrefix)-Dream-" + id.uuidString, isDirectory: true)
         #else
         FileManager.default.temporaryDirectory.appendingPathComponent(
-            "Oddot-Dream-" + id.uuidString, isDirectory: true)
+            "\(OddotEdition.tempDirPrefix)-Dream-" + id.uuidString, isDirectory: true)
         #endif
     }
 
@@ -279,7 +279,7 @@ enum DreamHarness {
                             "protocolVersion": ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"].contains(
                                 version) ? version : "2025-11-25",
                             "capabilities": ["tools": ["listChanged": false]],
-                            "serverInfo": ["name": "oddot_dream", "version": "1.0"],
+                            "serverInfo": ["name": OddotEdition.mcpDreamServerName, "version": "1.0"],
                         ] as Object
                 case "ping": reply["result"] = Object()
                 case "tools/list":
@@ -1157,9 +1157,9 @@ enum DreamHarness {
             args[i] = "model_reasoning_effort=\"xhigh\""
         }
         args += [
-            "-c", "mcp_servers.oddot_dream.command=" + (try json(binary.path)),
-            "-c", "mcp_servers.oddot_dream.args=" + (try json(["--dream-mcp", id.uuidString])),
-            "-c", "mcp_servers.oddot_dream.required=true", "-",
+            "-c", "mcp_servers.\(OddotEdition.mcpDreamServerName).command=" + (try json(binary.path)),
+            "-c", "mcp_servers.\(OddotEdition.mcpDreamServerName).args=" + (try json(["--dream-mcp", id.uuidString])),
+            "-c", "mcp_servers.\(OddotEdition.mcpDreamServerName).required=true", "-",
         ]
         let payload: Data
         do {

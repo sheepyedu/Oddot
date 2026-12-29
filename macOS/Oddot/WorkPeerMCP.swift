@@ -8,17 +8,17 @@ struct WorkPeerMCP: Sendable {
     var directory: URL {
         #if ODDOT_SANDBOX
         SandboxRuntime.scratchDirectory.appendingPathComponent(
-            "Oddot-Peer-" + id.uuidString, isDirectory: true)
+            "\(OddotEdition.tempDirPrefix)-Peer-" + id.uuidString, isDirectory: true)
         #else
         FileManager.default.temporaryDirectory.appendingPathComponent(
-            "Oddot-Peer-" + id.uuidString, isDirectory: true)
+            "\(OddotEdition.tempDirPrefix)-Peer-" + id.uuidString, isDirectory: true)
         #endif
     }
     var executable: String { Bundle.main.executableURL?.path ?? "" }
     var arguments: [String] { ["--work-peer-mcp", id.uuidString] }
     /// Match only this turn's managed MCP channel, even if a user also configured a server
     /// named oddot_peer. Only the one Oddot tool is eligible for automatic routing.
-    var name: String { "oddot_peer_" + id.uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased() }
+    var name: String { OddotEdition.mcpPeerPrefix + id.uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased() }
     var claudeTool: String { "mcp__\(name)__oddot_team" }
     var acp: Obj { ["name": name, "command": executable, "args": arguments, "env": []] }
     func boardPermission(_ packet: Obj, session: String) -> String? {
@@ -69,7 +69,7 @@ struct WorkPeerMCP: Sendable {
             out["result"] =
                 [
                     "protocolVersion": (req["params"] as? Obj)?["protocolVersion"] as? String ?? "2025-03-26",
-                    "capabilities": ["tools": Obj()], "serverInfo": ["name": "oddot_peer", "version": "1.0"],
+                    "capabilities": ["tools": Obj()], "serverInfo": ["name": name, "version": "1.0"],
                 ] as Obj
         case "ping": out["result"] = Obj()
         case "tools/list":

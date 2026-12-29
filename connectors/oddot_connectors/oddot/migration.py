@@ -6,6 +6,7 @@ import plistlib
 import tempfile
 from pathlib import Path
 
+from .. import runtime_env
 from . import AGENT, JOBS, ROOT
 from . import service as s
 
@@ -13,7 +14,7 @@ APPS = {"messages": "Messages", "whatsapp": "WhatsApp", "browser": "Browser"}
 
 
 def inspect(source):
-    label = f"local.oddot.{source}.sync"
+    label = runtime_env.sync_label(source)
     path = AGENT.parent / (label + ".plist")
     if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid():
         raise RuntimeError("unmanaged_job")
@@ -21,7 +22,7 @@ def inspect(source):
     spec = plistlib.loads(body)
     argv = spec.get("ProgramArguments", [])
     if source in APPS:
-        expected = Path.home() / "Applications" / f"Oddot {APPS[source]}.app"
+        expected = runtime_env.helper_app(APPS[source])
         valid = argv == ["/usr/bin/open", "-gjW", str(expected)]
     else:
         suffix = {
@@ -30,11 +31,13 @@ def inspect(source):
             "codex": ["local-refresh"],
             "local_agents": ["local-refresh"],
         }[source]
-        tail = ["-m", source, *suffix]
+        runner = ROOT / source / "runner"
+        legacy = ["-m", source, *suffix]
+        current = ["-I", "-S", "-B", str(runner / "reader.pyz"), source, *suffix]
         valid = (
-            argv[-len(tail) :] == tail
+            (argv[-len(legacy) :] == legacy or argv[1:] == current)
             and Path(argv[0]).name.startswith("python")
-            and spec.get("WorkingDirectory") == str(ROOT / source / "runner")
+            and spec.get("WorkingDirectory") == str(runner)
         )
     if not valid or spec.get("Label") != label or spec.get("StartInterval") != 1200:
         raise RuntimeError("unmanaged_job")

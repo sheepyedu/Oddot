@@ -24,7 +24,15 @@ enum OddotEdition: String, Sendable {
     // Resolve storage and service namespaces before any profile or resource read.
     // A missing resource must never route one installation to the other's data.
     static var bundleID: String { isDeepSeek ? "local.oddot.desktop.deepseek" : "local.oddot.desktop" }
-    static var appSupportDirectoryName: String { isDeepSeek ? "Oddot-DeepSeek" : "Oddot" }
+    private var supportName: String { self == .deepseek ? "Oddot-DeepSeek" : "Oddot" }
+    static var appSupportDirectoryName: String { current.supportName }
+    static var otherSupportURL: URL {
+        let other: Self = isDeepSeek ? .codex : .deepseek
+        return appSupportURL.deletingLastPathComponent().appendingPathComponent(other.supportName, isDirectory: true)
+    }
+    static var filterPort: Int { isDeepSeek ? 47891 : 47890 }
+    static var mobilePort: UInt16 { isDeepSeek ? 47911 : 47910 }
+    static var feishuProfile: String { isDeepSeek ? "oddot-deepseek" : "oddot" }
     static var releasesDirectoryName: String { appSupportDirectoryName + "-Releases" }
     static var keychainPrefix: String { isDeepSeek ? "local.oddot.deepseek" : "local.oddot" }
     static var launchdPrefix: String { isDeepSeek ? "local.oddot.deepseek" : "local.oddot" }
@@ -33,8 +41,10 @@ enum OddotEdition: String, Sendable {
     static var mcpPeerPrefix: String { isDeepSeek ? "oddot_ds_peer_" : "oddot_peer_" }
     static var tempDirPrefix: String { isDeepSeek ? "Oddot-DS" : "Oddot" }
     static var appSupportURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-            "Library/Application Support/\(appSupportDirectoryName)", isDirectory: true)
+        appSupportURL(in: FileManager.default.homeDirectoryForCurrentUser)
+    }
+    static func appSupportURL(in home: URL) -> URL {
+        home.appendingPathComponent("Library/Application Support/\(appSupportDirectoryName)", isDirectory: true)
     }
     static var connectorEnvironment: [String: String] {
         ["ODDOT_DATA_HOME": appSupportURL.path, "ODDOT_BUNDLE_ID": bundleID,

@@ -9,7 +9,7 @@ types=()
 case "${1:-}" in
   init) types=(-D INITIALIZE_KEY) ;;
   check|publish)
-    types=("$root/Oddot/ReleaseFeed.swift")
+    types=("$root/Oddot/OddotEdition.swift" "$root/Oddot/ReleaseFeed.swift")
     /usr/bin/python3 "$root/../connectors/tools/check_distribution.py" "$2"
     # Compare the actual bundle against a clean, dependency-locked staging directory.
     (cd "$root/../connectors" && .venv/bin/python -B -m oddot_connectors.oddot.pack "$root/.build/Connector")

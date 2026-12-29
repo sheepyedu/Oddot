@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .. import runtime_env
 from ..filter_gate import FilterUnavailableError, filter_tuples
 
 METHODS = {
@@ -97,7 +98,7 @@ class Client:
             raise Problem("network")
         try:
             # Keep the working directory away from CLI secrets and user files.
-            with tempfile.TemporaryDirectory(prefix="oddot-wecom-") as cwd:
+            with tempfile.TemporaryDirectory(prefix=runtime_env.APP_STEM.lower() + "-wecom-") as cwd:
                 run = subprocess.run(
                     args,
                     cwd=cwd,

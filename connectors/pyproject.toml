@@ -33,6 +33,10 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["oddot_connectors*"]
 
+[tool.pytest.ini_options]
+# The console entry point must also see the repository-local migration tools.
+pythonpath = ["."]
+
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.10","trustme>=1.2"]
 

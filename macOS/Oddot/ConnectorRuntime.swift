@@ -28,7 +28,7 @@ struct ConnectorRuntime: Sendable {
     // Only a previously enabled, exactly recognized LaunchAgent may be upgraded.
     static func upgradeSchedule() {
         let file = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents/local.oddot.connector.sync.plist")
+            .appendingPathComponent("Library/LaunchAgents/\(ConnectorBridge.scheduleLabel).plist")
         guard installed, let binary = Bundle.main.executableURL,
             !ConnectorBridge.unifiedSchedule(file).isEmpty,
             let data = try? Data(contentsOf: file),
@@ -36,6 +36,7 @@ struct ConnectorRuntime: Sendable {
             (job["ProgramArguments"] as? [String])?.contains("batch") == true else {return}
         let process = Process()
         process.executableURL = binary
+        process.environment = ProcessInfo.processInfo.environment.merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
         process.arguments = ["--connector","--cli","oddot","upgrade-schedule"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -90,7 +91,7 @@ struct ConnectorRuntime: Sendable {
         let child = Process()
         child.executableURL = python
         child.arguments = Array(argv.dropFirst())
-        child.environment = environment
+        child.environment = environment.merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
         child.standardInput = FileHandle.standardInput
         child.standardOutput = FileHandle.standardOutput
         child.standardError = FileHandle.standardError

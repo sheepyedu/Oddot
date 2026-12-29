@@ -7,33 +7,26 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 from pathlib import Path
 
+from .. import detached, runtime_env
 from . import HOME, Problem, WhatsAppConnector
 
-LABEL = "local.oddot.whatsapp.sync"
-APP = Path.home() / "Applications/Oddot WhatsApp.app"
+LABEL = runtime_env.sync_label("whatsapp")
+APP = runtime_env.helper_app("WhatsApp")
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 DOMAIN = f"gui/{os.getuid()}"
 JOB = DOMAIN + "/" + LABEL
-BUNDLE = "local.oddot.whatsapp.reader"
+BUNDLE = runtime_env.LAUNCHD_PREFIX + ".whatsapp.reader"
 HERE = Path(__file__).parent
 
 
 def archive(path):
-    with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as z:
-        for name in (
-            "__init__.py",
-            "messages/__init__.py",
-            "messages/engine.py",
-            "whatsapp/__init__.py",
-        ):
-            z.write(HERE.parent / name, "oddot_connectors/" + name)
-        z.writestr(
-            "__main__.py",
-            "from oddot_connectors.whatsapp import WhatsAppConnector\nWhatsAppConnector().background()\n",
-        )
+    detached.helper_archive(
+        path,
+        ("messages/__init__.py", "messages/engine.py", "whatsapp/__init__.py"),
+        "from oddot_connectors.whatsapp import WhatsAppConnector\nWhatsAppConnector().background()\n",
+    )
 
 
 def build():

@@ -74,6 +74,8 @@ enum OddotRuntimeCLI {
                 ] + Array(flags.dropFirst(2))
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = WorkBridge.paths.joined(separator: ":")
+            env.merge(OddotEdition.connectorEnvironment) { _, isolated in isolated }
+            env["ODDOT_MCP_PEER_PREFIX"] = OddotEdition.mcpPeerPrefix
             process.environment = env
             do {
                 try process.run()
@@ -117,9 +119,9 @@ enum OddotRuntimeCLI {
         if flags == ["--oddot-id", "self-check"] {
             do {
                 #if ODDOT_SANDBOX
-                let root = SandboxRuntime.scratchDirectory.appendingPathComponent(UUID().uuidString)
+                let root = SandboxRuntime.scratchDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-Runtime-" + UUID().uuidString)
                 #else
-                let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-Runtime-" + UUID().uuidString)
                 #endif
                 try FileManager.default.createDirectory(
                     at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

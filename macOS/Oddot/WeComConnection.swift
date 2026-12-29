@@ -56,7 +56,7 @@ enum WeComConnection {
             else { throw ExtraSource.Failure("destination") }
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         }
-        let temp = fm.temporaryDirectory.appendingPathComponent("Oddot-WeCom-" + UUID().uuidString, isDirectory: true)
+        let temp = fm.temporaryDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-WeCom-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: temp) }
         let proc = Process()

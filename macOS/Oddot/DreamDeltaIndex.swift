@@ -33,7 +33,7 @@ struct DreamDeltaIndex: Sendable {
         else { throw MemoryTools.Issue.unavailable }
         defer { free(dir) }
         #if ODDOT_SANDBOX
-        guard SandboxRuntime.ownsIndexDirectory(String(cString: dir), prefix: "Oddot-DeltaIndex-")
+        guard SandboxRuntime.ownsIndexDirectory(String(cString: dir), prefix: "\(OddotEdition.tempDirPrefix)-DeltaIndex-")
         else { throw MemoryTools.Issue.unavailable }
         #endif
         return String(cString: dir) + "/" + filename
@@ -45,10 +45,10 @@ struct DreamDeltaIndex: Sendable {
         let fm = FileManager.default
         #if ODDOT_SANDBOX
         let dir = SandboxRuntime.scratchDirectory
-            .appendingPathComponent("Oddot-DeltaIndex-" + UUID().uuidString)
+            .appendingPathComponent("\(OddotEdition.tempDirPrefix)-DeltaIndex-" + UUID().uuidString)
         #else
         let dir = fm.temporaryDirectory.resolvingSymlinksInPath()
-            .appendingPathComponent("Oddot-DeltaIndex-" + UUID().uuidString)
+            .appendingPathComponent("\(OddotEdition.tempDirPrefix)-DeltaIndex-" + UUID().uuidString)
         #endif
         try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         var complete = false

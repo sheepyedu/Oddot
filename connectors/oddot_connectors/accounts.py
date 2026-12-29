@@ -2,7 +2,8 @@
 
 import re
 import sys
-from pathlib import Path
+
+from . import runtime_env
 
 _ID = re.compile(r"account-(notion|gmail|feishu|github)-([2-9]|[1-9][0-9]{1,8})")
 active = None
@@ -10,7 +11,7 @@ provider = None
 
 
 def root():
-    base = Path.home() / "Library/Application Support/Oddot"
+    base = runtime_env.data_home()
     return base / "Accounts" / active if active else base
 
 

@@ -478,7 +478,7 @@ private final class MobileRelayPolicy: NSObject, URLSessionTaskDelegate {
             let parameters = NWParameters.tcp
             parameters.allowLocalEndpointReuse = true
             if loopback { parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any) }
-            let server = try NWListener(using: parameters, on: loopback ? .any : 47910)
+            let server = try NWListener(using: parameters, on: loopback ? .any : NWEndpoint.Port(rawValue: OddotEdition.mobilePort)!)
             if !loopback { server.service = .init(name: nil, type: "_oddot-mobile._tcp") }
             listener = server
             server.stateUpdateHandler = { [weak self, weak server] state in
@@ -1077,7 +1077,7 @@ enum MobileRelayDeployment {
             }
             guard let resources = candidates.first(where: { fm.isReadableFile(atPath: $0.appendingPathComponent("deploy-ssh.sh").path) })
             else { throw MobileError.unavailable }
-            let staging = fm.temporaryDirectory.appendingPathComponent("OddotRelay-" + UUID().uuidString, isDirectory: true)
+            let staging = fm.temporaryDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)Relay-" + UUID().uuidString, isDirectory: true)
             try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? fm.removeItem(at: staging) }
             let allowed: Set<String> = ["deploy-ssh.sh", "install-linux.sh", "Dockerfile", "docker-compose.yml", "Caddyfile",

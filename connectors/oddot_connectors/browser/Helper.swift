@@ -1,16 +1,19 @@
 import Foundation
 
-// Signed launcher with a fixed entry point, no dynamic commands and no network.
-let task = Process()
-task.executableURL = URL(fileURLWithPath: "__RUNTIME__")
-task.arguments = ["-I", "-S", "-B", "-c", "__PROGRAM__"]
-task.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
-task.currentDirectoryURL = URL(fileURLWithPath: "/")
-task.standardInput = FileHandle.nullDevice
-task.standardOutput = FileHandle.nullDevice
-task.standardError = FileHandle.nullDevice
+// Fixed bundled reader, no externally supplied arguments or import paths.
+guard let archive = Bundle.main.url(forResource: "reader", withExtension: "pyz"),
+      let python = Bundle.main.object(forInfoDictionaryKey: "OddotPython") as? String
+else { exit(2) }
+let child = Process()
+child.executableURL = URL(fileURLWithPath: python)
+child.arguments = ["-I", "-S", "-B", archive.path]
+child.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
+child.currentDirectoryURL = URL(fileURLWithPath: "/")
+child.standardInput = FileHandle.nullDevice
+child.standardOutput = FileHandle.nullDevice
+child.standardError = FileHandle.nullDevice
 do {
-    try task.run()
-    task.waitUntilExit()
-    exit(task.terminationStatus)
+    try child.run()
+    child.waitUntilExit()
+    exit(child.terminationStatus)
 } catch { exit(2) }

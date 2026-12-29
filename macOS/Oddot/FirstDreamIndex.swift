@@ -68,7 +68,7 @@ struct FirstDreamIndex: Sendable {
         else { throw unavailable }
         defer { free(root) }
         #if ODDOT_SANDBOX
-        guard SandboxRuntime.ownsIndexDirectory(String(cString: root), prefix: "Oddot-FirstIndex-")
+        guard SandboxRuntime.ownsIndexDirectory(String(cString: root), prefix: "\(OddotEdition.tempDirPrefix)-FirstIndex-")
         else { throw unavailable }
         #endif
         return String(cString: root) + "/" + filename
@@ -78,10 +78,10 @@ struct FirstDreamIndex: Sendable {
         let fm = FileManager.default
         #if ODDOT_SANDBOX
         let dir = SandboxRuntime.scratchDirectory.appendingPathComponent(
-            "Oddot-FirstIndex-" + UUID().uuidString)
+            "\(OddotEdition.tempDirPrefix)-FirstIndex-" + UUID().uuidString)
         #else
         let dir = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(
-            "Oddot-FirstIndex-" + UUID().uuidString)
+            "\(OddotEdition.tempDirPrefix)-FirstIndex-" + UUID().uuidString)
         #endif
         try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         var complete = false

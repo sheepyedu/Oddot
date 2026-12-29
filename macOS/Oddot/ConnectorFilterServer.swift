@@ -12,7 +12,7 @@ struct ConnectorFilterConfig: Codable, Equatable, Sendable {
     ]
     var enabled = false
     var host = "127.0.0.1"
-    var port = 47890
+    var port = OddotEdition.filterPort
     var policyVersion = "p1"
     var enabledSources: [String] = []
     var timeoutSeconds = 60
@@ -639,7 +639,7 @@ final class ConnectorFilterManager: ObservableObject {
     private let metrics = FilterMetrics()
     private var monitor: Task<Void, Never>?
 
-    init(root: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Oddot")) {
+    init(root: URL = OddotEdition.appSupportURL) {
         self.root = root
         reload()
     }

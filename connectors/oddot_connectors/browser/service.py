@@ -1,6 +1,5 @@
 """macOS per-user scheduler and specific reader. Never grants its own permissions."""
 
-import base64
 import json
 import os
 import plistlib
@@ -10,10 +9,11 @@ import tempfile
 import time
 from pathlib import Path
 
+from .. import detached, runtime_env
 from .engine import HOME, Engine, Problem
 
-APP = Path.home() / "Applications/Oddot Browser.app"
-LABEL = "local.oddot.browser.sync"
+APP = runtime_env.helper_app("Browser")
+LABEL = runtime_env.sync_label("browser")
 AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 DOMAIN = "gui/" + str(os.getuid())
 HERE = Path(__file__).parent
@@ -23,32 +23,25 @@ def build():
     if APP.exists():
         raise Problem("helper_already_exists")
     APP.parent.mkdir(exist_ok=True)
-    engine = (
-        (HERE / "engine.py").read_bytes()
-        + b"\nresult=Engine().sync(background=True)\nraise SystemExit(int(bool(result.get('errors'))))\n"
-    )
-    program = (
-        "import base64;exec(base64.b64decode('"
-        + base64.b64encode(engine).decode()
-        + "'))"
-    )
     with tempfile.TemporaryDirectory(dir=APP.parent) as tmp:
         app = Path(tmp) / APP.name
         dst = app / "Contents/MacOS"
         dst.mkdir(parents=True)
-        main = Path(tmp) / "main.swift"
-        runtime = str(Path(sys._base_executable).resolve())
-        main.write_text(
-            (HERE / "Helper.swift")
-            .read_text()
-            .replace('"__RUNTIME__"', json.dumps(runtime, ensure_ascii=False))
-            .replace("__PROGRAM__", program)
+        resources = app / "Contents/Resources"
+        resources.mkdir()
+        detached.helper_archive(
+            resources / "reader.pyz",
+            ("browser/__init__.py", "browser/engine.py"),
+            "from oddot_connectors.browser.engine import Engine\nresult=Engine().sync(background=True)\nraise SystemExit(int(bool(result.get('errors'))))\n",
         )
+        main = HERE / "Helper.swift"
         (app / "Contents/Info.plist").write_bytes(
             plistlib.dumps(
                 {
                     "CFBundleExecutable": "OddotBrowser",
-                    "CFBundleIdentifier": "local.oddot.browser.reader",
+                    "OddotPython": sys._base_executable,
+                    "CFBundleIdentifier": runtime_env.LAUNCHD_PREFIX
+                    + ".browser.reader",
                     "CFBundleName": "Oddot Browser",
                     "CFBundleDisplayName": "Oddot Browser",
                     "CFBundleVersion": "1",
@@ -69,7 +62,7 @@ def build():
                 "--sign",
                 "-",
                 "--identifier",
-                "local.oddot.browser.reader",
+                runtime_env.LAUNCHD_PREFIX + ".browser.reader",
                 str(app),
             ],
             check=True,

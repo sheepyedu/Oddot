@@ -174,9 +174,9 @@ struct ChatFilePreview: View {
     nonisolated private static func privateCopy(_ data:Data,ext:String) async throws -> URL {
         let fm=FileManager.default
         #if ODDOT_SANDBOX
-        let folder=SandboxRuntime.scratchDirectory.appendingPathComponent("OddotPreview-"+UUID().uuidString,isDirectory:true)
+        let folder=SandboxRuntime.scratchDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)Preview-"+UUID().uuidString,isDirectory:true)
         #else
-        let folder=fm.temporaryDirectory.appendingPathComponent("OddotPreview-"+UUID().uuidString,isDirectory:true)
+        let folder=fm.temporaryDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)Preview-"+UUID().uuidString,isDirectory:true)
         #endif
         try fm.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         do {

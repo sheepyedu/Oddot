@@ -348,8 +348,14 @@ struct UpdateHandoff: Codable {
 /// No caller-provided file path or command is accepted by the helper.
 struct UpdateInstall {
     enum Failure: Error { case invalid, busy, notReady, rollbackFailed }
+    // A second installation may have been renamed in Finder. The signed
+    // archive still contains Oddot.app, but only replace the running bundle.
+    private static var installedName: String {
+        let bundle = Bundle.main.bundleURL
+        return bundle.pathExtension == "app" ? bundle.lastPathComponent : "Oddot.app"
+    }
     static var applications: URL {
-        if Bundle.main.bundleURL.path == "/Applications/Oddot.app" {
+        if Bundle.main.bundleURL.path == "/Applications/" + installedName {
             return URL(fileURLWithPath: "/Applications", isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
@@ -367,14 +373,14 @@ struct UpdateInstall {
         }
         return try ownedDirectory(base)
     }
-    static var target: URL { applications.appendingPathComponent("Oddot.app") }
+    static var target: URL { applications.appendingPathComponent(installedName) }
     static func executable(_ app: URL) -> URL { app.appendingPathComponent("Contents/MacOS/Oddot") }
     let ticket: UUID
     let cacheID: UUID
     let build: Int
     var applications = Self.applications
     var cache = ReleaseFeed.cache
-    var current: URL { applications.appendingPathComponent("Oddot.app") }
+    var current: URL { applications.appendingPathComponent(Self.installedName) }
     var folder: URL { cache.appendingPathComponent(cacheID.uuidString) }
     var archive: URL { folder.appendingPathComponent("Oddot-\(build).zip") }
     var stage: URL { Self.staging(under: applications, ticket: ticket) }
@@ -603,8 +609,7 @@ struct UpdateInstall {
             Thread.sleep(forTimeInterval: 0.1)
         }
         let resume = UpdateHandoff.url(
-            FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/Oddot/desktop"), ticket)
+            OddotEdition.appSupportURL.appendingPathComponent("desktop"), ticket)
         guard FileManager.default.fileExists(atPath: resume.path) else { throw Failure.invalid }
         do {
             let installed = try replace(sealed) { try launch() }

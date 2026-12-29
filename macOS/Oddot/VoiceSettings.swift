@@ -356,8 +356,7 @@ final class VoiceSettings: ObservableObject {
     }
 
     nonisolated static var voiceSupportRoot: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Oddot/voice", isDirectory: true)
+        OddotEdition.appSupportURL.appendingPathComponent("voice", isDirectory: true)
     }
 
     nonisolated static var bundledScriptsDir: URL? {

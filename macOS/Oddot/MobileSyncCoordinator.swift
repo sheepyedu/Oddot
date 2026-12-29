@@ -1084,7 +1084,7 @@ struct MobileSyncDelta {
                 return ["session_id": id, "started_at": started]
             }
             guard let app, let work, !app.storageProblem, WorkTabs.shared.other.count < 24,
-                  let defaults = UserDefaults(suiteName: "local.oddot.mobile.work." + device.id)
+                  let defaults = UserDefaults(suiteName: OddotEdition.launchdPrefix + ".mobile.work." + device.id)
             else { throw MobileError.busy }
             // WorkSession.access writes its own defaults. Isolate these choices
             // from the local user's permission and model preferences.

@@ -233,7 +233,7 @@ private final class WorkChild: @unchecked Sendable {
         process.currentDirectoryURL = directory
         process.standardInput = stdin
         process.standardOutput = pipe
-        let dreamErrors = arguments.contains { $0.hasPrefix("mcp_servers.oddot_dream.command=") } ? DreamErrorPipe() : nil
+        let dreamErrors = arguments.contains { $0.hasPrefix("mcp_servers.\(OddotEdition.mcpDreamServerName).command=") } ? DreamErrorPipe() : nil
         if let dreamErrors { process.standardError = dreamErrors.pipe }
         else { process.standardError = FileHandle.nullDevice }
         let env = ProcessInfo.processInfo.environment
@@ -601,9 +601,9 @@ enum WorkBridge {
             return try await DeepSeekHarness.ask(prompt: prompt)
         }
         #if ODDOT_SANDBOX
-        let dir = SandboxRuntime.scratchDirectory.appendingPathComponent("Oddot-QA-" + UUID().uuidString)
+        let dir = SandboxRuntime.scratchDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-QA-" + UUID().uuidString)
         #else
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Oddot-QA-" + UUID().uuidString)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(OddotEdition.tempDirPrefix)-QA-" + UUID().uuidString)
         #endif
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -940,12 +940,15 @@ enum WorkChildIsolation {
         }
         return args + ["-p",policy]
     }
+    // sandbox-exec uses capturing groups. Its regex engine silently misses
+    // the DS paths if the optional suffix uses a non-capturing group.
     static let profile = """
             (version 1)
             (allow default)
             (deny file-read* file-write* (subpath (param "ODDOT_STORE")))
             (deny file-read* file-write* (regex #"/Oddot Backups(/|$)"))
-            (deny file-read* file-write* (regex #"/Oddot-(Dream|Memory|Assistant)-[^/]+(/|$)"))
+            (deny file-read* file-write* (regex #"/Library/Application Support/Oddot(-DeepSeek)?(/|$)"))
+            (deny file-read* file-write* (regex #"/Oddot(-DS)?-(Dream|Memory|Assistant)-[^/]+(/|$)"))
             """
 }
 

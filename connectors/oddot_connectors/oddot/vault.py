@@ -10,11 +10,11 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from .. import accounts
+from .. import accounts, runtime_env
 from ..core import key
 
-SERVICE = "local.oddot.connectors.v2"
-LEGACY = "local.oddot.connectors.v1"
+SERVICE = runtime_env.VAULT_SERVICE
+LEGACY = runtime_env.LEGACY_SERVICE
 PROVIDERS = {"gmail", "notion", "imap", "zoom", "github", "feishu"}
 
 

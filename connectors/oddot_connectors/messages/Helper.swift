@@ -1,11 +1,12 @@
 import Foundation
 
-// The signed build embeds a fixed program. No caller-controlled command,
-// script path, environment search path or network listener.
-let program = "__EMBEDDED_ENGINE__"
+// Fixed bundled reader, no externally supplied arguments or import paths.
+guard let archive = Bundle.main.url(forResource: "reader", withExtension: "pyz"),
+      let python = Bundle.main.object(forInfoDictionaryKey: "OddotPython") as? String
+else { exit(2) }
 let child = Process()
-child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-child.arguments = ["-I", "-S", "-B", "-c", program]
+child.executableURL = URL(fileURLWithPath: python)
+child.arguments = ["-I", "-S", "-B", archive.path]
 child.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8"]
 child.currentDirectoryURL = URL(fileURLWithPath: "/")
 child.standardInput = FileHandle.nullDevice

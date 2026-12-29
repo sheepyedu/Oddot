@@ -45,6 +45,7 @@ struct SetupRequest: Encodable, Sendable {
         let input = Pipe()
         let output = Pipe()
         p.executableURL = url
+        p.environment = ProcessInfo.processInfo.environment.merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
         p.arguments = ConnectorAccount.arguments(source, "--setup")
         p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         p.standardInput = input
@@ -76,7 +77,7 @@ enum ConnectorSetupDefaults {
     static func preferCLI(_ id: String, home: URL) -> Bool {
         guard ["github","feishu"].contains(id) else {return false}
         let fm = FileManager.default
-        let location = home.appendingPathComponent("Library/Application Support/Oddot/"+id)
+        let location = OddotEdition.appSupportURL(in: home).appendingPathComponent(id)
         if fm.fileExists(atPath: location.appendingPathComponent("use-token").path) {return false}
         if id == "feishu" {
             return fm.isExecutableFile(atPath:location.appendingPathComponent("lark-cli").path)
@@ -394,13 +395,13 @@ struct ConnectorSetup: View {
                 }
             } else {
                 if let slot = ConnectorAccount(item.id) {
-                    let config = id == "feishu" ? "--profile oddot-" + slot.id
-                        : "GH_CONFIG_DIR=\"$HOME/Library/Application Support/Oddot/\(slot.relative)/github/gh\""
+                    let config = id == "feishu" ? "--profile " + OddotEdition.feishuProfile + "-" + slot.id
+                        : "GH_CONFIG_DIR=\"$HOME/Library/Application Support/\(OddotEdition.appSupportDirectoryName)/\(slot.relative)/github/gh\""
                     Text(t("请使用已单独登录的 CLI 配置。也可以切换到上方的授权方式。", "Use a separately signed-in CLI profile, or choose another sign-in method above."))
                     Text(verbatim: config).font(.caption.monospaced()).textSelection(.enabled)
                 } else {
-                    Text(t("使用本机已登录的 gh 或飞书 oddot 配置。切换前确认当前账号。",
-                           "Use signed-in gh or Feishu’s oddot profile. Confirm the active identity."))
+                    Text(t("使用本机已登录的 gh 或飞书 \(OddotEdition.feishuProfile) 配置。切换前确认当前账号。",
+                           "Use signed-in gh or Feishu’s \(OddotEdition.feishuProfile) profile. Confirm the active identity."))
                 }
                 if FileManager.default.fileExists(atPath: ConnectorBridge.home.appendingPathComponent(ConnectorAccount.folder(item.id)+"/use-token").path) {
                     Button(t("切换到 CLI", "Use CLI")) { ask("cli") }

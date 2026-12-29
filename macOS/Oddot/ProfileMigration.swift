@@ -16,7 +16,7 @@ struct ProfileMigration {
     let destination: URL
     init(parent: URL) {
         source = parent.appendingPathComponent(Self.previousName, isDirectory: true)
-        destination = parent.appendingPathComponent("Oddot", isDirectory: true)
+        destination = parent.appendingPathComponent(OddotEdition.appSupportDirectoryName, isDirectory: true)
     }
 
     enum Issue: Error {
@@ -46,6 +46,7 @@ struct ProfileMigration {
     }
 
     @MainActor static func prepareForLaunch() -> Bool {
+        if OddotEdition.isDeepSeek { return true }
         let migration = ProfileMigration(parent: ConnectorBridge.home.deletingLastPathComponent())
         do {
             let imported = try migration.run {
