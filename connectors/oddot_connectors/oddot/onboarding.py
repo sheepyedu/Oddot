@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import io
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -70,8 +71,51 @@ def social(source, token, appid):
         )
     folder = ROOT / source
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
-    auth.save(source, "default", {"token": token, "app": appid})
-    (folder / "use-token").touch(mode=0o600)
+    with social_lock(source, authorized=True):
+        auth.save(source, "default", {"token": token, "app": appid})
+        (folder / "use-token").touch(mode=0o600)
+
+
+@contextlib.contextmanager
+def social_lock(source, *, authorized=False):
+    if source != "feishu":
+        yield
+        return
+    from ..feishu.oauth import clear_failure, credential_lock
+
+    folder = ROOT / source
+    with credential_lock(folder):
+        yield
+        clear_failure(folder, authorized=authorized)
+
+
+def reauthorize_feishu():
+    """Explicit browser renewal using only this edition's bound OAuth app."""
+    from ..feishu import oauth
+
+    failure = "feishu_client_invalid"
+    home = ROOT / "feishu"
+    ref = ROOT / "connectors" / "connections" / "feishu:default.ref"
+    # AppVault normally also accepts a legacy keychain binding. Never borrow
+    # that credential (or look in another account) for one-click renewal.
+    try:
+        check(getattr(auth._vault, "root", None) == ROOT / "connectors", failure)
+        check(not home.is_symlink() and (home / "use-token").is_file(), failure)
+        check(not ref.is_symlink() and ref.is_file() and ref.stat().st_size == 32
+              and re.fullmatch(rb"[a-f0-9]{32}", ref.read_bytes()), failure)
+        cfg = settings("feishu")
+        check(isinstance(cfg, dict) and isinstance(cfg.get("user"), str)
+              and cfg["user"] and cfg.get("app"), failure)
+        saved = auth.load("feishu", "default")
+    except (RuntimeError, ValueError, OSError):
+        raise RuntimeError(failure) from None
+    check(isinstance(saved, dict) and saved.get("mode") == "oauth", failure)
+    app, secret = saved.get("app"), saved.get("secret")
+    check(isinstance(app, str) and re.fullmatch(r"cli_[a-zA-Z0-9_-]+", app)
+          and isinstance(secret, str) and secret.isascii() and secret
+          and not any(c.isspace() for c in secret), failure)
+    check(app == cfg["app"], "account_changed")
+    oauth.login(app, secret, home=home, bound_user=cfg["user"])
 
 
 def local_inventory(source, client):
@@ -305,6 +349,12 @@ def apply(s, d):
         result = source.sync()
         check(not result.get("errors") and not result.get("paused"), "partial")
     except Exception as exc:
+        if s == "feishu":
+            from ..feishu.transport import SYNC_AUTH_ERRORS
+            from ..feishu.transport import Problem as FeishuProblem
+
+            if isinstance(exc, FeishuProblem) and str(exc) in SYNC_AUTH_ERRORS:
+                raise
         raise RuntimeError("bound_pending") from exc
     return {}
 
@@ -349,13 +399,15 @@ def handle(d):
     if op == "apply" and s in RANGES:
         return apply(s, d)
     if op == "disconnect" and s in CLOUD | {"feishu", "github"}:
-        auth.disconnect(s, "default")
-        if s in {"feishu", "github"}:
-            # Don't silently fall back to another CLI identity after token removal.
-            (ROOT / s / "use-token").touch(mode=0o600)
+        with social_lock(s):
+            auth.disconnect(s, "default")
+            if s in {"feishu", "github"}:
+                # Don't silently fall back to another CLI identity after token removal.
+                (ROOT / s / "use-token").touch(mode=0o600)
         return {}
     if op == "cli" and s in {"feishu", "github"}:
-        (ROOT / s / "use-token").unlink(missing_ok=True)
+        with social_lock(s):
+            (ROOT / s / "use-token").unlink(missing_ok=True)
         return {}
     if op == "token" and s in {"feishu", "github", "notion"}:
         token = d["secret"].strip()
@@ -370,6 +422,9 @@ def handle(d):
         return {}
     if op == "gmail_app" and s == "gmail":
         auth.gmail_app_password_login(d.get("account", ""), d.get("secret", ""), "default")
+        return {}
+    if op == "feishu_reauthorize" and s == "feishu":
+        reauthorize_feishu()
         return {}
     if op == "feishu_oauth" and s == "feishu":
         from ..feishu import oauth as feishu_oauth
@@ -480,6 +535,13 @@ def main():
             "imap_password",
             "imap_host",
             "feishu_oauth_denied",
+            "feishu_refresh_revoked",
+            "feishu_refresh_expired",
+            "feishu_reauth_required",
+            "feishu_client_invalid",
+            "feishu_oauth_network",
+            "feishu_oauth_busy",
+            "feishu_oauth_code_invalid",
             "feishu_token_error",
             "feishu_browser",
             "port_busy",
@@ -531,6 +593,7 @@ def main():
             "calendar_restricted",
             "calendar_unavailable",
             "sync_busy",
+            "reader_signature_invalid",
             "unknown_job",
         }
         code = str(exc) if str(exc) in allowed else type(exc).__name__

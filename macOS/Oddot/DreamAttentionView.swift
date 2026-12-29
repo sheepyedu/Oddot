@@ -27,7 +27,7 @@ struct DreamStartControl: View {
             Button(action: start) {
                 Label(
                     setup
-                        ? app.t("首次整理", "First pass")
+                        ? (app.didCompleteFirstDream ? app.t("恢复增量整理", "Resume updates") : app.t("首次整理", "First pass"))
                         : running ? app.t("整理中", "Running")
                         : paused ? app.t("恢复整理", "Resume") : app.t("立即整理", "Run now"), systemImage: "sparkles"
                 )

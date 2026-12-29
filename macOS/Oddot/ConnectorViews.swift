@@ -127,27 +127,41 @@ struct ConnectorLogo: View {
                     "amap-maps":"map.fill","caiyun-weather":"cloud.sun.rain.fill",
                     "mcdonalds":"takeoutbag.and.cup.and.straw.fill","variflight":"airplane",
                     "rollinggo-hotel":"bed.double.fill","cn-bills":"creditcard.fill","rail-12306":"tram.fill",
+                    "didi-ride":"car.fill","luckin-coffee":"cup.and.saucer.fill","kuaidi100":"shippingbox.fill",
+                    "eastmoney":"chart.line.uptrend.xyaxis","futu-cloud":"chart.xyaxis.line",
+                    "qichacha":"building.2.fill","tianyancha":"magnifyingglass.circle.fill",
+                    "aqara-home":"homekit","hellobike-hitch":"car.2.fill",
+                    "ctrip-wendao":"suitcase.rolling.fill","qweather":"cloud.bolt.rain.fill",
+                    "zhihu-open":"questionmark.bubble.fill","yuque":"book.pages.fill",
+                    "cubox":"bookmark.fill","neodb":"books.vertical.fill",
+                    "dingtalk":"bell.badge.fill","wps365":"doc.on.doc.fill",
+                    "home-assistant":"house.fill","ezbookkeeping":"yensign.circle.fill",
+                    "health-phr":"heart.text.square.fill","webdav-drives":"externaldrive.connected.to.line.below.fill",
+                    "cn-invoices":"doc.plaintext.fill","bilibili-shelf":"play.rectangle.fill",
+                    "xiaoyuzhou-podcast":"headphones","social-snapshots":"archivebox.fill",
+                    "rss-feeds":"dot.radiowaves.up.forward","finance-local":"chart.bar.xaxis",
+                    "state-grid":"bolt.fill",
                 ][id] ?? "square.stack.3d.up.fill"
             if flow {
                 let fallback:Color = switch id {
                 case "wechat","wechat-export": .green
                 case "linear": Color(red:0.18,green:0.20,blue:0.39)
                 case "slack": Color(red:0.43,green:0.14,blue:0.43)
-                case "wecom","weread","dida365","tencent-docs","amap-maps","variflight": Color(red:0.12,green:0.49,blue:0.99)
-                case "mcdonalds": Color(red:0.86,green:0.16,blue:0.12)
-                case "caiyun-weather","rollinggo-hotel","rail-12306": .teal
-                case "cn-bills": Color(red:0.16,green:0.56,blue:0.38)
-                case "ms-teams","eml": .indigo
-                case "apple-notes": .orange
+                case "wecom","weread","dida365","tencent-docs","amap-maps","variflight","luckin-coffee","futu-cloud","qichacha","tianyancha","zhihu-open","dingtalk","home-assistant","bilibili-shelf": Color(red:0.12,green:0.49,blue:0.99)
+                case "mcdonalds","eastmoney","wps365","health-phr": Color(red:0.86,green:0.16,blue:0.12)
+                case "caiyun-weather","rollinggo-hotel","rail-12306","aqara-home","hellobike-hitch","qweather","ctrip-wendao","webdav-drives","xiaoyuzhou-podcast": .teal
+                case "cn-bills","yuque","ezbookkeeping","cn-invoices","state-grid","finance-local": Color(red:0.16,green:0.56,blue:0.38)
+                case "ms-teams","eml","cubox","neodb","social-snapshots": .indigo
+                case "apple-notes","didi-ride","kuaidi100","rss-feeds": .orange
                 default: id.hasPrefix("local-") ? .indigo : .blue
                 }
                 RoundedRectangle(cornerRadius: size * 0.23).fill(fallback.gradient)
                 .overlay(Image(systemName: symbol).font(.system(size: size * 0.43)).foregroundStyle(.white))
             } else {
                 let fallback: Color = switch id {
-                case "wechat", "wechat-export", "wecom", "slack", "whatsapp", "cn-bills": Aizuri.jade
-                case "ms-teams", "eml", "linear", "github", "notion", "tencent-docs": Aizuri.slate
-                case "apple-notes", "apple-reminders", "weread", "dida365": Aizuri.moss
+                case "wechat", "wechat-export", "wecom", "slack", "whatsapp", "cn-bills", "ezbookkeeping", "cn-invoices", "state-grid", "yuque": Aizuri.jade
+                case "ms-teams", "eml", "linear", "github", "notion", "tencent-docs", "wps365", "qichacha", "tianyancha", "webdav-drives": Aizuri.slate
+                case "apple-notes", "apple-reminders", "weread", "dida365", "neodb", "cubox", "health-phr", "social-snapshots": Aizuri.moss
                 default: id.hasPrefix("local-") ? Aizuri.secondary : Aizuri.lake
                 }
                 RoundedRectangle(cornerRadius: size * 0.20).fill(fallback)
@@ -1106,7 +1120,7 @@ struct ConnectorPanel: View {
                     : app.t("请确认 iCloud 已下载录音，或手动选择 Just Press Record 目录。", "Check iCloud downloads or choose your Just Press Record folder.")
             ).font(.caption).foregroundStyle(Aizuri.warning)
         }
-        if let reason = item.backgroundFailure {
+        if let reason = item.backgroundFailure, !ConnectorReadFailure.supports(instanceID) || (panelNotice == nil && hub.failureHint(for: item, english: app.english) == nil) {
             Label(
                 reason == "authorization"
                     ? app.t("后台授权失败。请在「设置连接」检查授权并重试。", "Background authorization failed. Check access in Set up.")

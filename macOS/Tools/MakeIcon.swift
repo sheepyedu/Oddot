@@ -1,7 +1,8 @@
 import AppKit
 
-/// swiftc -parse-as-library Oddot/Orb.swift Tools/MakeIcon.swift -o .build/MakeIcon
+/// swiftc -parse-as-library Oddot/OddotStyle.swift Oddot/Orb.swift Tools/MakeIcon.swift -o .build/MakeIcon
 /// .build/MakeIcon .build/Oddot.iconset && iconutil -c icns .build/Oddot.iconset -o Resources/Oddot.icns
+/// cp Resources/Oddot.icns Resources/Styles/Aizuri/Oddot.icns
 @main struct MakeIcon {
     static func main() throws {
         guard CommandLine.arguments.count >= 2 else {
@@ -34,8 +35,10 @@ import AppKit
                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                 ) else { throw CocoaError(.featureUnsupported) }
-                let factor = CGFloat(pixels) / AizuriPlate.side
-                context.translateBy(x: 0, y: CGFloat(pixels))
+                // Snap both edges to whole pixels, especially for the 16 pt Finder tile.
+                let inset = (CGFloat(pixels) * AizuriPlate.macIconInset / AizuriPlate.side).rounded()
+                let factor = (CGFloat(pixels) - 2 * inset) / AizuriPlate.side
+                context.translateBy(x: inset, y: CGFloat(pixels) - inset)
                 context.scaleBy(x: factor, y: -factor)
                 // Choose the cut by physical pixels, including 16 pt @2x.
                 AizuriPlate.draw(context, small: pixels <= 32)

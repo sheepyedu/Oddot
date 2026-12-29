@@ -289,6 +289,8 @@ struct PersonalDesk: Codable {
             sidebarState.mode = newValue
         }
     }
+    // Completion belongs to the local timeline. Consent belongs to the selected provider.
+    @Published var didCompleteFirstDream = false
     @Published var firstDream: DreamSetup?
     var initialPermissionOffer = false
     @Published var firstPanel:FirstPanel?

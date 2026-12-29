@@ -39,7 +39,9 @@ import Darwin
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             Prism(icon: true, styleOverride: style).padding(ribbon ? 46 : 0)
-        }.frame(width: 512, height: 512).environment(\.colorScheme, .light)
+        }
+        .padding(512 * AizuriPlate.macIconInset / AizuriPlate.side)
+        .frame(width: 512, height: 512).environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: content)
         renderer.scale = 2
         return renderer.nsImage ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)

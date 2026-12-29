@@ -17,6 +17,7 @@ https://github.com/user-attachments/assets/486eb94e-c040-49df-b2c4-cbd6abea0b8c
 </p>
 
 <p align="center">
+  <a href="https://syhy.work/oddot/en.html"><strong>Download for Mac</strong></a> ·
   <a href="#install-oddot"><strong>Install</strong></a> ·
   <a href="#why-oddot">Highlights</a> ·
   <a href="#across-your-devices">Devices</a> ·
@@ -60,7 +61,7 @@ Organize records on your Mac, follow up on your iPhone and capture a new idea on
 
 | Platform | What you can do | Get started |
 | :--- | :--- | :--- |
-| [Mac](macOS/) | Keep your local index and memory, run chats and Work, and control access for paired devices. | [Install, grant access and pair](macOS/RELEASE-1.03.md) |
+| [Mac](macOS/) | Keep your local index and memory, run chats and Work, and control access for paired devices. | [Install, grant access and pair](macOS/RELEASE-0.10.md) |
 | [iPhone](ios/) | Browse memories, chat, update to-dos and check on Work. Keep the Mac awake and online for live actions. | [Pair and sync](ios/RELEASE-1.03.md) |
 | [Apple Watch](watchOS/) | Record a note or check off a task with Oddot Pulse. The watch and Mac sync through iCloud Drive on the same Apple Account. | [Recordings, tasks and widgets](watchOS/RELEASE-1.03.md) |
 | [Relay](relay/) | Host your own relay to reach the Mac from outside your network. You can also allow a direct connection on your LAN. | [Deployment and push notifications](relay/RELEASE-1.03.md) |
@@ -225,7 +226,11 @@ With automatic reviews enabled, daily briefs are scheduled for 10 PM and weekly 
 
 ## Install Oddot
 
-Get the source from the [Oddot repository](https://github.com/sheepyedu/Oddot) and [build it locally](#build-from-source). If you already have an app archive, follow the [Mac installation notes](macOS/RELEASE-1.03.md) to verify its origin, SHA-256 checksum and signature. Local builds use ad hoc signing and have no Apple notarization.
+[Download Oddot 0.10 for Mac](https://syhy.work/oddot/en.html) · [Codex](https://syhy.work/oddot/stable/Oddot-1.zip) · [DeepSeek](https://syhy.work/oddot/deepseek/stable/Oddot-DeepSeek-1.zip)
+
+Both editions start at build 1. If you use a test build with a higher number, replace the matching app manually once. Keep its original file name and data folder.
+
+Get the source from the [Oddot repository](https://github.com/sheepyedu/Oddot) and [build it locally](#build-from-source). If you already have an app archive, follow the [Mac installation notes](macOS/RELEASE-0.10.md) to verify its origin, SHA-256 checksum and signature. Local builds use ad hoc signing and have no Apple notarization.
 
 If you already use Oddot, save your drafts, let work and sync finish, pause scheduled jobs and quit the app. Back up the entire data folder before replacing anything. See the [backup and rollback checklist (中文)](docs/UPGRADE.zh-CN.md).
 
@@ -256,7 +261,7 @@ CONFIGURATION=Release ./macOS/build.sh
 
 The command above uses Codex and writes `macOS/.build/Derived/Build/Products/Release/Oddot.app`. For the **Model & API** setup, run `ODDOT_EDITION=deepseek CONFIGURATION=Release ./macOS/build.sh`. Its output is under `macOS/.build/Derived-deepseek/Build/Products/Release/`. An explicit `ODDOT_EDITION=codex` uses `Derived-codex`. Each Release build verifies the app signature and embedded runtime.
 
-To package both, run `bash macOS/Tools/build-editions.sh`. The separate folders `dist/codex/` and `dist/deepseek/` each contain the app, a ZIP and the matching SHA-256 file. Follow the [Mac installation notes](macOS/RELEASE-1.03.md) before copying an app.
+To package both, run `bash macOS/Tools/build-editions.sh`. The separate folders `dist/codex/` and `dist/deepseek/` each contain the app, a ZIP and the matching SHA-256 file. Follow the [Mac installation notes](macOS/RELEASE-0.10.md) before copying an app.
 
 <details>
 <summary><strong>Run offline checks and explore the source</strong></summary>
@@ -297,4 +302,4 @@ Scenarios cover Dreaming, chat, duplex voice, connector privacy and remote colla
 
 Oddot is available under the [MIT License](LICENSE). Bundled third-party software retains its own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
-[Oddot on GitHub](https://github.com/sheepyedu/Oddot) · [Mac release notes](macOS/RELEASE-1.03.md) · [Upgrade checklist (中文)](docs/UPGRADE.zh-CN.md) · [简体中文](README.zh-CN.md)
+[Oddot on GitHub](https://github.com/sheepyedu/Oddot) · [Mac release notes](macOS/RELEASE-0.10.md) · [Upgrade checklist (中文)](docs/UPGRADE.zh-CN.md) · [简体中文](README.zh-CN.md)

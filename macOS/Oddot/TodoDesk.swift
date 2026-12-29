@@ -326,7 +326,9 @@ private struct TodoWorkspace: View {
                 // Keep the corner in the row's existing tap target, behind all controls.
                 Color.clear.overlay(alignment: .topLeading) {
                     if important || info.locked {
-                        TodoCornerBands(important: important, localOnly: info.locked)
+                        TodoCornerMark(important: important, localOnly: info.locked)
+                            .padding(.top, app.visualStyle == .flow ? 4 : 0)
+                            .padding(.leading, app.visualStyle == .flow ? 7 : 0)
                     }
                 }.clipShape(RoundedRectangle(cornerRadius: app.visualStyle == .flow ? 12 : 8, style: .continuous))
                     .contentShape(Rectangle()).onTapGesture { inspect(.overview) }
@@ -343,8 +345,8 @@ private struct TodoWorkspace: View {
     }
 }
 
-/// The solid and split bands stay distinct even without color.
-private struct TodoCornerBands: View {
+/// Each status has a distinct shape in either appearance, even without color.
+private struct TodoCornerMark: View {
     @EnvironmentObject private var app: OddotStore
     @Environment(\.oddotStyle) private var style
     let important: Bool
@@ -365,9 +367,9 @@ private struct TodoCornerBands: View {
         }
     }
 
-    var body: some View {
+    private var printedBands: some View {
         let side: CGFloat = important && localOnly ? 28 : 21
-        ZStack {
+        return ZStack {
             if important {
                 band(8, localOnly ? 16 : 21)
                     .fill(style.palette.danger.adaptive)
@@ -380,6 +382,32 @@ private struct TodoCornerBands: View {
             }
         }
         .frame(width: side, height: side)
+    }
+
+    // These stay above the checkbox even on a single-line row. Don't expand the row's hit area.
+    private func symbol(_ name: String, from start: Color, to end: Color) -> some View {
+        Image(systemName: name)
+            .resizable().scaledToFit().frame(width: 10, height: 10)
+            .foregroundStyle(LinearGradient(colors: [start, end], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .shadow(color: start.opacity(0.24), radius: 2)
+    }
+
+    var body: some View {
+        Group {
+            if style == .flow {
+                let palette = style.palette
+                HStack(spacing: 3) {
+                    if important {
+                        symbol("flag.fill", from: palette.danger.adaptive, to: palette.seal.adaptive)
+                    }
+                    if localOnly {
+                        symbol("lock.fill", from: palette.lake.adaptive, to: palette.slate.adaptive)
+                    }
+                }.fixedSize()
+            } else {
+                printedBands
+            }
+        }
         .accessibilityElement(children: .ignore).accessibilityAddTraits(.isImage)
         .accessibilityLabel(label)
         .help(label)
@@ -665,19 +693,25 @@ struct TodoEditor: View {
 
 private struct TodoGuideHelp: View {
     @EnvironmentObject private var app: OddotStore
+    @Environment(\.oddotStyle) private var style
     var body: some View {
         VStack(alignment:.leading,spacing:11) {
             Text(app.t("待办是怎样更新的？","How do to-dos change?")).font(.headline)
             Label {
-                Text(app.t("实心斜角标表示重要，完成后隐藏。", "A solid corner band marks an important to-do until it’s done."))
+                Text(style == .flow
+                     ? app.t("小旗表示重要，完成后隐藏。", "A flag marks an important to-do until it’s done.")
+                     : app.t("实心斜角标表示重要，完成后隐藏。", "A solid corner band marks an important to-do until it’s done."))
             } icon: {
-                TodoCornerBands(important: true, localOnly: false).accessibilityHidden(true)
+                TodoCornerMark(important: true, localOnly: false).accessibilityHidden(true)
             }
             Label {
-                Text(app.t("青蓝双线表示仅限本机。私密编号（如 #P1）只用于本机搜索（⌘K）。",
-                           "Twin blue lines mean local only. Use private numbers like #P1 only in local search (⌘K)."))
+                Text(style == .flow
+                     ? app.t("小锁表示仅限本机。私密编号（如 #P1）只用于本机搜索（⌘K）。",
+                             "A lock means local only. Use private numbers like #P1 only in local search (⌘K).")
+                     : app.t("青蓝双线表示仅限本机。私密编号（如 #P1）只用于本机搜索（⌘K）。",
+                             "Twin blue lines mean local only. Use private numbers like #P1 only in local search (⌘K)."))
             } icon: {
-                TodoCornerBands(important: false, localOnly: true).accessibilityHidden(true)
+                TodoCornerMark(important: false, localOnly: true).accessibilityHidden(true)
             }
             Label(app.t("点普通编号复制引用，在聊天里问“待办 #12 什么时候到期？”排序或完成后编号不变。",
                         "Click a regular number to copy it, then ask “When is to-do #12 due?” Numbers stay the same after sorting or completion."),

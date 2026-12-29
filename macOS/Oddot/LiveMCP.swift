@@ -239,6 +239,7 @@ enum LiveMCP {
         enum AuthMode: Sendable, Equatable {
             case none
             case bearerHeader
+            case optionalBearerHeader
             case rawHeader(String)
             case queryParam(String)
             case apiKeyOrBearer(String)
@@ -248,15 +249,63 @@ enum LiveMCP {
         let zhName: String
         let enName: String
         let endpoint: URL?
+        let alternateEndpoints: [URL]
         let auth: AuthMode
         let disableSampling: Bool
         let cacheTTL: TimeInterval
         let defaultArgs: [String: [String: JSONValue]]
         let localPythonAction: String?
         let localTools: [ToolRecord]
+        let allowsDynamicLocalEndpoint: Bool
+        let defaultLocalPath: String?
 
-        var isLocalOnly: Bool { endpoint == nil && localPythonAction != nil }
+        init(
+            id: String,
+            zhName: String,
+            enName: String,
+            endpoint: URL?,
+            alternateEndpoints: [URL] = [],
+            auth: AuthMode,
+            disableSampling: Bool,
+            cacheTTL: TimeInterval,
+            defaultArgs: [String: [String: JSONValue]],
+            localPythonAction: String?,
+            localTools: [ToolRecord],
+            allowsDynamicLocalEndpoint: Bool = false,
+            defaultLocalPath: String? = nil
+        ) {
+            self.id = id
+            self.zhName = zhName
+            self.enName = enName
+            self.endpoint = endpoint
+            self.alternateEndpoints = alternateEndpoints
+            self.auth = auth
+            self.disableSampling = disableSampling
+            self.cacheTTL = cacheTTL
+            self.defaultArgs = defaultArgs
+            self.localPythonAction = localPythonAction
+            self.localTools = localTools
+            self.allowsDynamicLocalEndpoint = allowsDynamicLocalEndpoint
+            self.defaultLocalPath = defaultLocalPath
+        }
+
+        var isLocalOnly: Bool { endpoint == nil && !allowsDynamicLocalEndpoint && localPythonAction != nil }
         var expectedHost: String? { endpoint?.host?.lowercased() }
+        var signedEndpoints: [URL] { (endpoint.map { [$0] } ?? []) + alternateEndpoints }
+        var allowedHosts: [String] { signedEndpoints.compactMap { $0.host?.lowercased() } }
+
+        var localActionRequiresSecret: Bool {
+            guard localPythonAction != nil else { return false }
+            if isLocalOnly {
+                return auth != .none || id == "weread"
+            }
+            return false
+        }
+
+        func isLocalTool(_ toolName: String) -> Bool {
+            if isLocalOnly { return true }
+            return localPythonAction != nil && localTools.contains(where: { $0.name == toolName })
+        }
 
         func displayName(en: Bool) -> String { en ? enName : zhName }
     }
@@ -400,11 +449,344 @@ enum LiveMCP {
                 )
             ]
         ),
+        // MARK: Batch 2 & 3 Official Remote Streamable HTTP MCP Providers
+        Provider(
+            id: "didi-ride",
+            zhName: "滴滴出行",
+            enName: "DiDi Ride",
+            endpoint: URL(string: "https://mcp.didichuxing.com/mcp-servers")!,
+            auth: .queryParam("key"),
+            disableSampling: false,
+            cacheTTL: 30,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: []
+        ),
+        Provider(
+            id: "luckin-coffee",
+            zhName: "瑞幸咖啡",
+            enName: "Luckin Coffee",
+            endpoint: URL(string: "https://gwmcp.lkcoffee.com/order/user/mcp")!,
+            auth: .bearerHeader,
+            disableSampling: true,
+            cacheTTL: 60,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: []
+        ),
+        Provider(
+            id: "kuaidi100",
+            zhName: "快递100",
+            enName: "Kuaidi100",
+            endpoint: URL(string: "https://api.kuaidi100.com/mcp/streamable")!,
+            auth: .queryParam("key"),
+            disableSampling: false,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: "parse_parcel_sms",
+            localTools: [
+                ToolRecord(
+                    connector: "kuaidi100",
+                    name: "parse_parcel_sms",
+                    description: "Parse parcel pickup SMS or notification text locally to extract courier, tracking number and pickup code / 本地解析快递取件短信或通知文本，提取快递公司、运单号与取件码",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "text": .object(["type": .string("string"), "description": .string("Parcel pickup SMS or notification text")]),
+                        ]),
+                        "required": .array([.string("text")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false),
+                    risk: .read
+                )
+            ]
+        ),
+        Provider(
+            id: "eastmoney",
+            zhName: "东方财富",
+            enName: "Eastmoney",
+            endpoint: URL(string: "https://mxapi.eastmoney.com/mxds/mcp")!,
+            auth: .rawHeader("em_api_key"),
+            disableSampling: false,
+            cacheTTL: 60,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: []
+        ),
+        Provider(
+            id: "futu-cloud",
+            zhName: "富途云",
+            enName: "Futu Cloud",
+            endpoint: URL(string: "https://mcp.futunn.com/mcp")!,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 30,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: []
+        ),
+        Provider(
+            id: "qichacha",
+            zhName: "企查查",
+            enName: "Qichacha",
+            endpoint: URL(string: "https://agent.qcc.com/mcp")!,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 300,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: []
+        ),
+        Provider(
+            id: "tianyancha",
+            zhName: "天眼查",
+            enName: "Tianyancha",
+            endpoint: URL(string: "https://mcp.tianyancha.com/mcp")!,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 300,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: []
+        ),
+        Provider(
+            id: "aqara-home",
+            zhName: "Aqara 智能家居",
+            enName: "Aqara Home",
+            endpoint: URL(string: "https://ai-echo.aqara.cn/echo/mcp")!,
+            alternateEndpoints: [URL(string: "https://agent.aqara.com/open/mcp")!],
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 30,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: []
+        ),
+        Provider(
+            id: "hellobike-hitch",
+            zhName: "哈啰顺风车",
+            enName: "Hellobike Hitch",
+            endpoint: URL(string: "https://hellohitchapi.hellobike.com/ai-openplatform/mcp")!,
+            auth: .rawHeader("Authorization"),
+            disableSampling: false,
+            cacheTTL: 60,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: []
+        ),
+        // MARK: Batch 2 & 3 Local Python Real-Time Action Providers
+        Provider(
+            id: "ctrip-wendao",
+            zhName: "携程问道",
+            enName: "Ctrip Wendao",
+            endpoint: nil,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 180,
+            defaultArgs: [:],
+            localPythonAction: "query_travel",
+            localTools: [
+                ToolRecord(
+                    connector: "ctrip-wendao",
+                    name: "query_travel",
+                    description: "Query Ctrip Wendao travel itineraries, destination tips, hotels and attractions / 查询携程问道旅行攻略、行程规划、目的地与景点建议",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Travel question, destination or itinerary query")]),
+                            "city": .object(["type": .string("string"), "description": .string("Optional destination city")]),
+                            "days": .object(["type": .string("integer"), "description": .string("Optional trip duration in days")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ]
+        ),
+        Provider(
+            id: "qweather",
+            zhName: "和风天气",
+            enName: "QWeather",
+            endpoint: nil,
+            auth: .rawHeader("X-QW-Api-Key"),
+            disableSampling: false,
+            cacheTTL: 300,
+            defaultArgs: [:],
+            localPythonAction: "query_weather",
+            localTools: [
+                ToolRecord(
+                    connector: "qweather",
+                    name: "query_weather",
+                    description: "Query QWeather live weather, hourly and multi-day forecasts, air quality and alerts / 查询和风天气实况、逐小时与多日预报、空气质量及预警",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "location": .object(["type": .string("string"), "description": .string("City name, LocationID, or longitude,latitude coordinates")]),
+                            "type": .object(["type": .string("string"), "description": .string("Optional forecast type such as now, 3d, 7d, 24h, air, warning")]),
+                        ]),
+                        "required": .array([.string("location")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ]
+        ),
+        Provider(
+            id: "zhihu-open",
+            zhName: "知乎开放平台",
+            enName: "Zhihu Open",
+            endpoint: nil,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 180,
+            defaultArgs: [:],
+            localPythonAction: "search_zhihu",
+            localTools: [
+                ToolRecord(
+                    connector: "zhihu-open",
+                    name: "search_zhihu",
+                    description: "Search Zhihu open Q&A, articles, discussions and hot topics / 搜索知乎开放问答、专栏文章、讨论与热榜内容",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Search keywords or topic")]),
+                            "limit": .object(["type": .string("integer"), "description": .string("Optional maximum number of results")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ]
+        ),
+        Provider(
+            id: "cubox",
+            zhName: "Cubox 收藏",
+            enName: "Cubox",
+            endpoint: nil,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 0,
+            defaultArgs: [:],
+            localPythonAction: "save_bookmark",
+            localTools: [
+                ToolRecord(
+                    connector: "cubox",
+                    name: "save_bookmark",
+                    description: "Save a web URL, memo or excerpt bookmark into Cubox / 保存网页链接、速记或摘录收藏到 Cubox",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "type": .object(["type": .string("string"), "description": .string("Bookmark type: url or memo")]),
+                            "content": .object(["type": .string("string"), "description": .string("URL or memo content to save")]),
+                            "title": .object(["type": .string("string"), "description": .string("Optional bookmark title")]),
+                            "description": .object(["type": .string("string"), "description": .string("Optional summary or note")]),
+                            "tags": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Optional tag list")]),
+                            "folder": .object(["type": .string("string"), "description": .string("Optional target folder name")]),
+                        ]),
+                        "required": .array([.string("content")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true),
+                    risk: .mutating
+                )
+            ]
+        ),
+        Provider(
+            id: "xiaoyuzhou-podcast",
+            zhName: "小宇宙播客",
+            enName: "Xiaoyuzhou Podcast",
+            endpoint: nil,
+            auth: .none,
+            disableSampling: false,
+            cacheTTL: 300,
+            defaultArgs: [:],
+            localPythonAction: "fetch_episode",
+            localTools: [
+                ToolRecord(
+                    connector: "xiaoyuzhou-podcast",
+                    name: "fetch_episode",
+                    description: "Fetch Xiaoyuzhou podcast episode metadata and shownotes anonymously without login / 免登录抓取小宇宙播客单集标题、节目信息与 Shownotes 详情",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "url": .object(["type": .string("string"), "description": .string("Xiaoyuzhou episode URL or episode ID")]),
+                        ]),
+                        "required": .array([.string("url")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ]
+        ),
+        // MARK: Self-Hosted Local / LAN Streamable HTTP MCP Providers
+        Provider(
+            id: "home-assistant",
+            zhName: "Home Assistant 全屋智能",
+            enName: "Home Assistant",
+            endpoint: nil,
+            auth: .optionalBearerHeader,
+            disableSampling: false,
+            cacheTTL: 15,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/api/mcp"
+        ),
+        Provider(
+            id: "ezbookkeeping",
+            zhName: "ezBookkeeping 账本",
+            enName: "ezBookkeeping",
+            endpoint: nil,
+            auth: .optionalBearerHeader,
+            disableSampling: false,
+            cacheTTL: 60,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        Provider(
+            id: "health-phr",
+            zhName: "个人健康记录",
+            enName: "Health PHR",
+            endpoint: nil,
+            auth: .optionalBearerHeader,
+            disableSampling: false,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        Provider(
+            id: "finance-local",
+            zhName: "本地金融 MCP",
+            enName: "Local Finance MCP",
+            endpoint: nil,
+            auth: .optionalBearerHeader,
+            disableSampling: false,
+            cacheTTL: 60,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
     ]
 
     static let providersByID: [String: Provider] = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
     static let providerIDs: Set<String> = Set(providersByID.keys)
-    static let allowedHosts: Set<String> = Set(providers.compactMap(\.expectedHost))
+    static let allowedHosts: Set<String> = Set(providers.flatMap(\.allowedHosts))
 
     static func provider(_ id: String) -> Provider? { providersByID[id] }
 
@@ -455,12 +837,20 @@ enum LiveMCP {
         var method: String
         var headers: [String: String]
         var body: Data?
+        var allowsDynamicLocalEndpoint: Bool
 
-        init(url: URL, method: String = "POST", headers: [String: String] = [:], body: Data? = nil) {
+        init(
+            url: URL,
+            method: String = "POST",
+            headers: [String: String] = [:],
+            body: Data? = nil,
+            allowsDynamicLocalEndpoint: Bool = false
+        ) {
             self.url = url
             self.method = method
             self.headers = headers
             self.body = body
+            self.allowsDynamicLocalEndpoint = allowsDynamicLocalEndpoint
         }
     }
 
@@ -518,7 +908,11 @@ enum LiveMCP {
         }
 
         func send(_ request: HTTPRequest, expectedHost: String, maxBytes: Int) async throws -> HTTPResponse {
-            try LiveMCP.validateEndpoint(request.url, expectedHost: expectedHost)
+            try LiveMCP.validateRequestEndpoint(
+                request.url,
+                expectedHost: expectedHost,
+                allowsDynamicLocalEndpoint: request.allowsDynamicLocalEndpoint
+            )
             var urlRequest = URLRequest(url: request.url)
             urlRequest.httpMethod = request.method
             urlRequest.httpBody = request.body
@@ -536,7 +930,11 @@ enum LiveMCP {
                 throw LiveError.redirectBlocked
             }
             if let finalURL = http.url {
-                try LiveMCP.validateEndpoint(finalURL, expectedHost: expectedHost)
+                try LiveMCP.validateRequestEndpoint(
+                    finalURL,
+                    expectedHost: expectedHost,
+                    allowsDynamicLocalEndpoint: request.allowsDynamicLocalEndpoint
+                )
             }
             if http.expectedContentLength > Int64(maxBytes) {
                 throw LiveError.resultTooLarge
@@ -576,6 +974,373 @@ enum LiveMCP {
         }
     }
 
+    private static let blockedMetadataHosts: Set<String> = [
+        "metadata",
+        "metadata.google.internal",
+        "metadata.goog",
+        "instance-data",
+        "instance-data.ec2.internal",
+        "metadata.azure.internal",
+    ]
+
+    private static func normalizeHost(_ host: String?) -> String? {
+        guard var value = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !value.isEmpty else {
+            return nil
+        }
+        if value.hasPrefix("[") && value.hasSuffix("]") && value.count >= 2 {
+            value = String(value.dropFirst().dropLast())
+        }
+        if value.contains("%") || value.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value >= 0x7F }) {
+            return nil
+        }
+        return value
+    }
+
+    private static func parseCanonicalIPv4(_ host: String) -> (UInt8, UInt8, UInt8, UInt8)? {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var octets = [UInt8]()
+        octets.reserveCapacity(4)
+        for part in parts {
+            guard !part.isEmpty, part.count <= 3, part.allSatisfy({ $0 >= "0" && $0 <= "9" }) else {
+                return nil
+            }
+            if part.count > 1 && part.first == "0" {
+                return nil
+            }
+            guard let value = UInt8(part) else { return nil }
+            octets.append(value)
+        }
+        return (octets[0], octets[1], octets[2], octets[3])
+    }
+
+    private static func looksLikeNumericOrObfuscatedIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard !parts.isEmpty, parts.count <= 4 else { return false }
+        return parts.allSatisfy { part in
+            guard !part.isEmpty else { return false }
+            if part.hasPrefix("0x") {
+                let hex = part.dropFirst(2)
+                return !hex.isEmpty && hex.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+            }
+            return part.allSatisfy { ("0"..."9").contains($0) }
+        }
+    }
+
+    private static func parseIPv6(_ host: String) -> [UInt8]? {
+        guard host.contains(":") else { return nil }
+        var addr = in6_addr()
+        let ok = host.withCString { cstr in
+            inet_pton(AF_INET6, cstr, &addr)
+        }
+        guard ok == 1 else { return nil }
+        return withUnsafeBytes(of: &addr) { Array($0) }
+    }
+
+    private static func isBlockedIPv4(_ ip: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
+        if ip.0 == 0 { return true }
+        if ip.0 == 169 && ip.1 == 254 { return true }
+        if ip.0 >= 224 { return true }
+        return false
+    }
+
+    private static func isAllowedLocalHTTPv4(_ ip: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
+        if ip.0 == 127 && ip.1 == 0 && ip.2 == 0 && ip.3 == 1 { return true }
+        if ip.0 == 10 { return true }
+        if ip.0 == 172 && (16...31).contains(ip.1) { return true }
+        if ip.0 == 192 && ip.1 == 168 { return true }
+        return false
+    }
+
+    private static func isValidDotLocalHostname(_ host: String) -> Bool {
+        guard host.hasSuffix(".local"), host.count > 6, host.count <= 253 else { return false }
+        let prefix = host.dropLast(6)
+        let labels = prefix.split(separator: ".", omittingEmptySubsequences: false)
+        guard !labels.isEmpty else { return false }
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63,
+                  label.first != "-", label.last != "-",
+                  label.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" })
+            else { return false }
+        }
+        return true
+    }
+
+    static func validateDynamicLocalEndpoint(_ url: URL) throws {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.user == nil,
+              url.password == nil,
+              url.fragment == nil,
+              let host = normalizeHost(url.host)
+        else {
+            throw LiveError.invalidEndpoint
+        }
+
+        let hostNoTrailingDot = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if hostNoTrailingDot.isEmpty || blockedMetadataHosts.contains(hostNoTrailingDot) {
+            throw LiveError.invalidEndpoint
+        }
+
+        if let v6 = parseIPv6(host) {
+            if v6.allSatisfy({ $0 == 0 }) {
+                throw LiveError.invalidEndpoint
+            }
+            if v6[0] == 0xFE && (v6[1] & 0xC0) == 0x80 {
+                throw LiveError.invalidEndpoint
+            }
+            if v6[0] == 0xFF {
+                throw LiveError.invalidEndpoint
+            }
+            let isLoopback = v6[0..<15].allSatisfy({ $0 == 0 }) && v6[15] == 1
+            let isV4Mapped = v6[0..<10].allSatisfy({ $0 == 0 }) && v6[10] == 0xFF && v6[11] == 0xFF
+            if isV4Mapped {
+                let mapped = (v6[12], v6[13], v6[14], v6[15])
+                if isBlockedIPv4(mapped) {
+                    throw LiveError.invalidEndpoint
+                }
+                if scheme == "http" && !isAllowedLocalHTTPv4(mapped) {
+                    throw LiveError.invalidEndpoint
+                }
+                return
+            }
+            if !isLoopback && v6[0..<12].allSatisfy({ $0 == 0 }) {
+                throw LiveError.invalidEndpoint
+            }
+            if scheme == "http" {
+                guard isLoopback else { throw LiveError.invalidEndpoint }
+            }
+            return
+        }
+
+        if host.contains(":") {
+            throw LiveError.invalidEndpoint
+        }
+
+        if let v4 = parseCanonicalIPv4(host) {
+            if isBlockedIPv4(v4) {
+                throw LiveError.invalidEndpoint
+            }
+            if scheme == "http" {
+                guard isAllowedLocalHTTPv4(v4) else { throw LiveError.invalidEndpoint }
+            }
+            return
+        }
+
+        if looksLikeNumericOrObfuscatedIPv4(hostNoTrailingDot) {
+            throw LiveError.invalidEndpoint
+        }
+
+        if scheme == "http" {
+            if host == "localhost" || isValidDotLocalHostname(host) {
+                return
+            }
+            throw LiveError.invalidEndpoint
+        }
+
+        guard !host.hasSuffix("."), host.count <= 253 else {
+            throw LiveError.invalidEndpoint
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard !labels.isEmpty else { throw LiveError.invalidEndpoint }
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63,
+                  label.first != "-", label.last != "-",
+                  label.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" })
+            else {
+                throw LiveError.invalidEndpoint
+            }
+        }
+    }
+
+    static func validateRequestEndpoint(
+        _ url: URL,
+        expectedHost: String,
+        allowsDynamicLocalEndpoint: Bool
+    ) throws {
+        if allowsDynamicLocalEndpoint {
+            try validateDynamicLocalEndpoint(url)
+            guard let actual = normalizeHost(url.host),
+                  let expected = normalizeHost(expectedHost),
+                  actual == expected
+            else {
+                throw LiveError.invalidEndpoint
+            }
+        } else {
+            try validateEndpoint(url, expectedHost: expectedHost)
+        }
+    }
+
+    private static func extractEndpointCandidate(from scope: String) -> String {
+        let trimmed = scope.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lowered = trimmed.lowercased()
+        if lowered.hasPrefix("http://") || lowered.hasPrefix("https://") {
+            return String(trimmed.prefix { !$0.isWhitespace && $0 != "," && $0 != ";" })
+        }
+        for token in trimmed.split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == ";" }) {
+            let part = String(token)
+            let partLower = part.lowercased()
+            for prefix in ["url=", "endpoint=", "base_url=", "host="] {
+                if partLower.hasPrefix(prefix) {
+                    return String(part.dropFirst(prefix.count))
+                }
+            }
+            if partLower.hasPrefix("http://") || partLower.hasPrefix("https://") {
+                return part
+            }
+        }
+        return trimmed
+    }
+
+    static func resolveDynamicLocalEndpoint(
+        from scope: String,
+        defaultPath: String = "/mcp"
+    ) throws -> URL {
+        let candidate = extractEndpointCandidate(from: scope)
+        guard !candidate.isEmpty, let parsed = URL(string: candidate) else {
+            throw LiveError.invalidEndpoint
+        }
+        try validateDynamicLocalEndpoint(parsed)
+        guard var components = URLComponents(url: parsed, resolvingAgainstBaseURL: false) else {
+            throw LiveError.invalidEndpoint
+        }
+        if components.path.isEmpty || components.path == "/" {
+            components.path = defaultPath.hasPrefix("/") ? defaultPath : "/" + defaultPath
+        }
+        guard let resolved = components.url else {
+            throw LiveError.invalidEndpoint
+        }
+        try validateDynamicLocalEndpoint(resolved)
+        return resolved
+    }
+
+    static func readReceiptScope(root: URL, connector: String) -> String? {
+        guard connector.range(of: #"^[a-z0-9][a-z0-9-]{0,63}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        guard let resolvedRoot = realpath(root.path, nil) else { return nil }
+        defer { free(resolvedRoot) }
+
+        let dirPath = String(cString: resolvedRoot) + "/" + connector
+        var dirStat = stat()
+        guard lstat(dirPath, &dirStat) == 0, (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+            return nil
+        }
+
+        let receiptPath = dirPath + "/receipt.json"
+        let fd = open(receiptPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var fileStat = stat()
+        guard fstat(fd, &fileStat) == 0,
+              (fileStat.st_mode & S_IFMT) == S_IFREG,
+              fileStat.st_size > 0,
+              fileStat.st_size <= 65536
+        else { return nil }
+
+        let length = Int(fileStat.st_size)
+        var buffer = [UInt8](repeating: 0, count: length)
+        var offset = 0
+        while offset < length {
+            let readCount = buffer.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return read(fd, base.advanced(by: offset), length - offset)
+            }
+            if readCount <= 0 { break }
+            offset += readCount
+        }
+        guard offset > 0,
+              let parsed = try? JSONValue.parse(Data(buffer.prefix(offset))),
+              let obj = parsed.objectValue,
+              let scope = obj["scope"]?.stringValue
+        else { return nil }
+
+        let trimmed = scope.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func isSignedQichachaEndpoint(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https",
+              let host = normalizeHost(url.host), host == "agent.qcc.com",
+              url.port == nil,
+              url.user == nil,
+              url.password == nil,
+              url.fragment == nil,
+              url.path.hasPrefix("/"),
+              !url.path.contains("..")
+        else { return false }
+        return true
+    }
+
+    private static func resolveQichachaEndpoint(from scope: String) -> URL? {
+        let tokens = scope.components(separatedBy: CharacterSet(charactersIn: " \t\r\n,;"))
+        for raw in tokens {
+            let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { continue }
+            if token.hasPrefix("https://agent.qcc.com/"),
+               let parsed = URL(string: token),
+               isSignedQichachaEndpoint(parsed) {
+                return parsed
+            }
+            if token.hasPrefix("/"),
+               !token.contains(".."),
+               !token.contains("@"),
+               !token.contains("\\"),
+               let parsed = URL(string: "https://agent.qcc.com" + token),
+               isSignedQichachaEndpoint(parsed) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    static func resolveEndpoint(for provider: Provider, root: URL) throws -> URL {
+        if provider.allowsDynamicLocalEndpoint {
+            guard let scope = readReceiptScope(root: root, connector: provider.id), !scope.isEmpty else {
+                throw LiveError.invalidEndpoint
+            }
+            return try resolveDynamicLocalEndpoint(
+                from: scope,
+                defaultPath: provider.defaultLocalPath ?? "/mcp"
+            )
+        }
+        guard let primary = provider.endpoint else {
+            throw LiveError.invalidEndpoint
+        }
+        if provider.id == "qichacha",
+           let scope = readReceiptScope(root: root, connector: provider.id),
+           let customQcc = resolveQichachaEndpoint(from: scope) {
+            try validateEndpoint(customQcc, expectedHost: "agent.qcc.com")
+            return customQcc
+        }
+        if !provider.alternateEndpoints.isEmpty,
+           let scope = readReceiptScope(root: root, connector: provider.id) {
+            let loweredScope = scope.lowercased()
+            for alternate in provider.alternateEndpoints {
+                if let altHost = alternate.host?.lowercased() {
+                    let hostMatched = loweredScope.range(
+                        of: "(?<![a-z0-9.-])" + NSRegularExpression.escapedPattern(for: altHost) + "(?![a-z0-9.-])",
+                        options: .regularExpression
+                    ) != nil
+                    let aqaraRegionMatched = provider.id == "aqara-home"
+                        && altHost == "agent.aqara.com"
+                        && loweredScope.range(of: #"(?<![a-z0-9.-])global(?![a-z0-9.-])"#, options: .regularExpression) != nil
+                    if hostMatched || aqaraRegionMatched {
+                        try validateEndpoint(alternate, expectedHost: altHost)
+                        return alternate
+                    }
+                }
+            }
+        }
+        guard let host = primary.host?.lowercased() else {
+            throw LiveError.invalidEndpoint
+        }
+        try validateEndpoint(primary, expectedHost: host)
+        return primary
+    }
+
     // MARK: - Streamable HTTP MCP Client
 
     struct CallResult: Sendable, Equatable {
@@ -586,6 +1351,7 @@ enum LiveMCP {
     final class Client: @unchecked Sendable {
         let provider: Provider
         private let secret: String
+        private let endpointOverride: URL?
         private let transport: any Transport
         private let lock = NSLock()
         private var currentSessionID: String?
@@ -594,9 +1360,15 @@ enum LiveMCP {
 
         var sessionID: String? { lock.withLock { currentSessionID } }
 
-        init(provider: Provider, secret: String = "", transport: any Transport = URLSessionTransport.shared) {
+        init(
+            provider: Provider,
+            secret: String = "",
+            endpointOverride: URL? = nil,
+            transport: any Transport = URLSessionTransport.shared
+        ) {
             self.provider = provider
             self.secret = secret
+            self.endpointOverride = endpointOverride
             self.transport = transport
         }
 
@@ -647,7 +1419,7 @@ enum LiveMCP {
             if let rpcError = frame["error"]?.objectValue {
                 let code = rpcError["code"]?.intValue ?? -32000
                 let message = LiveMCP.redact(rpcError["message"]?.stringValue ?? "Initialize failed", secrets: secretList)
-                throw LiveError.rpcError(code, message)
+                throw Self.mapRPCError(code: code, message: message)
             }
             guard let result = frame["result"]?.objectValue else {
                 throw LiveError.invalidResponse("Missing initialize result")
@@ -688,7 +1460,7 @@ enum LiveMCP {
                 if let rpcError = frame["error"]?.objectValue {
                     let code = rpcError["code"]?.intValue ?? -32000
                     let message = LiveMCP.redact(rpcError["message"]?.stringValue ?? "tools/list failed", secrets: secretList)
-                    throw LiveError.rpcError(code, message)
+                    throw Self.mapRPCError(code: code, message: message)
                 }
                 guard let result = frame["result"]?.objectValue,
                       let items = result["tools"]?.arrayValue
@@ -740,7 +1512,7 @@ enum LiveMCP {
             if let rpcError = frame["error"]?.objectValue {
                 let code = rpcError["code"]?.intValue ?? -32000
                 let message = LiveMCP.redact(rpcError["message"]?.stringValue ?? "tools/call failed", secrets: secretList)
-                throw LiveError.rpcError(code, message)
+                throw Self.mapRPCError(code: code, message: message)
             }
             guard let result = frame["result"]?.objectValue else {
                 throw LiveError.invalidResponse("Missing tools/call result")
@@ -757,8 +1529,42 @@ enum LiveMCP {
             secret.isEmpty ? [] : [secret]
         }
 
+        private static func mapRPCError(code: Int, message: String) -> LiveError {
+            let lowered = message.lowercased()
+            if code == -32001 || code == -32002 || code == 401 || code == 403
+                || lowered.contains("unauth")
+                || lowered.contains("invalid token")
+                || lowered.contains("forbidden")
+                || message.contains("鉴权失败")
+                || message.contains("令牌无效") {
+                return .unauthorized
+            }
+            if code == 429 {
+                return .rateLimited
+            }
+            return .rpcError(code, message)
+        }
+
         private func postRPC(payload: [String: JSONValue], expectedID: Int?) async throws -> [String: JSONValue]? {
-            guard let baseEndpoint = provider.endpoint, let expectedHost = provider.expectedHost else {
+            let baseEndpoint: URL
+            if let override = endpointOverride {
+                if provider.allowsDynamicLocalEndpoint {
+                    try LiveMCP.validateDynamicLocalEndpoint(override)
+                } else {
+                    guard provider.signedEndpoints.contains(override)
+                        || (provider.id == "qichacha" && LiveMCP.isSignedQichachaEndpoint(override))
+                    else {
+                        throw LiveError.invalidEndpoint
+                    }
+                }
+                baseEndpoint = override
+            } else {
+                guard let fixed = provider.endpoint else {
+                    throw LiveError.invalidEndpoint
+                }
+                baseEndpoint = fixed
+            }
+            guard let expectedHost = LiveMCP.normalizeHost(baseEndpoint.host) else {
                 throw LiveError.invalidEndpoint
             }
             let (requestURL, authHeaders) = try LiveMCP.applyAuth(
@@ -766,7 +1572,11 @@ enum LiveMCP {
                 secret: secret,
                 to: baseEndpoint
             )
-            try LiveMCP.validateEndpoint(requestURL, expectedHost: expectedHost)
+            try LiveMCP.validateRequestEndpoint(
+                requestURL,
+                expectedHost: expectedHost,
+                allowsDynamicLocalEndpoint: provider.allowsDynamicLocalEndpoint
+            )
 
             let bodyString = LiveMCP.canonicalJSON(.object(payload))
             let bodyData = Data(bodyString.utf8)
@@ -783,7 +1593,13 @@ enum LiveMCP {
                 headers[name] = value
             }
 
-            let httpRequest = HTTPRequest(url: requestURL, method: "POST", headers: headers, body: bodyData)
+            let httpRequest = HTTPRequest(
+                url: requestURL,
+                method: "POST",
+                headers: headers,
+                body: bodyData,
+                allowsDynamicLocalEndpoint: provider.allowsDynamicLocalEndpoint
+            )
             let response: HTTPResponse
             do {
                 response = try await transport.send(
@@ -881,6 +1697,12 @@ enum LiveMCP {
             let token = stripBearerPrefix(clean)
             guard !token.isEmpty else { throw LiveError.missingCredentials }
             return (endpoint, ["Authorization": "Bearer " + token])
+        case .optionalBearerHeader:
+            guard !trimmed.isEmpty else { return (endpoint, [:]) }
+            let clean = stripHeaderPrefix(trimmed, headerName: "Authorization")
+            let token = stripBearerPrefix(clean)
+            guard !token.isEmpty else { return (endpoint, [:]) }
+            return (endpoint, ["Authorization": "Bearer " + token])
         case .rawHeader(let headerName):
             guard !trimmed.isEmpty else { throw LiveError.missingCredentials }
             let value = stripHeaderPrefix(trimmed, headerName: headerName)
@@ -969,6 +1791,17 @@ enum LiveMCP {
                 || (obj["info"]?.stringValue ?? "").uppercased().contains("INVALID_USER_KEY")) {
                 throw LiveError.unauthorized
             }
+            if let obj = parsed.objectValue,
+               obj["result"] == nil || obj["result"]?.boolValue == false {
+                let topCode = obj["code"]?.stringValue ?? (obj["code"]?.intValue.map(String.init) ?? "")
+                let topMsg = obj["message"]?.stringValue ?? obj["msg"]?.stringValue ?? ""
+                if topCode == "401" || topCode == "403"
+                    || topMsg.contains("鉴权失败")
+                    || topMsg.contains("令牌无效")
+                    || topMsg.lowercased().contains("unauthorized") {
+                    throw LiveError.unauthorized
+                }
+            }
             if let match = matchJSONRPCFrame(parsed, expectedID: expectedID) {
                 return match
             }
@@ -1015,7 +1848,15 @@ enum LiveMCP {
     private static func matchJSONRPCFrame(_ value: JSONValue, expectedID: Int) -> [String: JSONValue]? {
         switch value {
         case .object(let obj):
-            return matchesID(obj["id"], expectedID: expectedID) ? obj : nil
+            if matchesID(obj["id"], expectedID: expectedID) {
+                return obj
+            }
+            if obj["id"] == nil,
+               obj["jsonrpc"]?.stringValue == "2.0",
+               (obj["result"] != nil || obj["error"] != nil) {
+                return obj
+            }
+            return nil
         case .array(let items):
             for item in items {
                 if case .object(let obj) = item, matchesID(obj["id"], expectedID: expectedID) {
@@ -1104,9 +1945,55 @@ enum LiveMCP {
     ]
     private static let financialCompounds: [String] = [
         "cancel_order", "confirm_price", "cancel order", "confirm price",
+        "place_order", "place order", "modify_order", "modify order",
+        "lock_price", "lock price",
+    ]
+    private static let didiFinancialToolWords: Set<String> = [
+        "create", "cancel", "order", "ride",
+    ]
+    private static let didiFinancialDescWords: Set<String> = [
+        "order", "cancel", "book", "pay",
+    ]
+    private static let didiFinancialZhTerms: [String] = [
+        "下单", "叫车", "取消订单", "取消叫车", "取消行程",
+    ]
+    private static let futuFinancialToolWords: Set<String> = [
+        "trade", "place", "cancel", "buy", "sell", "order",
+    ]
+    private static let futuFinancialDescWords: Set<String> = [
+        "trade", "buy", "sell", "cancel",
+    ]
+    private static let futuFinancialZhTerms: [String] = [
+        "下单", "买入", "卖出", "撤单", "改单",
+    ]
+    private static let smartHomeConnectors: Set<String> = [
+        "aqara-home", "home-assistant",
+    ]
+    private static let smartHomeSecurityWords: Set<String> = [
+        "lock", "unlock", "door", "alarm", "firmware", "upgrade", "arm", "disarm",
+    ]
+    private static let smartHomeSecurityZhTerms: [String] = [
+        "门锁", "开锁", "解锁", "反锁", "布防", "撤防", "报警", "安防", "固件", "升级",
+    ]
+    private static let smartHomeForcedMutatingPhrases: [String] = [
+        "turn_on", "turn_off", "turn on", "turn off", "call_service", "call service",
+    ]
+    private static let smartHomeMutatingWords: Set<String> = [
+        "control", "scene", "toggle", "trigger", "activate",
+    ]
+    private static let commerceOrderConnectors: Set<String> = [
+        "luckin-coffee", "mcdonalds", "rollinggo-hotel",
+    ]
+    private static let commerceOrderWords: Set<String> = [
+        "order", "book", "reserve", "reservation", "pay", "payment",
+        "checkout", "lock", "buy", "purchase", "prepay",
+    ]
+    private static let commerceOrderZhTerms: [String] = [
+        "建单", "下单", "锁价", "支付", "付款", "结算", "提交订单", "取消订单", "预订", "预定",
     ]
     private static let mutatingWords: Set<String> = [
         "create", "update", "edit", "write", "delete", "remove", "import", "send", "bind", "modify",
+        "save", "add", "post", "put", "patch",
     ]
 
     static func classifyRisk(
@@ -1119,7 +2006,7 @@ enum LiveMCP {
         let loweredDesc = description.lowercased()
         let combined = loweredTool + " " + loweredDesc
 
-        // 1. Financial / ordering actions ALWAYS require confirmation regardless of hints.
+        // 1. Financial / ordering / high-risk security actions ALWAYS require confirmation regardless of hints.
         for phrase in financialCompounds where containsTokenPhrase(combined, phrase: phrase) {
             return .financial
         }
@@ -1130,9 +2017,49 @@ enum LiveMCP {
             return .financial
         }
 
-        // 2. WeRead only permits on-demand import (always mutating).
+        if connector == "didi-ride" {
+            if !toolParts.isDisjoint(with: didiFinancialToolWords)
+                || !descParts.isDisjoint(with: didiFinancialDescWords)
+                || didiFinancialZhTerms.contains(where: { combined.contains($0) }) {
+                return .financial
+            }
+        } else if connector == "futu-cloud" {
+            if !toolParts.isDisjoint(with: futuFinancialToolWords)
+                || !descParts.isDisjoint(with: futuFinancialDescWords)
+                || futuFinancialZhTerms.contains(where: { combined.contains($0) }) {
+                return .financial
+            }
+        } else if smartHomeConnectors.contains(connector) {
+            if !allWords.isDisjoint(with: smartHomeSecurityWords)
+                || smartHomeSecurityZhTerms.contains(where: { combined.contains($0) }) {
+                return .financial
+            }
+        } else if commerceOrderConnectors.contains(connector) {
+            if !allWords.isDisjoint(with: commerceOrderWords)
+                || commerceOrderZhTerms.contains(where: { combined.contains($0) }) {
+                return .financial
+            }
+        }
+
+        // 2. Connector-specific mutating actions.
         if connector == "weread" {
             return .mutating
+        }
+        if connector == "cubox", annotations?.readOnlyHint != true {
+            return .mutating
+        }
+        if smartHomeConnectors.contains(connector) {
+            for phrase in smartHomeForcedMutatingPhrases where containsTokenPhrase(combined, phrase: phrase) {
+                return .mutating
+            }
+            if annotations?.readOnlyHint != true {
+                if !allWords.isDisjoint(with: smartHomeMutatingWords) {
+                    return .mutating
+                }
+                if hasSetPrefix(tool) || hasSetPrefix(description) {
+                    return .mutating
+                }
+            }
         }
 
         // 3. Explicit destructive hint is always at least mutating.
@@ -1199,7 +2126,7 @@ enum LiveMCP {
         pattern: #"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}"#
     )
     private static let headerSecretRegex = try! NSRegularExpression(
-        pattern: #"(?i)((?:Authorization|X-API-Key|X-Caiyun-API-Key)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',;\}\r\n]+"#
+        pattern: #"(?i)((?:Authorization|X-API-Key|X-Caiyun-API-Key|X-QW-Api-Key|em_api_key)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',;\}\r\n]+"#
     )
     private static let querySecretRegex = try! NSRegularExpression(
         pattern: #"(?i)([?&](?:key|api_key|apikey|token|access_token)=)[^&#\s"',;\}]+"#
@@ -1327,9 +2254,11 @@ enum LiveMCP {
         connector: String,
         tool: String,
         digest: String,
-        arguments: [String: JSONValue]
+        arguments: [String: JSONValue],
+        endpoint: String = ""
     ) -> String {
-        let raw = connector + "\u{0}" + tool + "\u{0}" + digest + "\u{0}" + canonicalJSON(.object(arguments))
+        let base = connector + "\u{0}" + tool + "\u{0}" + digest + "\u{0}" + canonicalJSON(.object(arguments))
+        let raw = endpoint.isEmpty ? base : base + "\u{0}" + endpoint
         let hash = SHA256.hash(data: Data(raw.utf8))
         return hash.map { String(format: "%02x", $0) }.joined()
     }
@@ -1488,13 +2417,15 @@ enum LiveMCP {
 
     private static func availableTools(root: URL, provider: Provider) -> [ToolRecord] {
         let fromDB = loadSnapshotTools(root: root, connector: provider.id)
-        if !fromDB.isEmpty {
+        if provider.localTools.isEmpty {
             return fromDB
         }
-        if provider.isLocalOnly {
+        if fromDB.isEmpty {
             return provider.localTools
         }
-        return []
+        let existingNames = Set(fromDB.map(\.name))
+        let missingLocal = provider.localTools.filter { !existingNames.contains($0.name) }
+        return fromDB + missingLocal
     }
 
     // MARK: - Bilingual Tokenizer & BM25 Lazy Tool Discovery
@@ -1890,13 +2821,23 @@ enum LiveMCP {
         let confirmDetail: String
         switch action.risk {
         case .financial:
-            heading = en ? "Confirm external order or payment action?" : "确认执行外部下单或支付操作？"
-            warning = en
-                ? "Risk: Financial or order action. Review the target service and parameters carefully."
-                : "风险提示：涉及下单、锁价或支付操作，请仔细核对服务与参数后再确认。"
-            confirmDetail = en
-                ? "Send this order or payment request now."
-                : "立即向该服务发送本次下单或支付请求。"
+            if smartHomeConnectors.contains(action.connector) {
+                heading = en ? "Confirm high-risk smart-home security action?" : "确认执行高风险智能家居安防操作？"
+                warning = en
+                    ? "Risk: Security, door lock, alarm, or firmware action. Review the target device and parameters carefully."
+                    : "风险提示：涉及门锁、安防布撤防或固件升级等高风险操作，请仔细核对设备与参数后再确认。"
+                confirmDetail = en
+                    ? "Send this high-risk security request now."
+                    : "立即向该设备发送本次高风险安防请求。"
+            } else {
+                heading = en ? "Confirm external order or payment action?" : "确认执行外部下单或支付操作？"
+                warning = en
+                    ? "Risk: Financial or order action. Review the target service and parameters carefully."
+                    : "风险提示：涉及下单、锁价或支付操作，请仔细核对服务与参数后再确认。"
+                confirmDetail = en
+                    ? "Send this order or payment request now."
+                    : "立即向该服务发送本次下单或支付请求。"
+            }
         case .mutating:
             heading = en ? "Confirm external write action?" : "确认执行外部写入操作？"
             warning = en
@@ -1991,27 +2932,91 @@ enum LiveMCP {
         #endif
     }
 
-    static let defaultLocalActionRunner: LocalActionRunner = { provider, root, tool, arguments in
-        guard let action = provider.localPythonAction,
-              let resources = Bundle.main.resourceURL
-        else {
+    private static let reservedLocalActionKeys: Set<String> = [
+        "kind", "action", "root", "tool", "arguments", "scope", "secret",
+    ]
+
+    static func buildLocalActionPayload(
+        provider: Provider,
+        root: URL,
+        tool: String,
+        arguments: [String: JSONValue],
+        secretProvider: SecretProvider = defaultSecretProvider
+    ) throws -> (payload: [String: JSONValue], secrets: [String]) {
+        guard let action = provider.localPythonAction else {
             throw LiveError.sourceUnavailable
         }
-        let payload: [String: JSONValue] = [
-            "kind": .string(provider.id),
-            "action": .string(action),
-            "root": .string(root.path),
-            "tool": .string(tool),
-            "arguments": .object(arguments),
-        ]
+        var payload = [String: JSONValue]()
+        for (key, value) in arguments where !reservedLocalActionKeys.contains(key) {
+            payload[key] = value
+        }
+        payload["kind"] = .string(provider.id)
+        payload["action"] = .string(action)
+        payload["root"] = .string(root.path)
+        payload["tool"] = .string(tool)
+        payload["arguments"] = .object(arguments)
+        if let scope = readReceiptScope(root: root, connector: provider.id), !scope.isEmpty {
+            payload["scope"] = .string(scope)
+        }
+        var secrets = [String]()
+        if provider.localActionRequiresSecret {
+            let secret: String
+            do {
+                secret = try secretProvider(root, provider.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch let issue as LiveError {
+                throw issue
+            } catch {
+                throw LiveError.missingCredentials
+            }
+            guard !secret.isEmpty else {
+                throw LiveError.missingCredentials
+            }
+            payload["secret"] = .string(secret)
+            secrets.append(secret)
+        }
+        return (payload, secrets)
+    }
+
+    private static func runDefaultLocalAction(
+        provider: Provider,
+        root: URL,
+        tool: String,
+        arguments: [String: JSONValue],
+        secretProvider: SecretProvider
+    ) async throws -> String {
+        guard let resources = Bundle.main.resourceURL else {
+            throw LiveError.sourceUnavailable
+        }
+        let (payload, secrets) = try buildLocalActionPayload(
+            provider: provider,
+            root: root,
+            tool: tool,
+            arguments: arguments,
+            secretProvider: secretProvider
+        )
         let input = Data(canonicalJSON(.object(payload)).utf8)
         let pythonPath = ConnectorRuntime.resources.appendingPathComponent("python/bin/python3.12").path
         let scriptPath = resources.appendingPathComponent("OddotID/connector_sources.py").path
-        let data = try ExtraSource.execute(pythonPath, ["-I", "-S", "-B", scriptPath], input: input, seconds: 60)
+        let data: Data
+        do {
+            data = try ExtraSource.execute(pythonPath, ["-I", "-S", "-B", scriptPath], input: input, seconds: 60)
+        } catch {
+            throw LiveError.transportFailure(redact(error.localizedDescription, secrets: secrets))
+        }
         guard data.count <= maxResponseBytes else {
             throw LiveError.resultTooLarge
         }
-        return String(decoding: data, as: UTF8.self)
+        return redact(String(decoding: data, as: UTF8.self), secrets: secrets)
+    }
+
+    static let defaultLocalActionRunner: LocalActionRunner = { provider, root, tool, arguments in
+        try await runDefaultLocalAction(
+            provider: provider,
+            root: root,
+            tool: tool,
+            arguments: arguments,
+            secretProvider: defaultSecretProvider
+        )
     }
 
     // MARK: - Execution & Unified Dispatch
@@ -2023,7 +3028,7 @@ enum LiveMCP {
         confirmed: Bool = false,
         secretProvider: SecretProvider = defaultSecretProvider,
         transport: any Transport = URLSessionTransport.shared,
-        localRunner: LocalActionRunner = defaultLocalActionRunner,
+        localRunner: LocalActionRunner? = nil,
         cache: ResponseCache = .shared,
         now: Date = Date()
     ) async -> (String, Bool) {
@@ -2061,22 +3066,31 @@ enum LiveMCP {
             arguments: parsed.arguments
         )
 
-        // 4. Serve read-only results from thread-safe TTL cache when valid.
-        let entryKey = cacheKey(
-            connector: parsed.connector,
-            tool: parsed.toolName,
-            digest: baseline.digest,
-            arguments: effectiveArguments
-        )
-        if baseline.risk == .read, parsed.provider.cacheTTL > 0,
-           let cached = cache.get(entryKey, now: now) {
-            return (cached, true)
-        }
-
-        // 5. Local python action path (rail-12306 anonymous read / weread confirmed import).
-        if parsed.provider.isLocalOnly {
+        // 4. Local python action path (anonymous read / credentialed local action / hybrid local tool).
+        if parsed.provider.isLocalTool(parsed.toolName) {
+            let entryKey = cacheKey(
+                connector: parsed.connector,
+                tool: parsed.toolName,
+                digest: baseline.digest,
+                arguments: effectiveArguments
+            )
+            if baseline.risk == .read, parsed.provider.cacheTTL > 0,
+               let cached = cache.get(entryKey, now: now) {
+                return (cached, true)
+            }
             do {
-                let rawOutput = try await localRunner(parsed.provider, root, parsed.toolName, effectiveArguments)
+                let rawOutput: String
+                if let customRunner = localRunner {
+                    rawOutput = try await customRunner(parsed.provider, root, parsed.toolName, effectiveArguments)
+                } else {
+                    rawOutput = try await runDefaultLocalAction(
+                        provider: parsed.provider,
+                        root: root,
+                        tool: parsed.toolName,
+                        arguments: effectiveArguments,
+                        secretProvider: secretProvider
+                    )
+                }
                 if rawOutput.utf8.count > maxResponseBytes {
                     return errorJSON(.resultTooLarge)
                 }
@@ -2092,9 +3106,35 @@ enum LiveMCP {
             }
         }
 
-        // 6. Remote Streamable HTTP MCP path.
+        // 5. Remote or self-hosted Streamable HTTP MCP path.
+        let resolvedEndpoint: URL
+        do {
+            resolvedEndpoint = try resolveEndpoint(for: parsed.provider, root: root)
+        } catch let issue as LiveError {
+            return errorJSON(issue)
+        } catch {
+            return errorJSON(.invalidEndpoint)
+        }
+
+        let entryKey = cacheKey(
+            connector: parsed.connector,
+            tool: parsed.toolName,
+            digest: baseline.digest,
+            arguments: effectiveArguments,
+            endpoint: resolvedEndpoint.absoluteString
+        )
+        if baseline.risk == .read, parsed.provider.cacheTTL > 0,
+           let cached = cache.get(entryKey, now: now) {
+            return (cached, true)
+        }
+
         var secret = ""
-        if parsed.provider.auth != .none {
+        switch parsed.provider.auth {
+        case .none:
+            break
+        case .optionalBearerHeader:
+            secret = (try? secretProvider(root, parsed.connector))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        case .bearerHeader, .rawHeader, .queryParam, .apiKeyOrBearer:
             do {
                 secret = try secretProvider(root, parsed.connector).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !secret.isEmpty else { return errorJSON(.missingCredentials) }
@@ -2105,7 +3145,12 @@ enum LiveMCP {
         let secrets = secret.isEmpty ? [] : [secret]
 
         do {
-            let client = Client(provider: parsed.provider, secret: secret, transport: transport)
+            let client = Client(
+                provider: parsed.provider,
+                secret: secret,
+                endpointOverride: resolvedEndpoint,
+                transport: transport
+            )
             _ = try await client.initialize()
             try await client.sendInitializedNotification()
 
@@ -2147,7 +3192,7 @@ enum LiveMCP {
         confirmed: Bool = false,
         secretProvider: SecretProvider = defaultSecretProvider,
         transport: any Transport = URLSessionTransport.shared,
-        localRunner: LocalActionRunner = defaultLocalActionRunner,
+        localRunner: LocalActionRunner? = nil,
         cache: ResponseCache = .shared,
         now: Date = Date()
     ) async -> (String, Bool) {

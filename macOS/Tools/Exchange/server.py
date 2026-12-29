@@ -8,7 +8,14 @@ HERE=Path(__file__).resolve().parent
 STORE=Path(os.environ.get("STATE_DIRECTORY","/var/lib/oddot-connectors"))
 PENDING=STORE/"pending"
 PUBLIC=STORE/"public"
-IDS=["google-workspace","ms-teams","linear","slack","wechat-export","amap-maps","caiyun-weather","mcdonalds","variflight","rollinggo-hotel","cn-bills","rail-12306"]
+IDS=[
+    "google-workspace","ms-teams","linear","slack","wechat-export",
+    "amap-maps","caiyun-weather","mcdonalds","variflight","rollinggo-hotel","cn-bills","rail-12306",
+    "didi-ride","luckin-coffee","kuaidi100","eastmoney","futu-cloud","qichacha","tianyancha",
+    "aqara-home","hellobike-hitch","ctrip-wendao","qweather","zhihu-open","yuque","cubox",
+    "neodb","dingtalk","wps365","home-assistant","ezbookkeeping","health-phr","webdav-drives",
+    "cn-invoices","bilibili-shelf","xiaoyuzhou-podcast","social-snapshots","rss-feeds","finance-local","state-grid",
+]
 
 def encoded(obj):
     return json.dumps(obj,ensure_ascii=False,sort_keys=True).encode()

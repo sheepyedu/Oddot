@@ -111,6 +111,34 @@ import Foundation
             let ref = saved.seen.first(where: { $0.value.at == saved.initialStart })!.key
             let item = try await DreamingEngine.evidence(["ref": ref], app: reopened, selection: [])
             precondition((item["items"] as? [[String: Any]])?.count == 1)
+
+            // The imported timeline is durable; the provider grant is not transferable.
+            let before = prompts.count
+            try Data().write(to:path.appendingPathComponent(".profile-import-v1"))
+            if days == 30 { try DreamSetup.save(days:nil,home:home) }
+            let moved = OddotStore(dataFolder:home)
+            moved.prepareFirstDream(engine:engine)
+            precondition(moved.didCompleteFirstDream && !moved.needsFirstDream && moved.needsDreamConfirmation)
+            precondition(moved.section == .oddot && moved.firstPanel == nil && !moved.firstReady)
+            let completed = try engine.command("dream_status",args:[:],app:moved,memories:library)
+            precondition(completed["status"] as? String == "completed" && completed["needs_confirmation"] as? Bool == true)
+            // An interruption can leave the timeline committed but the final checkpoint missing.
+            try FileManager.default.removeItem(at:path.appendingPathComponent("dreaming/initial-v1.json"))
+            let restored = OddotStore(dataFolder:home)
+            restored.prepareFirstDream(engine:engine)
+            precondition(!restored.needsFirstDream && restored.needsDreamConfirmation)
+            restored.returnToFirstDream()
+            precondition(restored.firstPanel == .sources && restored.confirmFirstScope(["oddot"],engine:engine))
+            precondition(restored.chooseFirstDream(30,engine:engine) && !restored.firstRunning)
+            let skipped = try engine.command("dream_first",args:[:],app:restored,memories:library)
+            precondition(skipped["status"] as? String == "completed" && engine.job == nil && prompts.count == before)
+            let again = OddotStore(dataFolder:home)
+            again.prepareFirstDream(engine:engine)
+            precondition(again.didCompleteFirstDream && !again.needsDreamConfirmation && !again.firstReady)
+            let resumedHistory = try DreamHistory.read(home)
+            precondition(resumedHistory.cursor == saved.cursor && resumedHistory.entries.count == saved.entries.count)
+            print("PASS completed migration, deferred consent, checkpoint gap, no repeated run or completion notice",days)
+
         }
         print(
             "PASS: connector-first navigation, two confirmations, single timeline, two passes without inline history, no 7-day selection, explicit deferral, no MCP override, legacy 7-day recovery, progress, reference lookup and pre-onboarding profiles."

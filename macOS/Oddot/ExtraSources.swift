@@ -30,7 +30,35 @@ struct ExtraSource:Identifiable,Sendable {
         Self(id:"variflight",zh:"飞常准",en:"VariFlight",scope:"实时航班动态、准点率与空铁联运",english:"Live flight status and rail-air trips"),
         Self(id:"rollinggo-hotel",zh:"RollingGo 酒店",en:"RollingGo Hotel",scope:"全球酒店实时查价与房型政策",english:"Live hotel prices and room policies"),
         Self(id:"cn-bills",zh:"账单与订阅体检",en:"Bills & Subscriptions",scope:"微信与支付宝本地账单离线解析与涨价体检",english:"Offline WeChat & Alipay bill and renewal audit"),
-        Self(id:"rail-12306",zh:"12306 高铁余票",en:"12306 Rail Tickets",scope:"匿名只读查车次、余票与参考票价",english:"Anonymous read-only train schedules and seats")]
+        Self(id:"rail-12306",zh:"12306 高铁余票",en:"12306 Rail Tickets",scope:"匿名只读查车次、余票与参考票价",english:"Anonymous read-only train schedules and seats"),
+        Self(id:"didi-ride",zh:"滴滴打车",en:"Didi Ride",scope:"实时叫车、车型预估与路线规划",english:"Live ride hailing, estimates and routes"),
+        Self(id:"luckin-coffee",zh:"瑞幸咖啡",en:"Luckin Coffee",scope:"到店自提门店查询、菜单算价与下单",english:"Pickup store lookup, menu pricing and ordering"),
+        Self(id:"kuaidi100",zh:"快递 100",en:"Kuaidi100",scope:"实时物流轨迹、时效预估与取件码解析",english:"Live parcel tracking, estimates and pickup SMS"),
+        Self(id:"eastmoney",zh:"东方财富妙想",en:"Eastmoney Miaoxiang",scope:"股市基金债券、选股研报与公告",english:"Equities, funds, research and filings"),
+        Self(id:"futu-cloud",zh:"富途云端",en:"Futu Cloud",scope:"实时行情、自选股与持仓查询",english:"Live market quotes, watchlists and holdings"),
+        Self(id:"qichacha",zh:"企查查",en:"Qichacha",scope:"企业工商、风险司法、知产与董监高查询",english:"Company registry, risk, IP and executive lookup"),
+        Self(id:"tianyancha",zh:"天眼查",en:"Tianyancha",scope:"企业图谱、股权穿透与合规尽调",english:"Company graph, ownership and due diligence"),
+        Self(id:"aqara-home",zh:"绿米 Aqara",en:"Aqara Home",scope:"家庭设备状态、场景执行与能耗",english:"Smart home devices, scenes and energy"),
+        Self(id:"hellobike-hitch",zh:"哈啰顺风车",en:"Hellobike Hitch",scope:"同城与跨城顺风车匹配与路线",english:"Local and intercity carpool matching"),
+        Self(id:"ctrip-wendao",zh:"携程问道",en:"Ctrip Wendao",scope:"个人授权码只读查机票、酒店与行程攻略",english:"Read-only flight, hotel and itinerary search"),
+        Self(id:"qweather",zh:"和风天气",en:"QWeather",scope:"专属 Host 实时气象、预警与生活指数",english:"Dedicated host live weather, alerts and indices"),
+        Self(id:"zhihu-open",zh:"知乎开放平台",en:"Zhihu Open",scope:"问答检索、热榜与公开内容只读",english:"Read-only Q&A search and trending topics"),
+        Self(id:"yuque",zh:"语雀",en:"Yuque",scope:"付费或企业空间知识库、文档与小记",english:"Knowledge bases, docs and notes via API token"),
+        Self(id:"cubox",zh:"Cubox",en:"Cubox",scope:"网页收藏、高亮标注导入与稍后读保存",english:"Bookmarks, highlights import and read-later save"),
+        Self(id:"neodb",zh:"NeoDB",en:"NeoDB",scope:"书影音游播客个人记录官方 REST 同步",english:"Books, movies, music, games and podcasts via REST API"),
+        Self(id:"dingtalk",zh:"钉钉",en:"DingTalk",scope:"组织待办、日程与企业文档索引",english:"Organization tasks, calendar and document index"),
+        Self(id:"wps365",zh:"WPS 365",en:"WPS 365",scope:"企业云文档索引与协作日程",english:"Enterprise cloud document index and calendar"),
+        Self(id:"home-assistant",zh:"Home Assistant 全屋智能",en:"Home Assistant",scope:"经本机 HA 统一控米家、涂鸦、美的、海尔与 Matter",english:"Local smart home hub via Home Assistant and ha-mcp"),
+        Self(id:"ezbookkeeping",zh:"个人记账中枢",en:"Personal Ledger",scope:"连接本机自托管 ezBookkeeping 等 MCP 账本",english:"Self-hosted ezBookkeeping or local MCP ledger"),
+        Self(id:"health-phr",zh:"健康与体检 PHR",en:"Health & PHR",scope:"本机 Mirobody、Apple Health 与 Garmin 健康档案",english:"Local Mirobody, Apple Health and Garmin archive"),
+        Self(id:"webdav-drives",zh:"多网盘只读挂载",en:"WebDAV Drives",scope:"经本机 OpenList 或夸克 WebDAV 只读检索",english:"Read-only search via local OpenList or Quark WebDAV"),
+        Self(id:"cn-invoices",zh:"数电与 OFD 发票归档",en:"Invoices & OFD",scope:"离线解析 OFD/数电发票、20 位票号防重与报销汇总",english:"Offline OFD and e-invoice dedup and summary"),
+        Self(id:"bilibili-shelf",zh:"B 站收藏快照",en:"Bilibili Shelf",scope:"离线导入 BiliShelf 导出的本地视频收藏清单",english:"Offline BiliShelf favorites snapshot import"),
+        Self(id:"xiaoyuzhou-podcast",zh:"小宇宙播客笔记",en:"Xiaoyuzhou Podcast",scope:"免登录解析单集大纲、时间戳章节与热评",english:"Tokenless episode show notes, chapters and comments"),
+        Self(id:"social-snapshots",zh:"社交购物与旧笔记快照",en:"Personal Archives",scope:"豆瓣、小红书、京东订单与 Evernote/有道离线导入",english:"Offline Douban, XHS, JD, Evernote and Youdao import"),
+        Self(id:"rss-feeds",zh:"通用 RSS / Atom 订阅",en:"RSS & Atom Feeds",scope:"公网 HTTPS 订阅与自建本机私有 RSSHub",english:"Public HTTPS feeds and self-hosted RSSHub"),
+        Self(id:"finance-local",zh:"本地多源行情",en:"Local Market MCP",scope:"连接本机 FinanceMCP 或 AKShare-One MCP",english:"Local FinanceMCP or AKShare-One read-only bridge"),
+        Self(id:"state-grid",zh:"国网电费",en:"State Grid Power",scope:"本地用电账单快照与周期电量汇总",english:"Offline electricity bill and periodic usage snapshot")]
     static let all=native+downloads
     // The complete registries above also back signature validation and profile migration.
     static let available = OddotEdition.usesFullCatalog ? all :
@@ -55,14 +83,23 @@ struct ExtraSource:Identifiable,Sendable {
         availableDownloads.compactMap { source in entries.first { $0.id == source.id } }
             + entries.filter { $0.builtin == nil }
     }
-    static let tokenBacked: Set<String> = [
+    static let requiredTokenBacked: Set<String> = [
         "google-workspace", "ms-teams", "linear", "slack",
         "weread", "dida365", "tencent-docs",
         "amap-maps", "caiyun-weather", "mcdonalds", "variflight", "rollinggo-hotel",
+        "didi-ride", "luckin-coffee", "kuaidi100", "eastmoney", "futu-cloud",
+        "qichacha", "tianyancha", "aqara-home", "hellobike-hitch",
+        "ctrip-wendao", "qweather", "zhihu-open", "yuque", "neodb",
     ]
+    static let optionalTokenBacked: Set<String> = [
+        "cubox", "dingtalk", "wps365",
+        "home-assistant", "ezbookkeeping", "health-phr", "webdav-drives", "finance-local",
+    ]
+    static let tokenBacked: Set<String> = requiredTokenBacked.union(optionalTokenBacked)
     static var ids:Set<String> {Set(all.map(\.id))}
     var thirdParty:Bool {Self.downloads.contains{$0.id==id}}
     var cloud:Bool {Self.tokenBacked.contains(id)}
+    var requiresSecret:Bool {Self.requiredTokenBacked.contains(id)}
     static func info(_ id:String)->Self? {all.first{$0.id==id}}
     func location(_ root:URL)->URL {root.appendingPathComponent(id,isDirectory:true)}
     func file(_ root:URL,_ name:String)->URL {location(root).appendingPathComponent(name)}
@@ -251,7 +288,11 @@ struct ExtraSource:Identifiable,Sendable {
         try fm.createDirectory(at:staging,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         defer {try? fm.removeItem(at:staging)}
         var request:[String:Any]=["kind":id,"root":staging.path,"scope":scope]
-        if cloud {request["secret"]=try secret.isEmpty ? keychain(root) : secret}
+        if requiresSecret {
+            request["secret"]=try secret.isEmpty ? keychain(root) : secret
+        } else if cloud {
+            request["secret"]=secret.isEmpty ? ((try? keychain(root)) ?? "") : secret
+        }
         if id=="apple-reminders" {request["rows"]=try await Self.reminders(scope,interactive:interactive)}
         if id=="apple-notes" {
             let data=try Self.execute("/usr/bin/osascript",["-l","JavaScript","-e",Self.notesScript,scope])
@@ -298,7 +339,7 @@ struct ExtraSource:Identifiable,Sendable {
         guard let response=try JSONSerialization.jsonObject(with:data) as? [String:Any],let count=response["count"] as? Int else {
             throw Failure((try? JSONSerialization.jsonObject(with:data) as? [String:Any])?["error"] as? String ?? "format")
         }
-        if cloud,let credential=response["updated"] as? String ?? (secret.isEmpty ? nil:secret) {_=try keychain(root,credential)}
+        if cloud,let credential=response["updated"] as? String ?? (secret.isEmpty ? nil:secret),!credential.isEmpty {_=try keychain(root,credential)}
         try Task.checkCancellation()
         let source=staging.appendingPathComponent(id+"/snapshot.sqlite3")
         let receiptData = try JSONEncoder().encode(Receipt(scope:scope,count:count,date:Date(),wechatScope:applied))

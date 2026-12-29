@@ -129,6 +129,43 @@ enum OddotModel {
             total: data.counts.values.reduce(0, +), processed: data.processed, pages: data.pages,
             created: data.created.count, missing: data.unavailable,distribution:data.distribution,discovery:coverage)
     }
+    // The timeline is committed before the final checkpoint rename. A restart
+    // inside that interval must never submit the same full corpus again.
+    func hasCompletedFirstDream(_ home: URL) throws -> Bool {
+        let file = DreamHistory.file(home).deletingLastPathComponent().appendingPathComponent("initial-v1.json")
+        if try Checkpoint.load(file)?.status == "completed" { return true }
+        return try Self.hasInitialTimeline(DreamHistory.read(home))
+    }
+
+    private static func hasInitialTimeline(_ history: DreamHistory) -> Bool {
+        guard let cursor = history.cursor else { return false }
+        if let start = history.initialStart, start <= cursor { return true }
+        return history.entries.contains { $0.stage == .initial && $0.end <= cursor }
+    }
+
+    // A crash can leave the checkpoint behind the committed timeline. Derive
+    // counters only from that window. Status reads never write a checkpoint
+    // or reopen the source/model pipeline, including for migrated profiles.
+    private static func reconcileCounts(_ state: inout Checkpoint, history: DreamHistory, library: MemoryStore) {
+        let start = state.fullHistoryStart ?? state.start
+        let end = state.end
+        let auditKey = "first-synthesis-v1/" + String(end.timeIntervalSince1970)
+        let completed = history.entries.filter {
+            ($0.stage == .initial && $0.start == start && $0.end == end &&
+                $0.auditKey?.hasPrefix("first-supplement/") != true) || $0.auditKey == auditKey
+        }
+        // Indexed first passes count both new and revised records. For legacy
+        // pages, retain only surviving inserts after cross-page consolidation.
+        let created = Set(completed.flatMap { entry in
+            entry.auditKey?.hasPrefix("first-index-v1/") == true ? entry.inserted + entry.updated : entry.inserted
+        })
+        state.created = Dictionary(uniqueKeysWithValues: library.allRecords.compactMap { row in
+            created.contains(row.id.uuidString) ? (row.id.uuidString, AssistantEdits.revision(row)) : nil
+        })
+        state.todos = completed.reduce(0) { $0 + $1.addedTodos }
+        state.conflicts = completed.reduce(0) { $0 + $1.preserved }
+    }
+
     // Existing users resume a fixed checkpoint. An empty legacy waiting state is
     // not evidence that a new user has chosen to start.
     func selection(_ home: URL) throws -> DreamSetup {
@@ -183,9 +220,19 @@ enum OddotModel {
         }
         guard ["dream_status", "dream_first"].contains(name) else { throw MemoryTools.Issue.invalidArguments }
         let file = app.home.deletingLastPathComponent().appendingPathComponent("dreaming/initial-v1.json")
-        let prior = try Checkpoint.load(file)
+        var prior = try Checkpoint.load(file)
         let selectionState = try selection(app.home)
-        guard let days = selectionState.days else {
+        let committed = prior?.status == "completed"
+        let timeline = committed ? nil : try DreamHistory.read(app.home)
+        let completed = committed || timeline.map(Self.hasInitialTimeline) == true
+        if job == nil, completed, let timeline, var pending = prior {
+            Self.reconcileCounts(&pending, history: timeline, library: memories)
+            prior = pending
+        }
+        // Reporting a completed pass does not re-authorize a migrated profile.
+        guard let days = selectionState.days ?? (completed ? prior.flatMap {
+            DreamSetup.days(from: $0.start, to: $0.end)
+        } ?? DreamSetup.defaultDays : nil) else {
             return [
                 "status": "needs_selection", "days": DreamSetup.defaultDays,
                 "deferred": selectionState.stage == .deferred,
@@ -193,7 +240,7 @@ enum OddotModel {
         }
         var receipt = prior?.report ?? ["status": "not_started"]
         receipt["days"] = days
-        if name == "dream_status", let ledger = try? DreamHistory.read(app.home) {
+        if name == "dream_status", let ledger = timeline ?? (try? DreamHistory.read(app.home)) {
             if let start = ledger.initialStart {
                 receipt["history_start"] = start.formatted(.iso8601)
                 if let end = prior?.end {
@@ -232,7 +279,9 @@ enum OddotModel {
             receipt["status"] = "running"
             return receipt
         }
-        if prior?.status == "completed" {
+        if completed {
+            receipt["status"] = "completed"
+            if selectionState.stage != .authorized { receipt["needs_confirmation"] = true }
             retryAfter = .distantFuture
             return receipt
         }
@@ -469,18 +518,7 @@ enum OddotModel {
                 history = result
             }
             if history.entries.contains(where: { $0.auditKey == auditKey }) {
-                // Also reconstruct the checkpoint after an exit between the atomic
-                // graph commit and saving initial-v1.json.
-                let completed = history.entries.filter {
-                    ($0.stage == .initial && $0.start == start && $0.end == end) || $0.auditKey == auditKey
-                }
-                let created = Set(completed.flatMap(\.inserted))
-                state.created = Dictionary(
-                    uniqueKeysWithValues: library.allRecords.compactMap { row in
-                        created.contains(row.id.uuidString) ? (row.id.uuidString, AssistantEdits.revision(row)) : nil
-                    })
-                state.todos = completed.reduce(0) { $0 + $1.addedTodos }
-                state.conflicts = completed.reduce(0) { $0 + $1.preserved }
+                Self.reconcileCounts(&state, history: history, library: library)
             }
             state.status = "completed"
             let seen = history.seen

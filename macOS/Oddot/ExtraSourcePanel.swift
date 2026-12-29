@@ -4,7 +4,6 @@ import SQLite3
 
 struct ExtraSourcePanel:View {
     @EnvironmentObject private var app:OddotStore
-    @AppStorage(ConnectorMarket.preference) private var market: ConnectorMarket = .oddot
     @ObservedObject private var hub=ConnectorHub.shared
     @ObservedObject private var refresh=SourceRefresh.shared
     @Environment(\.dismiss) private var dismiss
@@ -28,7 +27,13 @@ struct ExtraSourcePanel:View {
     @State private var wecomBound=false
     var item:ConnectorInfo {hub.items.first{$0.id==source.id} ?? source.item(hub.root)}
     var working:Bool {refresh.active.contains(source.id) || authorizing}
-    var needsScope:Bool {["ms-teams","slack","wechat-export","wecom","cn-bills"].contains(source.id) || (source.id=="apple-weather" && weatherMode==0)}
+    var needsScope:Bool {
+        ["ms-teams","slack","wechat-export","wecom","cn-bills","qweather",
+         "home-assistant","ezbookkeeping","health-phr","webdav-drives",
+         "cn-invoices","bilibili-shelf","xiaoyuzhou-podcast","social-snapshots",
+         "rss-feeds","finance-local","state-grid"].contains(source.id)
+        || (source.id=="apple-weather" && weatherMode==0)
+    }
     func t(_ zh:String,_ en:String)->String {app.t(zh,en)}
     var body:some View {
         VStack(alignment:.leading,spacing:13) {
@@ -104,7 +109,7 @@ struct ExtraSourcePanel:View {
                             }
                         }
                     }
-                }.buttonStyle(SheetPrimary()).disabled(working || (source.thirdParty && !consent) || (source.cloud && !item.connected && secret.isEmpty) || (needsScope && scope.isEmpty) || (source.id=="wecom" && !wecomConfigured))
+                }.buttonStyle(SheetPrimary()).disabled(working || (source.thirdParty && !consent) || (source.requiresSecret && !item.connected && secret.isEmpty) || (needsScope && scope.isEmpty) || (source.id=="wecom" && !wecomConfigured))
             }.sheetControls()
         }.padding(23).sheetBounds(width: 650, height: 645).sheetTint(app.accent)
             .onAppear {
@@ -295,6 +300,161 @@ struct ExtraSourcePanel:View {
                        "Anonymous read-only schedule and seat lookup. Never logs into a personal 12306 account and never books tickets."))
                     .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
             }
+        case "didi-ride","luckin-coffee","kuaidi100","eastmoney","futu-cloud","qichacha","tianyancha","aqara-home","hellobike-hitch","ctrip-wendao","zhihu-open","neodb":
+            VStack(alignment:.leading,spacing:8){
+                let portal: (String, String, String) = switch source.id {
+                case "didi-ride": ("前往滴滴开放页获取个人 MCP Key","Get Didi MCP key","https://mcp.didichuxing.com/claw")
+                case "luckin-coffee": ("前往瑞幸开放平台获取个人 MCP Token","Get Luckin MCP token","https://open.lkcoffee.com/mcp")
+                case "kuaidi100": ("前往百递云开放平台获取 API Key","Open Kuaidi100 portal","https://api.kuaidi100.com")
+                case "eastmoney": ("前往东方财富妙想复制 em_api_key","Get Eastmoney API key","https://ai.eastmoney.com/skills")
+                case "futu-cloud": ("前往富途云端 MCP 授权页","Open Futu Cloud MCP","https://mcp.futunn.com/mcp")
+                case "qichacha": ("前往企查查开放平台获取 Token","Open Qichacha portal","https://agent.qcc.com")
+                case "tianyancha": ("前往天眼查开放平台获取 Token","Open Tianyancha portal","https://mcp.tianyancha.com")
+                case "aqara-home": ("前往绿米 Aqara 开放页生成 Key","Open Aqara portal","https://agent.aqara.com/login")
+                case "hellobike-hitch": ("前往哈啰 AI 开放平台申请 Key","Open Hellobike portal","https://hellohitchapi.hellobike.com")
+                case "ctrip-wendao": ("前往携程问道领取个人授权码","Get Ctrip Wendao token","https://www.ctrip.com/wendao/openclaw")
+                case "zhihu-open": ("前往知乎开放平台申请 Access Secret","Open Zhihu developer portal","https://developer.zhihu.com")
+                default: ("前往 NeoDB 设置生成个人令牌","Open NeoDB settings","https://neodb.social/developer/")
+                }
+                HStack {
+                    Link(t(portal.0,portal.1),destination:URL(string:portal.2)!)
+                    Spacer()
+                }
+                if source.id=="aqara-home" {
+                    TextField(t("区域节点（留空默认 ai-echo.aqara.cn；跨区填 agent.aqara.com）","Region host (blank uses ai-echo.aqara.cn; or enter agent.aqara.com)"),text:$scope).insetField()
+                } else if source.id=="zhihu-open" {
+                    TextField(t("可选检索关键词（留空同步知乎热榜）","Optional search keyword (blank syncs trending list)"),text:$scope).insetField()
+                }
+                Text(source.id=="didi-ride"
+                     ? t("叫车和取消订单涉及真实扣款（含免密支付），奇异点会在执行前强制弹窗由你确认，Key 仅存钥匙串绝不进入对话提示词。",
+                         "Ride booking and cancellation can incur charges. Oddot always asks for explicit confirmation; keys stay in Keychain.")
+                     : source.id=="luckin-coffee"
+                     ? t("仅支持到店自提（不支持外卖），Token 约 30 天需重新领取；奇异点已自动禁用 sampling 协商兼容，下单前强制确认。",
+                         "Supports store pickup only; tokens refresh about every 30 days. Sampling is disabled for compatibility and orders require confirmation.")
+                     : source.id=="futu-cloud"
+                     ? t("建议授权时先仅勾选只读行情与持仓权限（quote:read / trade:read）；任何交易写工具均须二次强确认。",
+                         "Grant read-only scopes (quote:read, trade:read) first. Any trade or order action requires explicit confirmation.")
+                     : source.id=="ctrip-wendao"
+                     ? t("100% 纯只读行程攻略与机酒查询，不支持预订、支付或读取私人携程订单。",
+                         "Strictly read-only itinerary, flight and hotel queries. Does not book, pay or read private orders.")
+                     : t("直连官方 HTTPS 端点。密钥仅保存在本机钥匙串，写入或高风险操作均须人工确认。",
+                         "Connects directly to the official HTTPS endpoint. Credentials stay in Keychain and mutating actions require confirmation."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "qweather":
+            VStack(alignment:.leading,spacing:8){
+                TextField(t("专属 Host|城市或经纬度（如 abc123.re.qweatherapi.com|北京）","Dedicated host|city or lon,lat (e.g. abc123.re.qweatherapi.com|Beijing)"),text:$scope).insetField()
+                HStack {
+                    Link(t("打开和风天气控制台","Open QWeather console"),destination:URL(string:"https://console.qweather.com")!)
+                    Spacer()
+                }
+                Text(t("必须使用控制台分配的 .qweatherapi.com 专属域名（旧公共域名已停用）；下方可粘贴 API Key 或 Ed25519 JWT JSON。",
+                       "Requires your console .qweatherapi.com dedicated host (legacy public hosts are disabled). Paste an API key or Ed25519 JWT JSON below."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "yuque":
+            VStack(alignment:.leading,spacing:8){
+                TextField(t("可选企业空间域名（留空默认 www.yuque.com，如 myteam.yuque.com）","Optional team space host (blank uses www.yuque.com)"),text:$scope).insetField()
+                HStack {
+                    Link(t("前往语雀生成个人/团队 Token","Create Yuque API token"),destination:URL(string:"https://www.yuque.com/settings/tokens")!)
+                    Spacer()
+                }
+                Text(t("语雀平台要求个人付费会员或企业空间团队 Token 方可调用 OpenAPI。",
+                       "Yuque requires a paid personal plan or enterprise team token for OpenAPI access."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "cubox","dingtalk","wps365":
+            VStack(alignment:.leading,spacing:8){
+                HStack(spacing:10){
+                    TextField(source.id=="cubox"
+                              ? t("留空填 cubox.pro / cubox.cc，或选择本地导出文件","Enter cubox.pro / cubox.cc, or choose a local export file")
+                              : source.id=="dingtalk"
+                              ? t("填组织 unionId，或选择本地导出的 JSONL 文件","Enter organization unionId, or choose a local JSONL file")
+                              : t("留空同步近期云文档，或选择 wps365-cli 导出文件","Leave blank for cloud docs, or choose a local export file"),text:$scope).insetField()
+                    Button(t("选择文件","Choose file")){
+                        let p=NSOpenPanel()
+                        p.allowedContentTypes=["json","jsonl","ndjson","csv","html","md"].compactMap{UTType(filenameExtension:$0)}
+                        if p.runModal() == .OK, let path=p.url?.path { scope=path; consent=false }
+                    }
+                }
+                Text(source.id=="cubox"
+                     ? t("完整 API 需 Cubox Pro 会员（限 500 次/天）；也可直接导入本地导出的 JSON/HTML/Markdown 收藏文件（下方令牌可留空）。",
+                         "Full API requires Cubox Pro (500 calls/day). You can also import local JSON, HTML or Markdown exports without a token.")
+                     : t("支持官方组织访问令牌直连，或导入本地离线快照文件（使用本地文件时下方令牌可留空）。",
+                         "Supports official organization tokens or local offline snapshot files (leave token blank for local files)."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "home-assistant","ezbookkeeping","webdav-drives","finance-local":
+            VStack(alignment:.leading,spacing:8){
+                TextField(source.id=="home-assistant"
+                          ? t("本机或局域网 HA 地址（如 http://homeassistant.local:8123）","Local or LAN Home Assistant URL (e.g. http://homeassistant.local:8123)")
+                          : source.id=="ezbookkeeping"
+                          ? t("本机或局域网账本地址（如 http://127.0.0.1:8080）","Local or LAN ledger URL (e.g. http://127.0.0.1:8080)")
+                          : source.id=="webdav-drives"
+                          ? t("本机或局域网 WebDAV 地址（如 http://127.0.0.1:5244/dav/）","Local or LAN WebDAV URL (e.g. http://127.0.0.1:5244/dav/)")
+                          : t("本机或局域网行情 MCP 地址（如 http://127.0.0.1:3000/mcp）","Local or LAN market MCP URL (e.g. http://127.0.0.1:3000/mcp)"),text:$scope).insetField()
+                Text(source.id=="home-assistant"
+                     ? t("通过你自建的本机 Home Assistant（建议 ha-mcp 开启 redact_secrets=true）统一控制米家、涂鸦、美的、海尔与 Matter 设备；门锁/安防操作强制确认。",
+                         "Connects to your local Home Assistant (enable redact_secrets=true in ha-mcp) to control local smart home devices; locks and alarms require confirmation.")
+                     : source.id=="webdav-drives"
+                     ? t("仅连接本机或局域网 OpenList / 夸克 WebDAV，奇异点严格只读目录与小文本，绝不执行写入或删除。下方凭据可填 用户名:密码（无密码留空）。",
+                         "Connects only to local or LAN OpenList / Quark WebDAV in strict read-only mode. Enter user:password below if required.")
+                     : t("仅允许本机回环、私网局域网或 HTTPS 端点（自动拦截云元数据地址）；下方令牌按自托管服务需要选填。",
+                         "Allows loopback, private LAN or HTTPS endpoints only (blocks metadata IPs). Token below is optional unless required by your server."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "health-phr":
+            VStack(alignment:.leading,spacing:8){
+                HStack(spacing:10){
+                    TextField(t("本地 Apple Health export.xml/CSV 路径，或本机 Mirobody/Garmin MCP 地址","Local Apple Health export.xml/CSV path, or local Mirobody/Garmin MCP URL"),text:$scope).insetField()
+                    Button(t("选择文件","Choose file")){
+                        let p=NSOpenPanel()
+                        p.allowedContentTypes=["xml","csv","json","jsonl","ndjson"].compactMap{UTType(filenameExtension:$0)}
+                        if p.runModal() == .OK, let path=p.url?.path { scope=path; consent=false }
+                    }
+                }
+                Text(t("健康与体检数据 100% 留在本地（严格保留本地时区偏移，默认不进入 Work）；仅供个人健康整理，不构成医疗诊断。",
+                       "Health records stay 100% local with original timezone offsets preserved and isolated from Work. For personal tracking only, not medical advice."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "cn-invoices","bilibili-shelf","social-snapshots","state-grid":
+            VStack(alignment:.leading,spacing:8){
+                HStack(spacing:10){
+                    Button(t("选择文件或文件夹","Choose file or folder")){
+                        let p=NSOpenPanel()
+                        p.canChooseDirectories = ["cn-invoices","social-snapshots"].contains(source.id)
+                        p.allowedContentTypes=["ofd","json","jsonl","ndjson","csv","enex","md","xml"].compactMap{UTType(filenameExtension:$0)}
+                        if p.runModal() == .OK, let path=p.url?.path { scope=path; consent=false }
+                    }
+                    if !scope.isEmpty {
+                        Text(URL(fileURLWithPath:scope).lastPathComponent).lineLimit(1).truncationMode(.middle).help(scope)
+                    }
+                }
+                Text(source.id=="cn-invoices"
+                     ? t("纯本地离线解析 .ofd 电子发票与 Invoice-Manager 导出文件，按 20 位发票号自动防重并汇总月度报销总额。",
+                         "Offline parser for .ofd e-invoices and Invoice-Manager exports with 20-digit deduplication and monthly summaries.")
+                     : source.id=="bilibili-shelf"
+                     ? t("离线导入 BiliShelf 导出的本地 JSON/CSV 视频收藏清单，零账号登录、零 412 风控。",
+                         "Offline import for BiliShelf JSON/CSV exports with no account login or rate-limit risk.")
+                     : source.id=="social-snapshots"
+                     ? t("离线导入豆瓣备份、小红书被动收藏 JSON、京东脱敏订单、Evernote .enex 或有道云笔记 Markdown 目录，零封号风险。",
+                         "Offline import for Douban, XHS passive JSON, JD sanitized orders, Evernote .enex or Markdown folders with zero ban risk.")
+                     : t("纯本地离线导入国网电费 CSV/JSON 快照汇总电量与余额，不保存明文密码、不运行爬虫。",
+                         "Offline import for State Grid CSV/JSON statements. Never stores passwords or runs scrapers."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "xiaoyuzhou-podcast","rss-feeds":
+            VStack(alignment:.leading,spacing:8){
+                TextField(source.id=="xiaoyuzhou-podcast"
+                          ? t("小宇宙公开单集链接（可逗号分隔多条，如 https://www.xiaoyuzhoufm.com/episode/...）","Public Xiaoyuzhou episode URLs (comma-separated)")
+                          : t("RSS / Atom 订阅链接（逗号分隔，支持公网 HTTPS 或本机私有 RSSHub）","RSS / Atom feed URLs (comma-separated HTTPS or local RSSHub)"),text:$scope).insetField()
+                Text(source.id=="xiaoyuzhou-podcast"
+                     ? t("免登录解析单集大纲、时间戳章节与热评，零账号风险，也支持在首页按需解析新单集链接。",
+                         "Tokenless public episode notes, chapters and top comments with zero account risk.")
+                     : t("纯标准 RSS 2.0 / Atom 1.0 只读聚合，支持用户自建私有 RSSHub，最多订阅 20 个源。",
+                         "Standard read-only RSS 2.0 / Atom 1.0 reader supporting up to 20 feeds including self-hosted RSSHub."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
         case "apple-reminders","apple-notes":
             TextField(source.id=="apple-notes" ? t("文件夹名称 · 留空读取所有未锁定笔记","Folder name · blank includes all unlocked notes"):t("列表名称 · 留空读取全部可见列表","List name · blank includes all visible lists"),text:$scope).insetField()
         case "google-workspace":
@@ -370,8 +530,8 @@ struct ExtraSourcePanel:View {
         case "wechat-export":
             VStack(alignment: .leading, spacing: 8) {
                 Text(t(
-                    "支持本地桥接自动同步，或直接导入明文文件（CSV / JSON / JSONL / ChatLab，最大 64 MB）。下载解压完整工具包后，先点下方「打开完全磁盘访问」将「终端」和包内的「OddotWeChatBridge.app」一起添加到权限中，再依次双击「1-安装环境.command」「2-提取微信密钥.command」「3-开启自动同步.command」（首次提示安全限制时右键选「打开」），最后点「使用桥接文件」即可自动同步最新微信聊天。",
-                    "Use the local bridge for automatic sync, or choose a plain export (CSV, JSON, JSONL or ChatLab, up to 64 MB). After unzipping the full kit, click Open Full Disk Access below and add both Terminal and OddotWeChatBridge.app first, then double-click the 1/2/3 .command launchers (right-click and choose Open if macOS prompts), and click Use bridge file."
+                    "选择你有权读取的 CSV、JSON、JSONL 或 ChatLab 导出文件（最大 64 MB）。如果已有本地桥接文件，也可以直接选用。同步前请核对会话范围。",
+                    "Choose an authorized CSV, JSON, JSONL or ChatLab export (up to 64 MB), or use an existing local bridge file. Review the selected chats before syncing."
                 )).font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button(t("使用桥接文件", "Use bridge file")) {
@@ -382,7 +542,7 @@ struct ExtraSourcePanel:View {
                             consent = false
                             result = t("已选中本地桥接文件，请勾选下方确认后点「连接并同步」。", "Local bridge file selected. Confirm below and click Connect and sync.")
                         } else {
-                            result = t("尚未找到 ~/.local/share/oddot-wechat-bridge/messages.jsonl。请先下载完整工具包并依次双击「1-安装环境.command」「2-提取微信密钥.command」「3-开启自动同步.command」。", "Bridge file not found at ~/.local/share/oddot-wechat-bridge/messages.jsonl. Download the full kit and double-click the 1/2/3 .command launchers first.")
+                            result = t("未找到本地桥接文件。请点「选择导出文件」，导入已授权的会话记录。", "No local bridge file was found. Click Choose export to import authorized conversations.")
                         }
                     }.buttonStyle(.bordered)
                     Button(t("选择导出文件", "Choose export")) {
@@ -395,7 +555,7 @@ struct ExtraSourcePanel:View {
                     }
                 }
                 HStack(spacing: 14) {
-                    Link(t("浏览连接器市场", "Open connector catalog"), destination: market.base)
+                    Link(t("浏览连接器市场", "Open connector catalog"), destination: ConnectorMarket.oddot.base)
                     Link(t("打开完全磁盘访问", "Open Full Disk Access"), destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
                 }.font(.caption)
                 WeChatScopeControl(root: hub.root, exportPath: scope, scope: wechatScope) { selection in

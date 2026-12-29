@@ -1,25 +1,39 @@
 import SwiftUI
 
-/// Present the decision on Home without hiding the user's existing composer or conversation.
+extension OddotStore {
+    var showsChatLanding: Bool { section == .oddot && mode == .chat && !hasConversationContent }
+}
+
+/// Keep the landing artwork attached to the window, even when one or more notices appear.
+/// A populated transcript instead reserves a row so notices never obscure a message.
 struct DreamHomeGate: View {
     @EnvironmentObject private var app: OddotStore
-    @EnvironmentObject private var library: MemoryStore
     @ObservedObject private var hub = ConnectorHub.shared
 
+    private var showWelcome: Bool { app.needsFirstDream && !app.firstRunning && app.mode == .chat }
+    private var welcome: some View {
+        HStack {
+            let all = hub.items.filter(\.dreamEnabled)
+            let ready = all.filter { !$0.issue && $0.lastSync != nil }.count
+            Text(app.t("首次 Dream · 已就绪 \(ready) / \(all.count) 个来源","First Dream · \(ready) of \(all.count) sources ready"))
+                .font(.callout.weight(.medium))
+            Button(app.t("检查权限","Permissions")) { app.firstPanel = .permissions }
+            Button(app.t("核对来源","Check sources")) { app.returnToFirstDream() }
+        }.buttonStyle(.borderless).padding(.horizontal,14).padding(.vertical,6)
+            .printSurface(Aizuri.field, radius: 7)
+    }
     var body: some View {
         VStack(spacing: 6) {
-            if app.needsFirstDream && !app.firstRunning && app.mode == .chat {
-                HStack {
-                    let all = hub.items.filter(\.dreamEnabled)
-                    let ready = all.filter { !$0.issue && $0.lastSync != nil }.count
-                    Text(app.t("首次 Dream · 已就绪 \(ready) / \(all.count) 个来源","First Dream · \(ready) of \(all.count) sources ready"))
-                         .font(.callout.weight(.medium))
-                    Button(app.t("检查权限","Permissions")) { app.firstPanel = .permissions }
-                    Button(app.t("核对来源","Check sources")) { app.returnToFirstDream() }
-                }.buttonStyle(.borderless).padding(.horizontal,14).padding(.vertical,6)
-                .printSurface(Aizuri.field, radius: 7)
-            }
+            if showWelcome && !app.showsChatLanding { welcome }
             DeskHome()
+        }
+        .overlay(alignment: .top) {
+            if app.showsChatLanding {
+                VStack(spacing: 6) {
+                    if app.memoryReadOnly { DreamReadOnlyBar() }
+                    if showWelcome { welcome }
+                }
+            }
         }
     }
 }

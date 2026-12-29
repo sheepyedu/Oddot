@@ -40,8 +40,15 @@ def run(args):
 
     if args.source == "feishu":
         from ..feishu import FeishuConnector
+        from ..feishu.transport import SYNC_AUTH_ERRORS
+        from ..feishu.transport import Problem as FeishuProblem
 
-        return FeishuConnector().sync()
+        try:
+            return FeishuConnector().sync()
+        except FeishuProblem as exc:
+            if str(exc) in SYNC_AUTH_ERRORS:
+                raise RuntimeError(str(exc)) from None
+            raise
     if args.source == "github":
         from ..github import GitHubConnector
 
@@ -134,12 +141,28 @@ def one(source):
             result = subprocess.run(
                 [str(APP / "Contents/MacOS/Oddot"), "--connector", "--account", source,
                  "--cli", kind, "sync", *(["--background"] if kind == "github" else [])],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE if kind == "feishu" else subprocess.DEVNULL,
                 timeout=900, check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
             return {"ok": False, "error": "sync_failed"}
-        return {"ok": True} if result.returncode == 0 else {"ok": False, "error": "sync_failed"}
+        if result.returncode == 0:
+            return {"ok": True}
+        if kind == "feishu" and result.stderr and len(result.stderr) <= 4096:
+            # A child emits one redacted CLI receipt. Never forward arbitrary
+            # provider output, account IDs or diagnostics to the shared report.
+            from ..feishu.transport import SYNC_AUTH_ERRORS
+
+            try:
+                item = json.loads(result.stderr)
+            except (ValueError, RecursionError):
+                item = None
+            if isinstance(item, dict):
+                for reason in SYNC_AUTH_ERRORS:
+                    if item.get("errors") == [reason]:
+                        return {"ok": False, "error": reason}
+        return {"ok": False, "error": "sync_failed"}
     if (
         ROOT / ("local_agents" if source in LOCAL_PROVIDERS else source) / "paused"
     ).exists():

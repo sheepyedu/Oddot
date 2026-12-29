@@ -3,7 +3,8 @@ import SwiftUI
 /// The dream animation cuts its disc into an 8 × 8 grid of four-point patches.
 struct OrbitBadgeSize: Equatable {
     let logo, codex, disc, halo: CGFloat
-    static let home = Self(logo: 28, codex: 31, disc: 40, halo: 45)
+    // Keep the original Jarvis artwork proportions independent of the larger hit target.
+    static let home = Self(logo: 17, codex: 21, disc: 27, halo: 33)
     static let dream = Self(logo: 17, codex: 21, disc: 28, halo: 33)
 }
 

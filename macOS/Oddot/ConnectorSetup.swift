@@ -31,6 +31,9 @@ struct SetupRequest: Encodable, Sendable {
     var chat = false
 
     func wireRequest() -> Self {
+        if operation == "feishu_reauthorize" {
+            return Self(source: ConnectorAccount.provider(source), operation: operation)
+        }
         var payload = self
         payload.source = ConnectorAccount.provider(source)
         return payload
@@ -144,7 +147,8 @@ struct ConnectorSetup: View {
         if p.runModal() == .OK, let url = p.url { path = url.path }
     }
     func problem(_ code: String) -> String {
-        if ConnectorReadFailure.isMail(id), let problem = ConnectorReadFailure.classify(code, for: id) {
+        if ConnectorReadFailure.isMail(id) || code.hasPrefix("feishu_") || ["reader_signature_invalid", "ReaderSignatureError"].contains(code),
+           let problem = ConnectorReadFailure.classify(code, for: id) {
             return problem.hint(item.title(app.english), english: app.english)
         }
         switch code {
@@ -178,8 +182,6 @@ struct ConnectorSetup: View {
             return t("请填写存档对应的 X 用户名，不要填昵称或邮箱。", "Enter the X handle that matches the archive, not a display name or email.")
         case "feishu_oauth_denied":
             return t("飞书授权已取消或被拒绝。", "Feishu authorization was denied or cancelled.")
-        case "feishu_token_error":
-            return t("飞书令牌交换失败，请核对 App ID、App Secret、回调地址 http://127.0.0.1:56330/feishu/callback 及应用权限。", "Feishu token exchange failed. Check App ID, App Secret, callback URL http://127.0.0.1:56330/feishu/callback and scopes.")
         case "feishu_browser":
             return t("无法自动打开浏览器，请检查默认浏览器设置。", "Could not open your browser. Check your default browser settings.")
         case "install_gh","gh_unavailable","install_cli_first":
@@ -263,11 +265,14 @@ struct ConnectorSetup: View {
                     if reply.rows?.isEmpty == true {
                         feedback = t("没有可选项目，请检查账号、权限和本机数据。", "No items found. Check account, access and local data.")
                     }
-                case "token", "google", "gmail_app", "feishu_oauth", "zoom", "cli":
+                case "token", "google", "gmail_app", "feishu_oauth", "feishu_reauthorize", "zoom", "cli":
+                    if id == "feishu" && op != "cli" { hub.feishuAuthorized(item.id) }
                     connectedThisVisit = op != "cli"
                     result = nil
                     feedback =
-                        social
+                        id == "feishu" && item.connected && op != "cli"
+                        ? t("授权已更新。已保留原会话范围，请返回并点「立即同步」。", "Authorization updated. Your chat selection is saved. Go back and use Sync now.")
+                        : social
                         ? t("已更新登录方式。请读取范围并勾选项目。", "Access updated. Load and select items.")
                         : t("已连接。请点「同步」并检查后台授权。", "Connected. Sync and check background access.")
                 case "disconnect":
@@ -350,6 +355,15 @@ struct ConnectorSetup: View {
                 }.labelsHidden().pickerStyle(.segmented)
             }
             if id == "feishu" && mode == 0 {
+                // Older releases only recorded feishu_token_error. Offer the
+                // same opt-in recovery without treating it as a permanent refusal.
+                if item.connected && !connectedThisVisit && (item.readFailure == .feishuToken ||
+                    (item.readFailure?.requiresFeishuAuthorization == true && item.readFailure != .feishuClient)) {
+                    Button(t("用已保存的飞书应用重新授权", "Reauthorize with saved Feishu app")) {
+                        perform("feishu_reauthorize")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
                 TextField("App ID · cli_…", text: $account).insetField()
                 SecureField("App Secret", text: $secret).insetField()
                 HStack(spacing: 8) {
@@ -363,6 +377,9 @@ struct ConnectorSetup: View {
                 }
                 Text(t("在飞书应用的「安全设置 → 重定向 URL」添加上方地址，并开通 6 项只读权限及 offline_access。授权后自动续期，开箱即用。", "Add the redirect URL above under Security Settings in your Feishu app and enable the 6 read scopes plus offline_access. Renews automatically once authorized."))
                     .font(.caption).foregroundStyle(Aizuri.secondary)
+                Text(t("如果安装了两份奇异点，请分别授权。使用原飞书应用和原账号重新授权，可以保留已选会话。",
+                       "Authorize each installation of Oddot separately. Use the same Feishu app and account to keep selected chats."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button(t("在浏览器授权飞书", "Authorize in browser")) { perform("feishu_oauth") }
                         .buttonStyle(.borderedProminent)
@@ -611,7 +628,11 @@ struct ConnectorSetup: View {
                     feedback = t("已保存授权。请读取范围，勾选项目后保存并同步。",
                                  "Access saved. Load choices, select items, then save and sync.")
                 }
-                if social && ConnectorSetupDefaults.preferCLI(item.id, home: FileManager.default.homeDirectoryForCurrentUser) {
+                if id == "feishu", let failure = item.readFailure, failure.requiresFeishuAuthorization {
+                    mode = 0
+                    failed = true
+                    feedback = failure.hint(item.title(app.english), english: app.english)
+                } else if social && ConnectorSetupDefaults.preferCLI(item.id, home: FileManager.default.homeDirectoryForCurrentUser) {
                     mode = id == "feishu" ? 2 : 1
                 }
                 #if !ODDOT_MEMORY_TEST && !ODDOT_PREVIEW && !ODDOT_ASSISTANT_FIXTURE

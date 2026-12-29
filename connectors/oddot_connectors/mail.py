@@ -1,14 +1,17 @@
 import email.policy
 import hashlib
+import http.client
 import imaplib
 import ipaddress
 import re
 import socket
 import ssl
 import time
+import urllib.request
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -130,11 +133,91 @@ def _addresses(host, port):
     return rows
 
 
+def _system_proxy(host, port):
+    """Use only a configured HTTP CONNECT proxy. Never forward proxy credentials."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if "." not in host or host.lower().endswith((".localhost", ".local")):
+            return None
+    else:
+        if not address.is_global:
+            return None
+    try:
+        # The app clears inherited proxy variables. On macOS urllib then uses
+        # SystemConfiguration, including its bypass list, via built-in _scproxy.
+        proxies = urllib.request.getproxies()
+        if (
+            not proxies
+            or urllib.request.proxy_bypass(host)
+            or urllib.request.proxy_bypass(f"{host}:{port}")
+        ):
+            return None
+        for scheme in ("https", "http", "all"):
+            value = proxies.get(scheme)
+            if not value or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+                continue
+            proxy = urlsplit(value if "://" in value else "http://" + value)
+            if (
+                proxy.scheme == "http"
+                and proxy.hostname
+                and proxy.username is None
+                and proxy.password is None
+                and proxy.path in ("", "/")
+                and not proxy.query
+                and not proxy.fragment
+                and proxy.port != 0
+            ):
+                return proxy.hostname, proxy.port or http.client.HTTP_PORT
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 class _VerifiedIMAP(imaplib.IMAP4_SSL):
     """Select a route only after both TCP and verified TLS have succeeded."""
 
     def _create_socket(self, timeout):
         deadline = time.monotonic() + timeout
+        proxy = _system_proxy(self.host, self.port)
+        # Reserve part of the existing connect budget for a tunnel even if
+        # every direct route silently drops packets.
+        direct_end = deadline - min(timeout * 0.4, 10) if proxy else deadline
+        try:
+            return self._direct_socket(timeout, direct_end)
+        except OSError as exc:
+            if not proxy or (
+                isinstance(exc, ssl.SSLError) and not isinstance(exc, ssl.SSLEOFError)
+            ):
+                raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("imap_connect_timeout")
+        if (
+            not self.ssl_context.check_hostname
+            or self.ssl_context.verify_mode != ssl.CERT_REQUIRED
+        ):
+            raise ssl.SSLError("imap_tls_verification_required")
+        # CONNECT carries only the server address. HTTPSConnection authenticates
+        # the IMAP destination with its original hostname before imaplib can LOGIN.
+        tunnel = http.client.HTTPSConnection(
+            *proxy, timeout=remaining, context=self.ssl_context
+        )
+        try:
+            tunnel.set_tunnel(self.host, self.port)
+            tunnel.connect()
+            secure = tunnel.sock
+            secure.settimeout(timeout)
+            tunnel.sock = None  # imaplib now owns the TLS socket.
+            return secure
+        except ssl.SSLError:
+            raise
+        except (OSError, http.client.HTTPException, ValueError):
+            raise ConnectionError("imap_proxy_failed") from None
+        finally:
+            tunnel.close()
+
+    def _direct_socket(self, timeout, deadline):
         addresses = _addresses(self.host, self.port)
         for index, (family, kind, proto, _, address) in enumerate(addresses):
             remaining = deadline - time.monotonic()
@@ -148,7 +231,9 @@ class _VerifiedIMAP(imaplib.IMAP4_SSL):
                     raw.settimeout(max(0.001, attempt_end - time.monotonic()))
                     raw.connect(address)
                     raw.settimeout(max(0.001, attempt_end - time.monotonic()))
-                    secure = self.ssl_context.wrap_socket(raw, server_hostname=self.host)
+                    secure = self.ssl_context.wrap_socket(
+                        raw, server_hostname=self.host
+                    )
             except ssl.SSLEOFError:
                 if last:
                     raise

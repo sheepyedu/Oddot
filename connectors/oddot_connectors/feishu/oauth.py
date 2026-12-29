@@ -1,6 +1,8 @@
 """Feishu user OAuth 2.0 with PKCE, loopback listener, and automatic refresh."""
 
 import base64
+import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -13,7 +15,15 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import requests
 
 from .. import auth
-from .transport import DEFAULT_HOME, SCOPES, Problem, UserTokenHTTP
+from .sync import atomic
+from .transport import (
+    DEFAULT_HOME,
+    SCOPES,
+    SYNC_AUTH_ERRORS,
+    TERMINAL,
+    Problem,
+    UserTokenHTTP,
+)
 
 PORT = 56330
 CALLBACK = f"http://127.0.0.1:{PORT}/feishu/callback"
@@ -30,6 +40,34 @@ def challenge(verifier: str) -> str:
     )
 
 
+@contextlib.contextmanager
+def credential_lock(home):
+    home.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (home / "oauth.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def clear_failure(home, *, authorized=False):
+    verified = home / "oauth-success.json"
+    if authorized:
+        atomic(verified, {"time": time.time()})
+    else:
+        verified.unlink(missing_ok=True)
+    (home / "oauth-error.json").unlink(missing_ok=True)
+    # Reauthorizing the same account should not require disconnecting it or
+    # erasing its selected chats. Keep unrelated sync errors until a new sync.
+    status = home / "status.json"
+    try:
+        last = json.loads(status.read_bytes())
+    except (OSError, ValueError):
+        return
+    if isinstance(last, dict) and last.get("errors") in (
+        [code] for code in SYNC_AUTH_ERRORS
+    ):
+        status.unlink(missing_ok=True)
+
+
 def exchange(payload: dict) -> dict:
     try:
         r = requests.post(
@@ -39,16 +77,39 @@ def exchange(payload: dict) -> dict:
             timeout=(10, 30),
             allow_redirects=False,
         )
+    except requests.RequestException:
+        raise Problem("feishu_oauth_network") from None
+    if r.status_code == 429 or r.status_code >= 500:
+        raise Problem("feishu_oauth_network")
+    try:
         data = r.json()
-    except (requests.RequestException, ValueError):
+    except ValueError:
         raise Problem("feishu_token_error") from None
-    if r.status_code != 200 or not isinstance(data, dict):
+    if not isinstance(data, dict):
         raise Problem("feishu_token_error")
-    if data.get("code", 0) != 0:
+    code, error = str(data.get("code", 0)), data.get("error")
+    if r.status_code != 200 or code != "0" or error:
+        if r.status_code in (200, 400, 401, 403):
+            if code in ("20002", "20024", "20048") or error == "invalid_client":
+                raise Problem("feishu_client_invalid")
+            if payload.get("grant_type") == "refresh_token":
+                if code == "20064":
+                    raise Problem("feishu_refresh_revoked")
+                if code == "20037":
+                    raise Problem("feishu_refresh_expired")
+                if code == "20026" or error == "invalid_grant":
+                    raise Problem("feishu_reauth_required")
+            elif error == "invalid_grant":
+                raise Problem("feishu_oauth_code_invalid")
         raise Problem("feishu_token_error")
     body = data.get("data") if isinstance(data.get("data"), dict) else data
     access = body.get("access_token")
-    if not isinstance(access, str) or not access:
+    refresh = body.get("refresh_token")
+    if (
+        not isinstance(access, str)
+        or not access
+        or (refresh is not None and not isinstance(refresh, str))
+    ):
         raise Problem("feishu_token_error")
     expires_in = body.get("expires_in", 7200)
     try:
@@ -57,7 +118,7 @@ def exchange(payload: dict) -> dict:
         ttl = 7200
     return {
         "access_token": access,
-        "refresh_token": body.get("refresh_token") or "",
+        "refresh_token": refresh or "",
         "expires": time.time() + max(60, ttl),
     }
 
@@ -76,26 +137,41 @@ def callback(path: str, expected_state: str):
     return q.get("code", [""])[0]
 
 
-def login(app_id: str, app_secret: str, home=DEFAULT_HOME, manual: bool = False):
+def login(
+    app_id: str,
+    app_secret: str,
+    home=DEFAULT_HOME,
+    manual: bool = False,
+    *,
+    bound_user=None,
+):
     app_id = (app_id or "").strip()
     app_secret = (app_secret or "").strip()
     if not app_id.startswith("cli_"):
         raise Problem("invalid_app")
-    if not app_secret or not app_secret.isascii() or any(c.isspace() for c in app_secret):
+    if (
+        not app_secret
+        or not app_secret.isascii()
+        or any(c.isspace() for c in app_secret)
+    ):
         raise Problem("invalid_token")
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(56)
     start_path = "/feishu/start/" + secrets.token_urlsafe(20)
-    auth_url = AUTHORIZE + "?" + urlencode(
-        {
-            "client_id": app_id,
-            "response_type": "code",
-            "redirect_uri": CALLBACK,
-            "scope": " ".join(OAUTH_SCOPES),
-            "code_challenge": challenge(verifier),
-            "code_challenge_method": "S256",
-            "state": state,
-        }
+    auth_url = (
+        AUTHORIZE
+        + "?"
+        + urlencode(
+            {
+                "client_id": app_id,
+                "response_type": "code",
+                "redirect_uri": CALLBACK,
+                "scope": " ".join(OAUTH_SCOPES),
+                "code_challenge": challenge(verifier),
+                "code_challenge_method": "S256",
+                "state": state,
+            }
+        )
     )
 
     class Handler(BaseHTTPRequestHandler):
@@ -138,7 +214,11 @@ def login(app_id: str, app_secret: str, home=DEFAULT_HOME, manual: bool = False)
 
     try:
         server = HTTPServer(("127.0.0.1", PORT), Handler)
-    except OSError:
+    except OSError as exc:
+        # Both editions use the same registered redirect URI. Do not divert
+        # callbacks to a random port or another window's authorization flow.
+        if exc.errno == errno.EADDRINUSE:
+            raise Problem("feishu_oauth_busy") from None
         raise Problem("port_busy") from None
 
     with server:
@@ -168,12 +248,6 @@ def login(app_id: str, app_secret: str, home=DEFAULT_HOME, manual: bool = False)
         }
     )
     app, uid, name = UserTokenHTTP(app_id, lambda: tokens["access_token"]).identity()
-    settings_path = home / "settings.json"
-    if settings_path.is_file():
-        cfg = json.loads(settings_path.read_text())
-        if cfg.get("user", uid) != uid or cfg.get("app", app) != app:
-            raise Problem("account_changed")
-    home.mkdir(parents=True, mode=0o700, exist_ok=True)
     record = {
         "mode": "oauth",
         "app": app_id,
@@ -182,19 +256,47 @@ def login(app_id: str, app_secret: str, home=DEFAULT_HOME, manual: bool = False)
         "refresh_token": tokens["refresh_token"],
         "expires": tokens["expires"],
     }
-    auth.save("feishu", "default", record)
-    (home / "use-token").touch(mode=0o600)
+    # Serialize the commit with refreshes, not the browser round trip.
+    with credential_lock(home):
+        settings_path = home / "settings.json"
+        cfg = json.loads(settings_path.read_text()) if settings_path.is_file() else {}
+        if cfg.get("user", uid) != uid or cfg.get("app", app) != app:
+            raise Problem("account_changed")
+        if bound_user is not None and (
+            uid != bound_user
+            or cfg.get("user") != bound_user
+            or cfg.get("app") != app_id
+            or not (home / "use-token").is_file()
+        ):
+            raise Problem("account_changed")
+        auth.save("feishu", "default", record)
+        (home / "use-token").touch(mode=0o600)
+        clear_failure(home, authorized=True)
     return {"app": app, "user": uid, "name": name, "saved": True}
 
 
 def get_token(home=DEFAULT_HOME, force_refresh: bool = False) -> str:
-    home.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with (home / "oauth.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with credential_lock(home):
         creds = auth.load("feishu", "default")
-        if creds.get("mode") != "oauth" or not creds.get("refresh_token"):
+        if creds.get("mode") != "oauth":
             return creds["token"]
-        if force_refresh or float(creds.get("expires", 0)) < time.time() + 120:
+        expiry = float(creds.get("expires", 0))
+        fence = home / "oauth-error.json"
+        try:
+            blocked = json.loads(fence.read_bytes())
+        except (FileNotFoundError, ValueError):
+            blocked = {}
+        if isinstance(blocked, dict) and blocked.get("expires") == expiry:
+            reason = blocked.get("error")
+            if isinstance(reason, str) and reason in TERMINAL:
+                raise Problem(reason)
+        if not force_refresh and expiry >= time.time() + 120:
+            return creds["token"]
+        if not creds.get("refresh_token"):
+            if not force_refresh and expiry > time.time():
+                return creds["token"]
+            raise Problem("feishu_reauth_required")
+        try:
             tokens = exchange(
                 {
                     "grant_type": "refresh_token",
@@ -203,9 +305,15 @@ def get_token(home=DEFAULT_HOME, force_refresh: bool = False) -> str:
                     "refresh_token": creds["refresh_token"],
                 }
             )
-            creds["token"] = tokens["access_token"]
-            if tokens.get("refresh_token"):
-                creds["refresh_token"] = tokens["refresh_token"]
-            creds["expires"] = tokens["expires"]
-            auth.save("feishu", "default", creds)
+        except Problem as exc:
+            if str(exc) in TERMINAL:
+                atomic(fence, {"error": str(exc), "expires": expiry})
+            raise
+        # A used refresh token must not be replayed if the server omits
+        # offline_access in a successful response.
+        creds["token"] = tokens["access_token"]
+        creds["refresh_token"] = tokens.get("refresh_token") or ""
+        creds["expires"] = tokens["expires"]
+        auth.save("feishu", "default", creds)
+        fence.unlink(missing_ok=True)
         return creds["token"]
