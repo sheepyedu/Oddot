@@ -231,7 +231,11 @@ enum DreamPromptBudget {
                     due: discovery == nil ? row.taskDeadline : nil,
                     isOpen: discovery == nil ? (row.category == .tasks ? row.state < 4 :
                         row.category == .projects ? row.state < 3 : nil) : nil,
-                    aliases: discovery == nil ? row.formerNames : nil))
+                    aliases: discovery == nil ? row.formerNames : nil,
+                    emptyBody: row.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? true : nil,
+                    bodyLength: row.body.trimmingCharacters(in: .whitespacesAndNewlines).count,
+                    evidenceCount: row.evidenceIDs.count,
+                    linkCount: links.count))
         }
         for (id, t) in todos.sorted(by: { $0.key < $1.key }) {
             let taskID=t.privateTaskID ?? app.desk.taskPairs?.first{$0.todo==t.id && $0.muted != true}?.task
@@ -476,11 +480,27 @@ enum DreamPromptBudget {
         try Task.checkCancellation()
         guard allowed(), app.homeAccess == .full else { throw MemoryTools.Issue.unavailable }
         if let answer { return try decode(try await answer(prompt + catalog), DreamTrace()) }
+        // Identify frozen cards in this view that already have an active same-category twin in library.allRecords
+        // so late backfills never resurrect an archived duplicate.
+        let activeByCategory = Dictionary(grouping: library.allRecords.filter { !$0.isFrozen }, by: \.category)
+        var supersededFrozen = [String]()
+        for (shortID, row) in records where row.isFrozen {
+            let key = MemoryMatch.Key(row.title)
+            guard key.compact.count >= 2 else { continue }
+            if (activeByCategory[row.category] ?? []).contains(where: { other in
+                other.id != row.id && key.score(MemoryMatch.Key(other.title)) >= 85
+            }) {
+                supersededFrozen.append(shortID)
+            }
+        }
         return try await ticket.perform(
             prompt + catalog, corpus: inventory, bindings: versions.sorted(), through: end,
             deepReview: stage.consolidates || stage == .audit, stage: stage, discovery: nil,
             deltaMode: true, softDeadlineSeconds: history.softDeadlineSeconds, deltaRefs: readableDeltaRefs,
-            verifiedCardVersions: verifiedCardVersions, deltaIndex: index,
+            verifiedCardVersions: verifiedCardVersions,
+            supersededFrozenIDs: supersededFrozen.isEmpty ? nil : supersededFrozen.sorted(),
+            currentHorizon: max(end, history.cursor ?? end),
+            deltaIndex: index,
             allowed: { allowed() && app.homeAccess == .full }, validate: decode)
     }
 
@@ -815,11 +835,34 @@ extension DreamPass {
                 }
             }
             if tool == "memory_create", let title = args["title"] as? String,
-                let existing = library.records.first(where: {
-                    TaskSync.actionKey($0.title) == TaskSync.actionKey(title) && $0.category.rawValue == args["category"] as? String
-                })
+                let cat = args["category"] as? String,
+                let existingMatch: (row: MemoryRecord, unique: Bool) = {
+                    let exact = library.records.filter {
+                        TaskSync.actionKey($0.title) == TaskSync.actionKey(title) && $0.category.rawValue == cat
+                    }
+                    if let first = exact.first { return (first, exact.count == 1) }
+                    if stage == .late && DeepSeekHarness.isActive && cat != "people" {
+                        let key = MemoryMatch.Key(title)
+                        guard key.compact.count >= 4 else { return nil }
+                        let minScore = cat == "projects" ? 60 : 72
+                        let fuzzy = library.records.filter {
+                            !$0.isFrozen && $0.category.rawValue == cat
+                                && key.score(MemoryMatch.Key($0.title)) >= minScore
+                        }
+                        if let first = fuzzy.first { return (first, fuzzy.count == 1) }
+                        if cat == "tasks" || cat == "knowledge" {
+                            let cross = library.records.filter {
+                                !$0.isFrozen && ($0.category == .tasks || $0.category == .knowledge)
+                                    && key.score(MemoryMatch.Key($0.title)) >= 68
+                            }
+                            if let first = cross.first { return (first, cross.count == 1) }
+                        }
+                    }
+                    return nil
+                }()
             {
-                guard library.records.filter({ $0.category == existing.category && TaskSync.actionKey($0.title) == TaskSync.actionKey(title) }).count == 1,
+                let existing = existingMatch.row
+                guard existingMatch.unique,
                       !protectedIDs.contains(where: { records[$0]?.id == existing.id }),
                       existing.memoryDomain == nil || args["memoryDomain"] == nil || existing.memoryDomain == args["memoryDomain"] as? String,
                       existing.taskDomain == nil || args["taskDomain"] == nil || existing.taskDomain == args["taskDomain"] as? String,
@@ -831,9 +874,19 @@ extension DreamPass {
                 }
                 var patch: Object = [
                     "id": row.id.uuidString, "expectedRevision": AssistantEdits.revision(row),
-                    "appendBody": body, "source": args["source"] as? String ?? "Dreaming",
+                    "source": args["source"] as? String ?? "Dreaming",
                 ]
                 for k in ["fields", "state", "peopleGroup", "importance", "taskDomain", "memoryDomain", "due"] { patch[k] = args[k] }
+                if stage == .late && DeepSeekHarness.isActive && (row.body.count + body.count + 2) > 280 {
+                    let noteKey = (row.category == .projects || row.category == .life) ? "2" : "4"
+                    var mergedFields = (patch["fields"] as? [String: String]) ?? [:]
+                    let prev = mergedFields[noteKey] ?? row.fields[noteKey] ?? ""
+                    let combined = prev.isEmpty ? body : (prev.contains(body) ? prev : prev + "；" + body)
+                    mergedFields[noteKey] = String(combined.prefix(400))
+                    patch["fields"] = mergedFields
+                } else {
+                    patch["appendBody"] = body
+                }
                 if row.category == .tasks, let state = patch["state"] as? Int,
                    (state >= 4) != (row.state >= 4) { patch["state"] = nil }
                 if args["isPrivate"] as? Bool == true { patch["isPrivate"] = true }

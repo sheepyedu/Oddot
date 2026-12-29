@@ -225,7 +225,10 @@ enum DreamDeltaReader {
         let text: Object = ["type": "string", "minLength": 1, "maxLength": 160]
         let list: Object = ["type": "array", "items": text, "minItems": 1]
         let page: Object = ["type": "integer", "minimum": 0]
-        let limit: Object = ["type": "integer", "minimum": 1]
+        let limit: Object = [
+            "type": "integer", "minimum": 1, "maximum": 48,
+            "description": "Page size (1–48). Use 48 for full paginated sweeps.",
+        ]
         let boolean: Object = ["type": "boolean"]
         func options(_ values: [String]) -> Object { ["type": "string", "enum": values] }
         func tool(_ name: String, _ description: String, _ fields: Object, _ required: [String] = []) -> Object {
@@ -294,12 +297,22 @@ enum DreamDeltaReader {
         return n
     }
 
+    private static func localTime(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: date) + " (\(TimeZone.current.identifier))"
+    }
+
     private static func event(_ s: OpaquePointer, offset: Int = 0) throws -> Object {
         let body = string(s, 11)
         guard offset <= body.count else { throw invalid }
+        let stamp = Date(timeIntervalSince1970: sqlite3_column_double(s, 2))
         var result: Object = [
             "id": "e\(number(s, 0))", "ref": string(s, 1),
-            "date": Date(timeIntervalSince1970: sqlite3_column_double(s, 2)).formatted(.iso8601),
+            "date": stamp.formatted(.iso8601),
+            "local_time": localTime(stamp),
             "day": string(s, 3), "source": string(s, 4), "topic": "g\(number(s, 5))", "kind": string(s, 6),
             "is_delta": number(s, 7) == 1, "change_kind": string(s, 8), "is_late": number(s, 9) == 1,
             "title": string(s, 10), "text": String(body.dropFirst(offset).prefix(1500)),
@@ -307,6 +320,98 @@ enum DreamDeltaReader {
         if body.count > offset + 1500 { result["next_text_offset"] = offset + 1500 }
         if sqlite3_column_type(s, 12) != SQLITE_NULL { result["mine"] = number(s, 12) == 1 }
         return result
+    }
+
+    static let lowSignalSources: Set<String> = ["usage", "apple-weather"]
+
+    static func unreadHighSignalDeltas(file: URL, readRefs: Set<String>) throws -> (
+        unreadBySource: [String: Int], totalBySource: [String: Int], totalUnread: Int, totalHighSignal: Int
+    ) {
+        try MemoryTools.withReadOnlyDatabase(path: DreamDeltaIndex.physicalPath(file)) { handle in
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(handle, "SELECT source, ref FROM event WHERE is_delta=1", -1, &stmt, nil) == SQLITE_OK,
+                  let s = stmt else { throw MemoryTools.Issue.unavailable }
+            var unreadBySource = [String: Int]()
+            var totalBySource = [String: Int]()
+            var totalUnread = 0
+            var totalHighSignal = 0
+            while sqlite3_step(s) == SQLITE_ROW {
+                let source = string(s, 0)
+                guard !lowSignalSources.contains(source) else { continue }
+                let ref = string(s, 1)
+                totalHighSignal += 1
+                totalBySource[source, default: 0] += 1
+                if !readRefs.contains(ref) {
+                    totalUnread += 1
+                    unreadBySource[source, default: 0] += 1
+                }
+            }
+            return (unreadBySource, totalBySource, totalUnread, totalHighSignal)
+        }
+    }
+
+    static func existingRefs(file: URL, refs: [String], limit: Int = 48) throws -> [String] {
+        let unique = Array(NSOrderedSet(array: refs).compactMap { $0 as? String })
+        guard !unique.isEmpty else { return [] }
+        return try MemoryTools.withReadOnlyDatabase(path: DreamDeltaIndex.physicalPath(file)) { handle in
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(handle, "SELECT ref FROM event WHERE ref=? LIMIT 1", -1, &stmt, nil) == SQLITE_OK,
+                  let s = stmt else { throw MemoryTools.Issue.unavailable }
+            let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            var found = [String]()
+            for ref in unique {
+                sqlite3_reset(s)
+                sqlite3_clear_bindings(s)
+                guard sqlite3_bind_text(s, 1, ref, -1, copy) == SQLITE_OK else { continue }
+                if sqlite3_step(s) == SQLITE_ROW {
+                    found.append(ref)
+                    if found.count >= limit { break }
+                }
+            }
+            return found
+        }
+    }
+
+    static func activeDeltaConversations(file: URL, limit: Int = 12) throws -> [Object] {
+        try MemoryTools.withReadOnlyDatabase(path: DreamDeltaIndex.physicalPath(file)) { handle in
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            let sql = """
+                SELECT topic, source, max(label),
+                       sum(CASE WHEN is_delta=1 THEN 1 ELSE 0 END) AS delta_cnt,
+                       sum(CASE WHEN is_delta=0 THEN 1 ELSE 0 END) AS pre_cnt,
+                       min(CASE WHEN is_delta=1 THEN n END) AS first_n,
+                       max(CASE WHEN is_delta=1 THEN n END) AS last_n
+                FROM event
+                WHERE source NOT IN ('usage', 'apple-weather')
+                GROUP BY topic
+                HAVING delta_cnt > 0
+                ORDER BY delta_cnt DESC, pre_cnt DESC
+                LIMIT ?
+                """
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else {
+                throw MemoryTools.Issue.unavailable
+            }
+            sqlite3_bind_int(s, 1, Int32(max(1, min(limit, 24))))
+            var out = [Object]()
+            while sqlite3_step(s) == SQLITE_ROW {
+                let topicNum = number(s, 0)
+                let src = string(s, 1)
+                let label = String(string(s, 2).prefix(60))
+                let deltaCnt = number(s, 3)
+                let preCnt = number(s, 4)
+                let firstN = number(s, 5)
+                let lastN = number(s, 6)
+                out.append([
+                    "topic": "g\(topicNum)", "source": src, "label": label,
+                    "delta_count": deltaCnt, "pre_window_count": preCnt,
+                    "sample_id": "e\(firstN)", "latest_id": "e\(lastN)",
+                ])
+            }
+            return out
+        }
     }
 
     private struct Reader {

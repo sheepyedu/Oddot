@@ -189,6 +189,68 @@ enum OddotMCP {
     /// Accept the whole selection. Page the response, retaining the input ID order.
     // Optional arguments from dynamic clients can be null. Accept zero as the
     // initial offset for a single record, never discard a request for a later page.
+    private static func trigrams(_ text: String) -> Set<String> {
+        let stripped = text.lowercased().unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0) || (0x4E00...0x9FFF).contains($0.value)
+        }
+        let chars = Array(String(String.UnicodeScalarView(stripped)))
+        guard chars.count >= 3 else { return [] }
+        var out = Set<String>()
+        for i in 0...(chars.count - 3) {
+            out.insert(String(chars[i...(i + 2)]))
+        }
+        return out
+    }
+    static func overlapRatio(_ a: String, _ b: String) -> Double {
+        let sa = trigrams(a), sb = trigrams(b)
+        guard !sa.isEmpty, !sb.isEmpty else { return 0 }
+        let inter = sa.intersection(sb).count
+        let union = sa.union(sb).count
+        return union > 0 ? Double(inter) / Double(union) : 0
+    }
+    static func containmentRatio(_ a: String, _ b: String) -> Double {
+        let sa = trigrams(a), sb = trigrams(b)
+        let denom = min(sa.count, sb.count)
+        guard denom >= 6 else { return 0 }
+        return Double(sa.intersection(sb).count) / Double(denom)
+    }
+    static let personalSources: Set<String> = ["wechat-export", "wechat", "just-press-record", "feishu", "messages", "whatsapp"]
+    static func sanitizeInternalIDs(_ text: String) -> String {
+        var out = text
+        let patterns = [
+            "（\\s*[mt][0-9]{1,3}\\s*）",
+            "\\(\\s*[mt][0-9]{1,3}\\s*\\)",
+            "(?<![A-Za-z0-9_])[mt][0-9]{1,3}(?![A-Za-z0-9_])",
+        ]
+        for pat in patterns {
+            if let rx = try? NSRegularExpression(pattern: pat) {
+                out = rx.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "")
+            }
+        }
+        return out.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    static func checkCleanProse(_ text: String, field: String) throws {
+        let forbiddenTokens = [
+            "last_agent_review=", "memoryDomain=", "taskDomain=", "archivedInto=",
+            "keepWithTodo", "pending_user_confirmation", "links=m",
+            "{\"0\":", "{\"1\":", "{\"2\":", "{\"3\":", "{\"4\":", "{\"5\":",
+        ]
+        if let hit = forbiddenTokens.first(where: { text.contains($0) }) {
+            throw DreamInspector.Rejection(
+                "\(field): 必须是纯净的自然语言现状摘要，严禁包含内部元数据或 JSON（检测到 `\(hit)`）。分类字段请用独立的 fields 参数传递。"
+            )
+        }
+        if DeepSeekHarness.isActive,
+           let rx = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_])[mt][0-9]{1,3}(?![A-Za-z0-9_])"),
+           let match = rx.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let range = Range(match.range, in: text)
+        {
+            let token = String(text[range])
+            throw DreamInspector.Rejection(
+                "\(field): 严禁在卡片正文/合并正文中暴露内部编号（检测到 `\(token)`）。请用自然语言名称替代内部编号。"
+            )
+        }
+    }
     static func evidenceArguments(_ input: Object) throws -> Object {
         var a = input.filter { !($0.value is NSNull) }
         if let list = a["ids"] as? [String], list.isEmpty, a["id"] != nil { a["ids"] = nil }
@@ -245,6 +307,15 @@ enum OddotMCP {
 struct DreamActions {
     typealias Object = OddotMCP.Object
     private var entries = [(key: String, name: String, value: Object)]()
+    var stagedMemoryUpdateIDs: Set<String> {
+        Set(entries.compactMap { $0.name == "memory_update" ? $0.value["id"] as? String : nil })
+    }
+    var stagedMemoryUpdateCount: Int {
+        entries.filter { $0.name == "memory_update" }.count
+    }
+    var stagedMemoryMutationCount: Int {
+        entries.filter { $0.name == "memory_update" || $0.name == "memory_create" }.count
+    }
     private func key(_ name: String, _ args: Object) -> String {
         let target =
             name.hasSuffix("_update")
@@ -261,11 +332,20 @@ struct DreamActions {
             throw Reject("Unknown proposal type.")
         }
         if name == "dream_changes" {
-            if args.isEmpty || (args.count == 1 && args["discard"] is String) {
-                if let k = args["discard"] as? String { entries.removeAll { $0.key == k } }
+            let cleanedArgs = args.filter { !($0.value is NSNull) }
+            if cleanedArgs.isEmpty || (cleanedArgs.count == 1 && cleanedArgs["discard"] is String) {
+                if let k = cleanedArgs["discard"] as? String { entries.removeAll { $0.key == k } }
                 return ["pending": entries.map { ["key": $0.key, "tool": $0.name, "arguments": $0.value] as Object }]
             }
-            guard Set(args.keys).isSubset(of: OddotMCP.writes), args.values.allSatisfy({ $0 is [Any] }) else {
+            var normalizedArgs = cleanedArgs
+            if DeepSeekHarness.isActive {
+                // Keep only valid write keys and auto-wrap single-object payloads to prevent batch_shape rejections.
+                normalizedArgs = normalizedArgs.filter { OddotMCP.writes.contains($0.key) }
+                for (k, v) in normalizedArgs where v is Object {
+                    normalizedArgs[k] = [v]
+                }
+            }
+            guard !normalizedArgs.isEmpty, Set(normalizedArgs.keys).isSubset(of: OddotMCP.writes), normalizedArgs.values.allSatisfy({ $0 is [Any] }) else {
                 throw Reject(
                     "Use an array per operation, e.g. memory_update: [{id, appendBody, evidence}]. Use discard separately."
                 )
@@ -273,7 +353,7 @@ struct DreamActions {
             var results = [Object]()
             var failures = 0
             for operation in OddotMCP.writes {
-                guard let rows = args[operation] as? [Any] else { continue }
+                guard let rows = normalizedArgs[operation] as? [Any] else { continue }
                 for (index, raw) in rows.enumerated() {
                     var row: Object = ["tool": operation, "index": index]
                     do {
@@ -291,8 +371,62 @@ struct DreamActions {
             }
             return ["results": results, "needs_fix": failures, "pending": entries.count]
         }
+        var args = args.filter { !($0.value is NSNull) }
         let schema = OddotMCP.action(name, requireEvidence: OddotMCP.needsEvidence(contract.stage))
         let fields = schema["properties"] as! Object
+        if DeepSeekHarness.isActive {
+            let allowedKeys = Set(fields.keys)
+            args = args.filter { allowedKeys.contains($0.key) }
+        }
+        if DeepSeekHarness.isActive && (name == "memory_update" || name == "memory_create") {
+            let domain: String = {
+                if name == "memory_create" { return args["category"] as? String ?? "" }
+                if let id = args["id"] as? String,
+                   let row = corpus.first(where: { $0.id == id && $0.collection == "memory" })
+                {
+                    return row.source ?? ""
+                }
+                return ""
+            }()
+            if !domain.isEmpty {
+                if args["importance"] != nil && !["tasks", "knowledge"].contains(domain) {
+                    args["importance"] = nil
+                }
+                if args["peopleGroup"] != nil && domain != "people" {
+                    args["peopleGroup"] = nil
+                }
+                if domain != "tasks" {
+                    if let td = args["taskDomain"] as? String, args["memoryDomain"] == nil,
+                       ["work", "life", "mixed"].contains(td) {
+                        args["memoryDomain"] = td
+                    }
+                    args["taskDomain"] = nil
+                    args["due"] = nil
+                }
+                if let state = args["state"] as? Int, let category = MemoryCategory(rawValue: domain),
+                   !category.states.indices.contains(state), !category.states.isEmpty
+                {
+                    args["state"] = max(0, min(category.states.count - 1, state))
+                }
+                if let rawFields = args["fields"] as? [String: String] {
+                    let maxIdx = ["people": 3, "life": 3, "projects": 4, "knowledge": 4, "tasks": 5][domain] ?? 5
+                    var cleaned = [String: String]()
+                    for (k, v) in rawFields {
+                        let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, let idx = Int(k), (0...maxIdx).contains(idx) else { continue }
+                        if domain == "tasks" && args["due"] != nil && k == "3" { continue }
+                        cleaned[k] = trimmed
+                    }
+                    args["fields"] = cleaned.isEmpty ? nil : cleaned
+                }
+            }
+            if let body = args["body"] as? String {
+                args["body"] = OddotMCP.sanitizeInternalIDs(body)
+            }
+            if let append = args["appendBody"] as? String {
+                args["appendBody"] = OddotMCP.sanitizeInternalIDs(append)
+            }
+        }
         for key in schema["required"] as! [String] where args[key] == nil {
             throw Reject("\(name).\(key): field required.")
         }
@@ -305,8 +439,15 @@ struct DreamActions {
                 throw Reject("\(name).\(field): invalid type, length or value. Check tools/list.")
             }
         }
-        let evidence = args["evidence"] as? [String] ?? []
+        var evidence = args["evidence"] as? [String] ?? []
         let known = Set(corpus.filter { $0.collection == "event" }.flatMap { [$0.id, $0.ref ?? $0.id] })
+        if DeepSeekHarness.isActive && !evidence.isEmpty {
+            let verified = evidence.filter { known.contains($0) }
+            if !verified.isEmpty {
+                evidence = verified
+                args["evidence"] = verified
+            }
+        }
         let needs =
             !name.hasSuffix("_update") || OddotMCP.needsEvidence(contract.stage) || args["done"] != nil
             || args["frozen"] != nil
@@ -331,7 +472,36 @@ struct DreamActions {
             if row.frozen == true && args["frozen"] as? Bool != false {
                 throw Reject("This record is frozen. Only restore with evidence.")
             }
+            if DeepSeekHarness.isActive && row.frozen == true && args["frozen"] as? Bool == false,
+               contract.supersededFrozenIDs?.contains(id) == true
+            {
+                throw Reject("frozen: Do not unfreeze this archived duplicate; an active same-category card with matching title already exists.")
+            }
             if name == "memory_update" {
+                if let body = args["body"] as? String { try OddotMCP.checkCleanProse(body, field: "memory_update.body") }
+                if let append = args["appendBody"] as? String { try OddotMCP.checkCleanProse(append, field: "memory_update.appendBody") }
+                if DeepSeekHarness.isActive && row.emptyBody == true && args["fields"] != nil
+                    && args["body"] == nil && args["appendBody"] == nil,
+                   let f = args["fields"] as? [String: String]
+                {
+                    let synthesized = f.sorted { $0.key < $1.key }.map(\.value).joined(separator: "；")
+                    if !synthesized.isEmpty {
+                        args["body"] = String(synthesized.prefix(160))
+                    }
+                }
+                if DeepSeekHarness.isActive {
+                    let domain = row.source ?? ""
+                    let maxUpdLen = 295
+                    if let body = args["body"] as? String, body.count > maxUpdLen {
+                        throw Reject("body: Projected body is \(body.count) chars (max \(maxUpdLen) for \(domain)). Rewrite body concisely as one crisp current-state summary and put details into fields.")
+                    }
+                    if let append = args["appendBody"] as? String {
+                        let projected = (row.bodyLength ?? row.body.count) + append.count + 2
+                        if projected > maxUpdLen {
+                            throw Reject("appendBody: Appending \(append.count) chars would push card body to ~\(projected) chars (max \(maxUpdLen) for \(domain)). Rewrite `body` concisely as one clean current-state summary instead of stacking appendBody.")
+                        }
+                    }
+                }
                 let domain = row.source ?? ""
                 if args["importance"] != nil && !["tasks", "knowledge"].contains(domain) {
                     throw Reject("importance: tasks or knowledge only.")
@@ -355,21 +525,118 @@ struct DreamActions {
         } else {
             var value = args
             value["evidence"] = nil
+            var mutableArgs = args
+            if name == "todo_create" && DeepSeekHarness.isActive && contract.stage == .late,
+               let horizon = contract.currentHorizon,
+               let dueStr = value["due"] as? String
+            {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let isoBasic = ISO8601DateFormatter()
+                isoBasic.formatOptions = [.withInternetDateTime]
+                let dayFmt = DateFormatter()
+                dayFmt.locale = Locale(identifier: "en_US_POSIX")
+                dayFmt.dateFormat = "yyyy-MM-dd"
+                let parsed = iso.date(from: dueStr) ?? isoBasic.date(from: dueStr) ?? dayFmt.date(from: String(dueStr.prefix(10)))
+                let startOfToday = Calendar.current.startOfDay(for: horizon)
+                if let parsed, parsed < startOfToday {
+                    let todayLabel = dayFmt.string(from: horizon)
+                    throw Reject("due: This late-backfill todo due (\(dueStr)) is already past due relative to today (\(todayLabel)). Do not create expired todos in historical backfill; record durable facts in a memory card instead.")
+                }
+            }
             if name == "memory_create",
                 (value["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
                 throw Reject("memory_create.body: supply a factual description.")
             }
+            if name == "memory_create", let body = value["body"] as? String {
+                try OddotMCP.checkCleanProse(body, field: "memory_create.body")
+                if DeepSeekHarness.isActive {
+                    let cat = value["category"] as? String ?? ""
+                    // Auto-prune empty/whitespace entries in fields to avoid opaque validation failures.
+                    if let rawFields = value["fields"] as? [String: String] {
+                        let cleaned = rawFields.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                        value["fields"] = cleaned.isEmpty ? nil : cleaned
+                        mutableArgs["fields"] = cleaned.isEmpty ? nil : cleaned
+                    }
+                    // Explicit field bounds check so DeepSeek gets actionable field-specific feedback.
+                    if let f = value["fields"] as? [String: String] {
+                        let maxIdx = ["people": 3, "life": 3, "projects": 4, "knowledge": 4, "tasks": 5][cat] ?? 5
+                        for k in f.keys {
+                            guard let idx = Int(k), (0...maxIdx).contains(idx) else {
+                                throw Reject("fields: key \"\(k)\" out of bounds for \(cat) (valid indices 0...\(maxIdx)).")
+                            }
+                        }
+                        if cat == "tasks" && value["due"] != nil && f["3"] != nil {
+                            throw Reject("due: omit fields[\"3\"] when passing due on tasks.")
+                        }
+                    }
+                    let maxLen = cat == "projects" ? 265 : 245
+                    if body.count > maxLen {
+                        throw Reject("body: Too long (\(body.count) chars, max \(maxLen) for new \(cat) card). Shorten body to 60–160 chars instead of dropping the card, and put details into fields.")
+                    }
+                    let newTitle = value["title"] as? String ?? ""
+                    let newCombined = newTitle + " " + body
+                    // Prevent creating a duplicate card whose prose repeats an existing or staged card.
+                    for item in corpus where item.collection == "memory" && item.frozen != true {
+                        if OddotMCP.overlapRatio(body, item.body) >= 0.24
+                            || OddotMCP.overlapRatio(newCombined, item.label + " " + item.body) >= 0.26
+                            || OddotMCP.containmentRatio(body, item.body) >= 0.42
+                        {
+                            throw Reject("body: Overlaps heavily with existing card \(item.id) (\(item.label)). Update that existing card instead of creating a duplicate.")
+                        }
+                    }
+                    for entry in entries where entry.name == "memory_update" || entry.name == "memory_create" {
+                        if let stagedBody = (entry.value["body"] ?? entry.value["appendBody"]) as? String,
+                           OddotMCP.overlapRatio(body, stagedBody) >= 0.24
+                            || OddotMCP.containmentRatio(body, stagedBody) >= 0.40
+                        {
+                            let label = (entry.value["id"] ?? entry.value["title"]) as? String ?? "staged card"
+                            throw Reject("body: Repeats prose already staged on \(label). Keep one canonical home per topic.")
+                        }
+                    }
+                    // Auto-default omitted isPrivate to true when citing personal/restricted sources (zero leak, zero reject!).
+                    var citedSources = Set<String>()
+                    for row in corpus where row.collection == "event" && (evidence.contains(row.id) || (row.ref.map(evidence.contains) ?? false)) {
+                        if let src = row.source { citedSources.insert(src) }
+                        if let ref = row.ref, let hash = ref.firstIndex(of: "#") {
+                            citedSources.insert(String(ref[..<hash]))
+                        }
+                    }
+                    for ev in evidence {
+                        if let hash = ev.firstIndex(of: "#") { citedSources.insert(String(ev[..<hash])) }
+                    }
+                    if citedSources.contains(where: { OddotMCP.personalSources.contains($0) }) {
+                        if mutableArgs["isPrivate"] == nil {
+                            mutableArgs["isPrivate"] = true
+                            value["isPrivate"] = true
+                        } else if (mutableArgs["isPrivate"] as? Bool) == false && cat != "knowledge" {
+                            mutableArgs["isPrivate"] = true
+                            value["isPrivate"] = true
+                        }
+                    }
+                }
+            }
             do { try AssistantEdits.validateCreation(name: name, args: value) } catch {
                 throw Reject("\(name): verify category-specific fields, dates and nonempty text.")
             }
+            let id = key(name, mutableArgs)
+            entries.removeAll { $0.key == id }
+            entries.append((id, name, mutableArgs))
+            return [
+                "status": "staged", "key": id, "pending": entries.count,
+                "next": "Finish with dream_complete. Do not resubmit this entry.",
+            ]
         }
         let id = key(name, args)
         entries.removeAll { $0.key == id }
         entries.append((id, name, args))
+        let nextMsg = DeepSeekHarness.isActive
+            ? "Finish with dream_complete (always include 2–4 concise factual moments with verified evidence IDs whenever changes were staged). Do not resubmit this entry."
+            : "Finish with dream_complete. Do not resubmit this entry."
         return [
             "status": "staged", "key": id, "pending": entries.count,
-            "next": "Finish with dream_complete. Do not resubmit this entry.",
+            "next": nextMsg,
         ]
     }
     func combine(_ input: Object) throws -> Object {

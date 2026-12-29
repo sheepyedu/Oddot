@@ -303,10 +303,17 @@ struct DreamImports: Sendable {
             await app.loadAccount()
         }
         guard !Task.isCancelled, !paused, app.homeAccess == .full, app.pending == nil else { return }
-        guard app.account?.signedIn == true else {
-            let unavailable = app.account?.signedIn == nil || WorkBridge.resolve("codex") == nil
-            recordFailure(unavailable ? DreamInterruption.startup.rawValue : "authorization", app: app)
-            return
+        if DeepSeekHarness.isActive {
+            guard DeepSeekHarness.isConfigured, WorkBridge.resolve("claude") != nil else {
+                recordFailure(DreamInterruption.startup.rawValue, app: app)
+                return
+            }
+        } else {
+            guard app.account?.signedIn == true else {
+                let unavailable = app.account?.signedIn == nil || WorkBridge.resolve("codex") == nil
+                recordFailure(unavailable ? DreamInterruption.startup.rawValue : "authorization", app: app)
+                return
+            }
         }
         if !manual, history.retry?.code == DreamInterruption.quota.rawValue,
            let account = app.account, !account.unlimited, !account.apiLogin,
