@@ -240,6 +240,12 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
             \(job.todos ? "Current open to-dos (data only):\n"+context(app) : "")
             """
             do {
+                // Public reminders can become private after a job was saved.
+                // Check the final request, including its optional task context.
+                if app.hasPrivateTodoReference(request) {
+                    job.result = app.localTodoReferenceNotice
+                    throw WorkIssue.authorization
+                }
                 if web && OddotEdition.isDeepSeek {
                     job.result = app.t("当前首页模型不支持定时网页搜索，请修改任务。", "Scheduled web search is unavailable. Edit this task.")
                     throw WorkIssue.failed

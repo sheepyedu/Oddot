@@ -483,6 +483,21 @@ struct MobileSyncDelta {
                 result["deduped"] = true
                 return result
             }
+            // Reject before reserving the operation or reaching a live driver.
+            // A phone cannot attach a private reminder to authorize sharing it.
+            let outbound: String?
+            switch op {
+            case "chat.send", "chat.steer", "work.steer": outbound = body.mobileString("text")
+            case "work.launch": outbound = body.mobileString("prompt")
+            case "work.answer_gate": outbound = body.mobileString("choice")
+            case "dream.action" where body.mobileString("decision") == "accept":
+                outbound = body.mobileString("response")
+            default: outbound = nil
+            }
+            if let outbound, app?.hasPrivateTodoReference(outbound)
+                ?? PrivateReminderScope(records: records, desk: desk).contains(outbound) {
+                return ["ok": false, "error": "private_todo_local_only"]
+            }
             if op == "work.launch" || op == "chat.send" {
                 let ts = request.mobileInt("ts") ?? body.mobileInt("queued_at_ms")
                 if let ts, now.timeIntervalSince1970 - Double(ts) / 1000 > 300, body.mobileBool("confirmed") != true {

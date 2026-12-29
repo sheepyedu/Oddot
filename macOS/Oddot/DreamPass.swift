@@ -169,6 +169,18 @@ enum DreamPromptBudget {
         return try await DeepSeekHarness.$authorizedRoute.withValue(route) { try await generateOnRoute() }
     }
 
+    /// Screen the original messages before clipping. Older profiles may have
+    /// saved a private reply, or a referenced task may since have changed scope.
+    private func promptFeedback(limit: Int, clipped: Bool) -> [[String]] {
+        let local = PrivateReminderScope(records: library.allRecords, desk: app.desk)
+        return history.messages.filter { $0.at <= end }.suffix(limit).compactMap { message in
+            let response = (message.resolved ?? .distantFuture) < end ? message.response ?? "" : ""
+            guard !local.contains(message.title), !local.contains(message.text), !local.contains(response) else { return nil }
+            return [message.title, clipped ? String(message.text.prefix(300)) : message.text,
+                    clipped ? String(response.prefix(300)) : response]
+        }
+    }
+
     private func generateOnRoute() async throws -> Draft {
         var index = [String: DreamEvidence]()
         var corpus = [DreamRow]()
@@ -282,9 +294,7 @@ enum DreamPromptBudget {
         let recent = activity.suffix(50).flatMap {
             $0.moments.map { [$0.at.formatted(.iso8601), $0.title, $0.detail] }
         }
-        let notes = history.messages.filter { $0.at <= end }.suffix(16).map { msg in
-            [msg.title, msg.text, (msg.resolved ?? .distantFuture) < end ? (msg.response ?? "") : ""]
-        }
+        let notes = promptFeedback(limit: 16, clipped: false)
         var intro =
             Self.instructions + """
                 \n本次运行 \(stage.rawValue)，本地时区 \(TimeZone.current.identifier)，时段 [\(start.formatted(.iso8601)), \(end.formatted(.iso8601)))。输出语言 \(app.english ? "English":"简体中文")。
@@ -419,10 +429,7 @@ enum DreamPromptBudget {
             .flatMap(\.moments).prefix(24).map {
                 [$0.at.ISO8601Format(), String($0.title.prefix(100)), String($0.detail.prefix(240))]
             }
-        let feedback = history.messages.filter { $0.at <= end }.suffix(12).map { note in
-            [note.title, String(note.text.prefix(300)),
-             (note.resolved ?? .distantFuture) < end ? String((note.response ?? "").prefix(300)) : ""]
-        }
+        let feedback = promptFeedback(limit: 12, clipped: true)
         let focus: String
         switch stage {
         case .daily:
@@ -1102,10 +1109,12 @@ extension DreamPass {
                     if time > (row.reviewedByAgent ?? .distantPast) {rows[i].reviewedByAgent=time}
                     if let proposal=pending[row.id] {rows[i].finishProposal=proposal}
                 }
-                guard let value = projections[row.id],row.isPrivate,!row.isFrozen,row.category == .tasks,
+                guard var value = projections[row.id],row.isPrivate,!row.isFrozen,row.category == .tasks,
                       row.state < 4, row.title == value.text, row.taskDeadline == value.due,
                       owned[row.id] == AssistantEdits.revision(row),
                       !protectedIDs.contains(where: { records[$0]?.id == row.id }) else {continue}
+                // The projected row uses the task UUID only for presentation.
+                if let original = row.privateReminder { value.id = original.id }
                 rows[i].privateReminder = value
                 owned[row.id] = AssistantEdits.revision(rows[i])
                 entry.changedTodos += 1

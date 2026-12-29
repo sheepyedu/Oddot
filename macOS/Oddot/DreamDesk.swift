@@ -138,11 +138,17 @@ struct DreamDesk: View {
         page = 2
         // Do not dismiss an in-progress edit or a reply to a different message.
         // Let the current sheet finish before presenting the tapped notification.
-        while app.showSettings || app.showLogin || app.showSearch || app.editSidebar || app.editTodo != nil
-                || showArchive || comparison || selectedMessage != nil {
+        while !Task.isCancelled, app.dreamMessageID == id {
+            if !app.showSettings, !app.showLogin, !app.showSearch, !app.editSidebar, app.editTodo == nil,
+               !showArchive, !comparison, selectedMessage == nil, !runtime.busy {
+                if let generation = await runtime.refreshForDisplay(app),
+                   runtime.isCurrentDisplay(generation, app: app) { break }
+                // A scheduler write or another read of this same profile may
+                // have won. Never clear the notification against a stale copy.
+                guard runtime.requestedHome == app.home, runtime.issue != "history_unreadable" else { return }
+            }
             do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
         }
-        await runtime.refreshForDisplay(app)
         guard !Task.isCancelled, app.dreamMessageID == id else { return }
         let featured = app.dreamFeaturedTodo
         app.dreamFeaturedTodo = nil
@@ -499,17 +505,24 @@ struct DreamDesk: View {
             && app.homeAccess == .full && app.homeProviderReady
     }
     private func sendReply(_ msg:DreamMessage) {
-        guard canReply else{return}
-        let response = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        runtime.resolve(msg.id, response: response, app: app)
+        guard canReply, let prompt = Self.prepareReply(msg, draft: &text, app: app, runtime: runtime) else { return }
         selectedMessage = nil
-        text = ""
         app.openChat()
-        app.draft = t(
-            "关于你此前的提醒「\(msg.title)」，我的答复是「\(response)」。请核对相关信息并按我的答复更新。",
-            "My answer to your reminder “\(msg.title)” is “\(response)”. Check the relevant information and update accordingly."
-        )
+        app.draft = prompt
         app.send(records: memories.records)
+    }
+    static func prepareReply(_ msg: DreamMessage, draft: inout String, app: OddotStore, runtime: DreamRuntime) -> String? {
+        let reply = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !app.hasPrivateTodoReference(reply), !app.hasPrivateTodoReference(msg.title) else {
+            app.flash(app.localTodoReferenceNotice)
+            return nil
+        }
+        guard !reply.isEmpty, runtime.resolve(msg.id, response: reply, app: app) else { return nil }
+        draft = ""
+        return app.t(
+            "关于你此前的提醒「\(msg.title)」，我的答复是「\(reply)」。请核对相关信息并按我的答复更新。",
+            "My answer to your reminder “\(msg.title)” is “\(reply)”. Check the relevant information and update accordingly."
+        )
     }
     private func reply(_ msg: DreamMessage) -> some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -520,6 +533,10 @@ struct DreamDesk: View {
             }
             TextField(t("告诉奇异点你的决定", "Your answer"), text: $text, axis: .vertical).lineLimit(3...8)
                 .chatReturn(enabled:canReply) {sendReply(msg)}
+            if app.hasPrivateTodoReference(text) || app.hasPrivateTodoReference(msg.title) {
+                Text(app.localTodoReferenceNotice).font(.callout).foregroundStyle(Aizuri.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button(t("取消", "Cancel")) {
                     selectedMessage = nil

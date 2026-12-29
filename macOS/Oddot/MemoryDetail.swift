@@ -1,5 +1,23 @@
 import SwiftUI
 
+/// Follow links through the same set of records that opened the detail sheet.
+/// Recheck privacy and freezing against the live records on each navigation.
+enum MemoryLinkScope {
+    case all
+    case comparison(Set<UUID>, includePrivate: Bool)
+
+    init(_ index: PeopleProjectIndex?) {
+        if let index {
+            self = .comparison(Set(index.library.map(\.id)), includePrivate: index.includesPrivate)
+        } else { self = .all }
+    }
+
+    func library(_ records: [MemoryRecord]) -> [MemoryRecord] {
+        guard case let .comparison(ids, includePrivate) = self else { return records }
+        return records.filter { ids.contains($0.id) && !$0.isFrozen && (includePrivate || !$0.isPrivate) }
+    }
+}
+
 struct MemoryDetail: View {
     @Environment(\.peopleCounts) private var counts
     @EnvironmentObject var app: OddotStore
@@ -7,6 +25,7 @@ struct MemoryDetail: View {
     @Environment(\.dismiss) private var dismiss
     var initial: MemoryRecord
     var preview: Bool
+    var linkScope: MemoryLinkScope = .all
     var onTask: ((MemoryRecord) -> Void)? = nil
     @State private var path: [UUID] = []
     @State private var editing: MemoryRecord?
@@ -14,10 +33,10 @@ struct MemoryDetail: View {
     @State private var confirm = false
     @State private var showingEvidence = false
     @State private var summarizing: MemoryRecord?
-    private var library: [MemoryRecord] { preview ? MemoryPreview.records(app.english) : store.records }
     var body: some View {
+        let library = linkScope.library(preview ? MemoryPreview.records(app.english) : store.records)
         if let row = library.first(where: { $0.id == (path.last ?? initial.id) }) {
-            detail(row)
+            detail(row, library: library)
         } else {
             ContentUnavailableView {
                 Label(app.t("这条记忆已不在当前记忆库中", "This memory is no longer available"), systemImage: "archivebox")
@@ -26,7 +45,7 @@ struct MemoryDetail: View {
             }.sheetBounds(width: 515, height: 535).sheetTint(app.accent)
         }
     }
-    private func detail(_ item: MemoryRecord) -> some View {
+    private func detail(_ item: MemoryRecord, library: [MemoryRecord]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 if !path.isEmpty {

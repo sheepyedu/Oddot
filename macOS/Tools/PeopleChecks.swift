@@ -125,6 +125,24 @@ func checkPeopleProjects() {
     precondition(expanded.membership[privatePerson.id] == [0])
     precondition(expanded.membership[outside.id] == [2, 3]) // Private task and project, never the frozen task.
     precondition(!local.library.contains { $0.isFrozen } && index.comparison(nil).members.allSatisfy { !$0.isPrivate })
+    var optedIn = true
+    var selected: UUID? = privatePerson.id
+    PeopleView.endPrivateComparison(&optedIn, selected: &selected)
+    precondition(!optedIn && selected == nil)
+    selected = outside.id
+    PeopleView.endPrivateComparison(&optedIn, selected: &selected)
+    precondition(selected == outside.id)
+    let publicScope = MemoryLinkScope(index), localScope = MemoryLinkScope(local)
+    let publicLinks = outside.related(in: publicScope.library(library))
+    precondition(publicLinks.contains(note) && !publicLinks.contains { $0.isPrivate || $0.isFrozen })
+    let localLinks = outside.related(in: localScope.library(library))
+    precondition(localLinks.contains(privateTask) && localLinks.contains(privateProject) && !localLinks.contains(frozen))
+    var hiddenNote = note
+    hiddenNote.isPrivate = true
+    precondition(publicScope.library([hiddenNote]).isEmpty && localScope.library([hiddenNote]) == [hiddenNote])
+    hiddenNote.frozenAt = Date()
+    precondition(localScope.library([hiddenNote]).isEmpty && MemoryLinkScope(nil).library(library) == library)
+    print("PASS comparison sheet reset, scoped detail navigation and live privacy changes")
     precondition(index.comparison([empty.id]).members.isEmpty)
     let selection = [a.id, b.id, c.id, a.id, privateProject.id, UUID()]
     let comparison = index.comparison(selection)

@@ -59,6 +59,12 @@ struct DreamImports: Sendable {
     }
     private var loadedSource: HistorySource?
     private var pendingRead: (version: DreamHistory.FileVersion, job: Task<DreamHistory, Error>)?
+    // A warm re-selection can supersede a cold read without publishing history.
+    private var readGeneration: UInt64 = 0
+    private(set) var requestedHome: URL?
+    #if ODDOT_MEMORY_TEST
+    var beforeDisplayInstall: ((URL) async -> Void)?
+    #endif
     private var starting = false
     @Published private(set) var running: String?
     @Published private(set) var liveStatus: DreamLiveStatus?
@@ -165,7 +171,14 @@ struct DreamImports: Sendable {
         let hour = calendar.component(.hour, from: now)
         return calendar.date(bySettingHour: hour - hour % 2, minute: 0, second: 0, of: now) ?? now
     }
+    private func beginRead(_ home: URL) -> UInt64 {
+        readGeneration &+= 1
+        requestedHome = home
+        return readGeneration
+    }
+
     func load(_ app: OddotStore) {
+        _ = beginRead(app.home)
         do {
             let version = DreamHistory.FileVersion(DreamHistory.file(app.home))
             let value = try DreamHistory.read(app.home)
@@ -200,31 +213,54 @@ struct DreamImports: Sendable {
 
     /// A view coming back on screen must never replace the scheduler's working
     /// copy, or wait for a large cold ledger to decode on the main actor.
-    func refreshForDisplay(_ app: OddotStore) async {
-        guard !Task.isCancelled, !busy else { return }
+    @discardableResult func refreshForDisplay(_ app: OddotStore) async -> UInt64? {
+        guard !Task.isCancelled else { return nil }
         let home = app.home
+        let generation = beginRead(home)
         let url = DreamHistory.file(home)
-        let version = DreamHistory.FileVersion(url)
         let revision = historyRevision
-        if let version, loadedSource == .file(version), profile == home {
-            install(history, version: version, app: app)
-            return
+        while !Task.isCancelled && !busy && generation == readGeneration && revision == historyRevision {
+            let version = DreamHistory.FileVersion(url)
+            if let version, loadedSource == .file(version), profile == home {
+                install(history, version: version, app: app)
+                return generation
+            }
+            // Switching away and back during a cold read should join the same job.
+            let job: Task<DreamHistory, Error>
+            if let pendingRead, pendingRead.version == version {
+                job = pendingRead.job
+            } else {
+                job = Task.detached(priority: .userInitiated) { try DreamHistory.read(home) }
+                if let version { pendingRead = (version, job) }
+            }
+            let result = await job.result
+            if pendingRead?.job == job { pendingRead = nil }
+            #if ODDOT_MEMORY_TEST
+            await beforeDisplayInstall?(home)
+            #endif
+            guard !Task.isCancelled, !busy, generation == readGeneration, revision == historyRevision,
+                  home == app.home else { return nil }
+            // An atomic swap during decoding invalidates both success and failure.
+            guard version == DreamHistory.FileVersion(url) else { continue }
+            switch result {
+            case .success(let value):
+                install(value, version: version, app: app)
+                return generation
+            case .failure:
+                failedToLoad(app)
+                return nil
+            }
         }
-        // Switching away and back during a cold read should join the same job.
-        let job: Task<DreamHistory, Error>
-        if let pendingRead, pendingRead.version == version {
-            job = pendingRead.job
-        } else {
-            job = Task.detached(priority: .userInitiated) { try DreamHistory.read(home) }
-            if let version { pendingRead = (version, job) }
-        }
-        let result = await job.result
-        if pendingRead?.job == job { pendingRead = nil }
-        guard !Task.isCancelled, !busy, revision == historyRevision, home == app.home,
-              version == DreamHistory.FileVersion(url) else { return }
-        switch result {
-        case .success(let value): install(value, version: version, app: app)
-        case .failure: failedToLoad(app)
+        return nil
+    }
+
+    func isCurrentDisplay(_ generation: UInt64, app: OddotStore) -> Bool {
+        guard generation == readGeneration, profile == app.home, !busy, issue != "history_unreadable",
+              let loadedSource else { return false }
+        let file = DreamHistory.file(app.home)
+        switch loadedSource {
+        case .file(let version): return DreamHistory.FileVersion(file) == version
+        case .missing: return !FileManager.default.fileExists(atPath: file.path)
         }
     }
     private func pauseURL(_ app: OddotStore) -> URL {
@@ -1412,15 +1448,20 @@ struct DreamImports: Sendable {
         try history.save(app.home)
     }
 
-    func resolve(_ id: String, response: String?, app: OddotStore) {
+    @discardableResult func resolve(_ id: String, response: String?, app: OddotStore) -> Bool {
+        if let response, app.hasPrivateTodoReference(response) {
+            app.flash(app.localTodoReferenceNotice)
+            return false
+        }
         do {
             var current = try DreamHistory.read(app.home)
-            guard let i = current.messages.firstIndex(where: { $0.id == id }) else { return }
+            guard let i = current.messages.firstIndex(where: { $0.id == id }) else { return false }
             current.messages[i].resolved = engine.clock()
             current.messages[i].response = response.map { String($0.prefix(1500)) }
             try current.save(app.home)
             history = current
-        } catch { issue = "storage_error" }
+            return true
+        } catch { issue = "storage_error"; return false }
     }
 }
 
