@@ -233,18 +233,25 @@ struct FirstDreamPanel: View {
         }
     }
     @ViewBuilder private var confirmation: some View {
-        Text(t("开始首次 Dream？", "Start your first Dream?")).font(.title2.bold())
-        Text(
-            t(
-                "奇异点会为已授权的全部可用历史建立时间线，标出近 30 天。模型分批写入记忆，暂停后仍保留已写内容。第二轮查重、合并并补正。资料片段会提交给 \(app.homeProviderDestination)，可能消耗账户用量。",
-                "Oddot indexes all available authorized history and highlights the last 30 days. The model saves batches even if you pause, then reviews, merges and refines memories. Excerpts go to \(app.homeProviderDestination) and may count toward your usage."
-            )
-        ).fixedSize(horizontal: false, vertical: true)
-        Label(
-            t(
-                FirstDreamHelp.estimate(false),
-                FirstDreamHelp.estimate(true)), systemImage: "clock"
-        ).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+        if app.didCompleteFirstDream {
+            Text(t("恢复增量整理？", "Resume updates?")).font(.title2.bold())
+            Text(t("首次整理已经完成。将从上次的进度继续，处理新增和迟到的资料，保留已有记忆。相关资料和记忆片段会提交给 \(app.homeProviderDestination)，可能消耗账户用量。",
+                   "Your first pass is complete. Oddot will keep existing memories and resume from the saved position, including late arrivals. Relevant records and memory excerpts go to \(app.homeProviderDestination) and may count toward usage."))
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(t("开始首次 Dream？", "Start your first Dream?")).font(.title2.bold())
+            Text(
+                t(
+                    "奇异点会为已授权的全部可用历史建立时间线，标出近 30 天。模型分批写入记忆，暂停后仍保留已写内容。第二轮查重、合并并补正。资料片段会提交给 \(app.homeProviderDestination)，可能消耗账户用量。",
+                    "Oddot indexes all available authorized history and highlights the last 30 days. The model saves batches even if you pause, then reviews, merges and refines memories. Excerpts go to \(app.homeProviderDestination) and may count toward your usage."
+                )
+            ).fixedSize(horizontal: false, vertical: true)
+            Label(
+                t(
+                    FirstDreamHelp.estimate(false),
+                    FirstDreamHelp.estimate(true)), systemImage: "clock"
+            ).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+        }
         Label(t("整理期间可继续浏览和使用 Work，记忆和待办暂时只读。此后导入新资料会自动整理。", "Browse and use Work while memories and to-dos are read-only. New imports trigger Dreaming automatically."), systemImage: "macwindow")
         Text(
             app.homeProviderDestination + "  ·  "
@@ -260,7 +267,7 @@ struct FirstDreamPanel: View {
         HStack {
             Button(t("返回核对", "Review sources")) { app.firstPanel = .sources }
             Spacer()
-            Button(t("开始首次 Dream", "Start First Dream")) {
+            Button(app.didCompleteFirstDream ? t("恢复增量整理", "Resume updates") : t("开始首次 Dream", "Start First Dream")) {
                 guard ready, app.chooseFirstDream(DreamSetup.defaultDays) else { return }
                 DreamRuntime.shared.tick(app: app, memories: library, manual: true)
             }.disabled(!ready).buttonStyle(.borderedProminent)
@@ -273,9 +280,8 @@ struct FirstDreamPanel: View {
                 Text(
                     stage == .permissions
                         ? app.t("奇异点", "Oddot")
-                        : (stage == .sources
-                            ? t("首次 Dream · 1 / 2", "First Dream · 1 / 2")
-                            : t("首次 Dream · 2 / 2", "First Dream · 2 / 2"))
+                        : (app.didCompleteFirstDream ? t("增量整理", "Resume updates") : t("首次 Dream", "First Dream"))
+                            + (stage == .sources ? " · 1 / 2" : " · 2 / 2")
                 ).font(.headline)
                 Spacer()
                 if stage != .permissions {

@@ -69,6 +69,12 @@ private struct DesktopUI: App {
                 .environment(\.oddotStyle, app.visualStyle)
                 .preferredColorScheme(app.theme.scheme)
                 .modifier(DeskWindowBounds())
+                // The native traffic lights already have reserved space in Rail and
+                // TopBar. Consume the title inset outside both sizing branches, so
+                // neither the minimum frame nor the compact scroll view reserves it again.
+                .toolbarVisibility(.hidden, for: .windowToolbar)
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .ignoresSafeArea(.container, edges: .top)
                 #if ODDOT_SANDBOX
                 .overlay(alignment: .bottomTrailing) { SandboxHUDView().environmentObject(app) }
                 .defaultAppStorage(UserDefaults.standard)
@@ -199,8 +205,8 @@ struct DeskSurface: View {
                             .frame(width: app.collapsed ? 0 : currentWidth, alignment: .trailing)
                             .opacity(app.collapsed ? 0 : 1)
                     VStack(spacing: 0) {
-                        TopBar().frame(height: 66).zIndex(2)
-                        if app.memoryReadOnly {
+                        TopBar().frame(height: TopBar.height).zIndex(2)
+                        if app.memoryReadOnly && !app.showsChatLanding {
                             DreamReadOnlyBar().padding(.horizontal, 28).padding(.bottom, 8)
                         }
                         // Contain the outgoing and incoming pages in one layout slot during a crossfade.
@@ -235,7 +241,7 @@ struct DeskSurface: View {
                             case .oddot, .memory: EmptyView()
                             case .connectors:
                                 VStack(spacing: 12) {
-                                    if app.firstDream.map({ $0.stage != .authorized }) == true {
+                                    if app.needsFirstDream {
                                         DreamPickHeader(onHome: { app.returnToFirstDream() })
                                     }
                                     ConnectorsView()
@@ -273,7 +279,6 @@ struct DeskSurface: View {
         .backgroundStyle(Aizuri.colors(for: app.visualStyle).field)
         .tint(app.visualStyle.nativeTint(app.accent))
         .modifier(TourLayer(app, space:app.tourSpace, ready:app.firstDream != nil))
-        .ignoresSafeArea(.container, edges: .top)
         .animation(reduced ? nil : .easeOut(duration: 0.12), value: app.section)
         .animation(reduced ? nil : .smooth(duration: 0.24), value: app.collapsed)
     }
@@ -469,6 +474,8 @@ struct ToolGlyph: View {
 }
 
 struct TopBar: View {
+    // 36 pt mode switch plus 10 pt above and below, in both appearances.
+    static let height: CGFloat = 56
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
     private var flow: Bool { app.visualStyle == .flow }
@@ -561,6 +568,10 @@ struct TopBar: View {
                     .animation(reduceMotion ? nil : .snappy(duration: 0.23, extraBounce: 0.025), value: app.mode)
             }
         }.padding(.horizontal, 28).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            // Only the unoccupied part of the header drags the window.
+            Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture()).accessibilityHidden(true)
+        }
         .environment(\.oddotStyle, app.visualStyle)
     }
 }

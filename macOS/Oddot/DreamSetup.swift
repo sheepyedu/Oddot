@@ -46,10 +46,12 @@ struct DreamSetup: Codable, Equatable {
         else { throw MemoryTools.Issue.invalidArguments }
         return value
     }
-    static func save(days: Int?, home: URL, selected:Set<String>? = nil, account:String? = nil) throws {
+    static func save(days: Int?, home: URL, selected:Set<String>? = nil, account:String? = nil,
+                     resuming: Bool = false) throws {
         if let days, days != defaultDays { throw MemoryTools.Issue.invalidArguments }
         let value = Self(stage: days == nil ? .deferred : .authorized, days: days, chosenAt: Date(),
             confirmedIDs:selected?.sorted(),runID:selected == nil ? nil : UUID(),accountStamp:account,
+            completedNotice:resuming && days != nil ? true : nil,
             scopeRevision:selected.map { fingerprint($0,root:home.deletingLastPathComponent()) })
         try value.store(home)
     }
@@ -75,6 +77,10 @@ struct DreamSetup: Codable, Equatable {
         guard firstDream == nil else { return }
         do {
             var state = try engine.selection(home)
+            didCompleteFirstDream = try engine.hasCompletedFirstDream(home)
+            if didCompleteFirstDream && state.stage == .selecting {
+                state = DreamSetup(stage: .deferred)
+            }
             if OddotEdition.isDeepSeek, state.stage == .authorized, state.accountStamp != dreamAccountStamp {
                 state = DreamSetup(stage: .deferred)
                 try state.store(home)
@@ -84,7 +90,7 @@ struct DreamSetup: Codable, Equatable {
                let existing = try? DreamHistory.read(home), existing.cursor != nil {
                 finishFirstNotice()
             }
-            if state.stage == .selecting || (state.stage == .deferred && tour.pending(.connectors) != nil) {
+            if !didCompleteFirstDream && (state.stage == .selecting || (state.stage == .deferred && tour.pending(.connectors) != nil)) {
                 navigate(.page(.connectors))
                 if state.stage == .selecting && tour.pending(.connectors) == nil && !tour.ended(.connectors) {
                     initialPermissionOffer = true
@@ -95,6 +101,7 @@ struct DreamSetup: Codable, Equatable {
         } catch { flash(t("无法读取首次追溯设置，已暂停首次整理。", "Couldn't read first-pass settings. Initialization is on hold.")) }
     }
     func finishFirstNotice() {
+        didCompleteFirstDream = true
         firstRunning=false
         guard var setup=firstDream, setup.runID != nil, setup.completedNotice != true else{return}
         setup.completedNotice=true
@@ -109,7 +116,8 @@ struct DreamSetup: Codable, Equatable {
         Task { await DreamNotifications.shared.notifyReady(self) }
         #endif
     }
-    var needsFirstDream:Bool { firstDream.map { $0.stage != .authorized } == true }
+    var needsDreamConfirmation: Bool { firstDream.map { $0.stage != .authorized } == true }
+    var needsFirstDream: Bool { needsDreamConfirmation && !didCompleteFirstDream }
     func requireDreamConfirmation() {
         guard OddotEdition.isDeepSeek else { return }
         DreamRuntime.shared.cancelForProviderChange(self)
@@ -134,11 +142,11 @@ struct DreamSetup: Codable, Equatable {
         return DreamCompletion.digest(Data((plan + "|" + String(ConnectorAI.enabled) + "|" + String(DreamCompletion.generationForScope)).utf8))
     }
     func returnToFirstDream() {
-        guard needsFirstDream else {return}
+        guard needsDreamConfirmation else {return}
         firstPanel = .sources
     }
     func confirmFirstScope(_ ids:Set<String>,engine:DreamingEngine?=nil) -> Bool {
-        guard needsFirstDream, (!OddotEdition.isDeepSeek || homeProviderReady), pending == nil, homeAccess == .full, !ids.isEmpty else {return false}
+        guard needsDreamConfirmation, (!OddotEdition.isDeepSeek || homeProviderReady), pending == nil, homeAccess == .full, !ids.isEmpty else {return false}
         let current = (engine ?? .shared).loadSources()
         guard current == ids else {return false}
         firstSelection=ids
@@ -169,13 +177,22 @@ struct DreamSetup: Codable, Equatable {
                       firstSignature == DreamSetup.fingerprint(firstSelection,root:home.deletingLastPathComponent())
                 else {firstPanel = .sources;return false}
             }
-            try DreamSetup.save(days: days, home: home, selected:days == nil ? nil : firstSelection,account:days == nil ? nil : firstAccount)
+            // Recheck durable evidence at confirmation time. Never turn a
+            // resume decision into a new full-history authorization.
+            let completed = try engine.hasCompletedFirstDream(home)
+            guard days == nil || completed == didCompleteFirstDream else {
+                didCompleteFirstDream = completed
+                firstPanel = .sources
+                return false
+            }
+            try DreamSetup.save(days: days, home: home, selected:days == nil ? nil : firstSelection,
+                                account:days == nil ? nil : firstAccount, resuming:completed)
             firstSelection.removeAll()
             firstPanel = nil
             firstDream = try engine.selection(home)
             offerDream = false
             if days != nil {
-                if (try? DreamHistory.read(home))?.cursor != nil { firstRunning = false }
+                if completed { firstRunning = false }
                 else { openFirstProgress() }
             }
             return true

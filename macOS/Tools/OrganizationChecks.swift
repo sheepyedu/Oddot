@@ -55,7 +55,7 @@ import UserNotifications
         }
         var now = time(10)
         OrbitChecks.checkRibbon()
-        OrbitChecks.checkTargets()
+        for style in OddotStyle.allCases { OrbitChecks.checkTargets(style: style) }
         checkPeopleProjects()
         try linkedContext(in: folder.appendingPathComponent("linked-context"), at: now)
         try workDraft(in: folder.appendingPathComponent("todo-work"))

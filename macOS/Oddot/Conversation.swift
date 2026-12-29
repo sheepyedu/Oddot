@@ -107,7 +107,7 @@ struct Conversation: View {
         Group {
             if isLanding {
                 landing
-                    .padding(.horizontal, -28).padding(.top, -66).padding(.bottom, -20)
+                    .padding(.horizontal, -28).padding(.top, -TopBar.height).padding(.bottom, -20)
                     .transition(.opacity)
             } else {
                 VStack(spacing: 0) {
@@ -194,7 +194,8 @@ struct Conversation: View {
                     .allowsHitTesting(expanded)
                     .frame(width: size.width, height: size.height)
                 if !dreaming {
-                if expanded && !voiceVisible && AuroraGPU.shared != nil {
+                // Flow's focused Metal ribbon is the entire mark. Only the woodblock uses a central stamp.
+                if expanded && !voiceVisible && app.visualStyle.palette.artwork == .woodblock && AuroraGPU.shared != nil {
                     Prism(moving: true, engaged: focus)
                         .frame(width: radius * 0.78, height: radius * 0.78)
                         .position(x: size.width / 2, y: ringY)

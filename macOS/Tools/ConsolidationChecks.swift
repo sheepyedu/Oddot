@@ -232,6 +232,12 @@ import Foundation
         let resumed = DreamingEngine(pageBytes: 1, clock: { now }, sources: { [] }, initialDays: 30) { _ in
             preconditionFailure("synthesis must not be repeated")
         }
+        let before = try Data(contentsOf: file)
+        let recovered = try resumed.command("dream_status", args: [:], app: app, memories: lib)
+        precondition(recovered["status"] as? String == "completed")
+        precondition(recovered["created_memories"] as? Int == 1 && recovered["created_todos"] as? Int == 0)
+        let after = try Data(contentsOf: file)
+        precondition(before == after && resumed.job == nil)
         _ = try resumed.command("dream_first", args: [:], app: app, memories: lib)
         await resumed.job?.value
         let status = try resumed.command("dream_status", args: [:], app: app, memories: lib)

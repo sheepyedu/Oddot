@@ -82,6 +82,9 @@ struct ConnectorInfo: Identifiable, Sendable {
     var issue = false
     var backgroundFailure:String?
     var readFailure: ConnectorReadFailure?
+    // A new credential invalidates earlier authorization errors, but it is
+    // not a successful sync and must not advance any sync cursor.
+    var feishuAuthorizedAt: Date?
     var selected = true
     var scheduled = false
     var timing = ConnectorTiming()
@@ -378,8 +381,7 @@ enum ConnectorBridge {
                 let st = statusFile(base.appendingPathComponent(id == "browser" ? "background.json" : "status.json"))
                 item.issue = errors(st)
                 if item.issue {
-                    let nested = (st["errors"] as? [String:String])?.values.first
-                    item.readFailure = ConnectorReadFailure.classify(st["error"] as? String ?? nested, for: id)
+                    item.readFailure = ConnectorReadFailure.fromStatus(st, for: id)
                 }
                 if id == "messages" || id == "whatsapp" {
                     item.lastSync = timestamp(st["last_ok"])
@@ -390,6 +392,15 @@ enum ConnectorBridge {
                     }
                 } else if !item.issue {
                     item.lastSync = timestamp(st["time"])
+                }
+                if id == "feishu", exists("use-token") {
+                    item.feishuAuthorizedAt = timestamp(statusFile(base.appendingPathComponent("oauth-success.json"))["time"])
+                    // Inventory can encounter an expired grant before the next sync.
+                    let blocked = statusFile(base.appendingPathComponent("oauth-error.json"))
+                    if let reason = ConnectorReadFailure.fromStatus(blocked, for: id), reason.requiresFeishuAuthorization {
+                        item.issue = true
+                        item.readFailure = reason
+                    }
                 }
                 if id == "browser" {
                     // Manual setup and background refresh share the same per-profile receipt.
@@ -476,7 +487,8 @@ enum ConnectorBridge {
                 if item.intervalMinutes>0, let entries=batch["sources"] as? [String:[String:Any]],let entry=entries[id] ?? entries[dir],
                     let when=timestamp(entry["at"] ?? batch["time"]),when >= (item.lastSync ?? .distantPast),
                     // A same-second successful read supersedes a retained launchd error.
-                    when != successfulChatAttempt, entry["ok"] as? Bool == false {
+                    when != successfulChatAttempt, when > (item.feishuAuthorizedAt ?? .distantPast),
+                    entry["ok"] as? Bool == false {
                     if id == "browser" {
                         if when > (browserAttempt ?? .distantPast) {
                             item.issue = true
@@ -485,10 +497,11 @@ enum ConnectorBridge {
                         }
                     } else {
                         item.backgroundFailure = "sync"
-                        item.readFailure = ConnectorReadFailure.classify(entry["error"] as? String, for:id) ?? item.readFailure
+                        item.readFailure = item.readFailure ?? ConnectorReadFailure.fromStatus(entry, for:id)
                     }
                 } else if item.intervalMinutes>0,!item.scheduled,let attempted=previous?[id],attempted.success==false,let outcome=attempted.failure,
-                    outcome != .cancelled, attempted.started >= (item.lastSync ?? .distantPast) {
+                    outcome != .cancelled, attempted.started >= (item.lastSync ?? .distantPast),
+                    attempted.started > (item.feishuAuthorizedAt ?? .distantPast) {
                     item.backgroundFailure=outcome.rawValue
                 }
                 if item.backgroundFailure != nil {item.issue=true}
@@ -561,12 +574,15 @@ enum ConnectorBridge {
                 if item.connected, item.intervalMinutes > 0, item.scheduled,
                    let entries = batch["sources"] as? [String: [String: Any]],
                    let entry = entries[slot.id], entry["ok"] as? Bool == false,
-                   let when = timestamp(entry["at"]), when > (item.lastSync ?? .distantPast) {
+                   let when = timestamp(entry["at"]), when > (item.lastSync ?? .distantPast),
+                   when > (item.feishuAuthorizedAt ?? .distantPast) {
                     item.backgroundFailure = "sync"
+                    item.readFailure = item.readFailure ?? ConnectorReadFailure.fromStatus(entry, for: slot.id)
                     item.issue = true
                 } else if item.connected, item.intervalMinutes > 0, !item.scheduled, let attempt = previous?[slot.id],
                    attempt.success == false, let failure = attempt.failure, failure != .cancelled,
-                   attempt.started >= (item.lastSync ?? .distantPast) {
+                   attempt.started >= (item.lastSync ?? .distantPast),
+                   attempt.started > (item.feishuAuthorizedAt ?? .distantPast) {
                     item.backgroundFailure = failure.rawValue
                     item.issue = true
                 }
@@ -702,6 +718,12 @@ final class ConnectorHub: ObservableObject {
             (english ? "Refresh failed. Check scope and permissions." : "刷新失败，请检查来源范围与授权。")
     }
 
+    func feishuAuthorized(_ id: String) {
+        guard noticeID == id, ConnectorAccount.provider(id) == "feishu" else { return }
+        lastReadFailure = nil
+        notice = nil
+    }
+
     func failureHint(for item: ConnectorInfo, english: Bool) -> String? {
         guard item.issue, !item.paused, item.selected, busyID != item.id,
               ConnectorReadFailure.supports(item.id) else { return nil }
@@ -709,7 +731,7 @@ final class ConnectorHub: ObservableObject {
         if ConnectorReadFailure.isMail(item.id), failure == nil {
             failure = item.backgroundFailure == "transport" ? .mailNetwork : .mailOther
         }
-        return (failure ?? .unknown).hint(item.title(english), english: english, browser: item.id == "browser")
+        return (failure ?? ConnectorReadFailure.fallback(item.id)).hint(item.title(english), english: english, browser: item.id == "browser")
     }
 
     func errorSettingsURL(for id: String) -> URL? {
@@ -908,13 +930,34 @@ enum IMAPSetup {
 // account identifiers, or paths from the source to the user.
 enum ConnectorReadFailure: Equatable, Sendable {
     case access, unavailable, missing, busy, schema, damaged, calendar, binding, cache, storage, unknown
-    case mailNetwork, mailLogin, mailCertificate, mailOther
+    case mailNetwork, mailLogin, mailCertificate, mailOther, readerSignature
+    case feishuRevoked, feishuExpired, feishuLogin, feishuClient, feishuNetwork, feishuBusy, feishuCode, feishuToken, feishuOther
     case remoteFolder, remoteEnvironment, remoteIdentity, remoteProfileChanged
 
     static func isMail(_ id: String) -> Bool {
         ["gmail", "imap"].contains(ConnectorAccount.provider(id))
     }
-    static func supports(_ id: String) -> Bool { localSources.contains(id) || isMail(id) || id == "codex-remote" }
+    static func supports(_ id: String) -> Bool {
+        localSources.contains(id) || isMail(id) || id == "codex-remote" || ConnectorAccount.provider(id) == "feishu"
+    }
+    static func fallback(_ id: String) -> Self {
+        if isMail(id) { return .mailOther }
+        return ConnectorAccount.provider(id) == "feishu" ? .feishuOther : .unknown
+    }
+
+    var requiresFeishuAuthorization: Bool {
+        [.feishuRevoked, .feishuExpired, .feishuLogin, .feishuClient].contains(self)
+    }
+
+    // The CLI and refresh receipts use an error string, an array or a per-source map.
+    // Only recognize exact allowlisted codes, never show a provider's raw response.
+    static func fromStatus(_ status: [String: Any], for id: String) -> Self? {
+        var codes = [status["error"] as? String].compactMap { $0 }
+        if let list = status["errors"] as? [String] { codes += list }
+        if let map = status["errors"] as? [String: String] { codes += map.values.sorted() }
+        let failures = codes.compactMap { classify($0, for: id) }
+        return failures.first(where: { $0.requiresFeishuAuthorization }) ?? failures.first
+    }
     static let localSources: Set<String> = ["usage","calendar","messages","browser","whatsapp","tencent-meeting","zoom"]
 
     static func browserIssue(_ codes: [String]) -> Self {
@@ -934,6 +977,20 @@ enum ConnectorReadFailure: Equatable, Sendable {
             default: return nil
             }
         }
+        if ConnectorAccount.provider(id) == "feishu" {
+            switch raw {
+            case "feishu_refresh_revoked": return .feishuRevoked
+            case "feishu_refresh_expired": return .feishuExpired
+            case "feishu_reauth_required": return .feishuLogin
+            case "feishu_client_invalid": return .feishuClient
+            case "feishu_oauth_network": return .feishuNetwork
+            case "feishu_oauth_busy": return .feishuBusy
+            case "feishu_oauth_code_invalid": return .feishuCode
+            case "feishu_token_error": return .feishuToken
+            case "account_changed", "wrong_profile": return .binding
+            default: return nil
+            }
+        }
         if isMail(id) {
             switch raw {
             case "SSLEOFError", "ConnectionError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError",
@@ -948,6 +1005,7 @@ enum ConnectorReadFailure: Equatable, Sendable {
         }
         guard localSources.contains(id) else { return nil }
         switch raw {
+        case "reader_signature_invalid", "ReaderSignatureError": return .readerSignature
         case "usage_busy","busy_journal","history_changing","sync_busy","already_running","local_cache_busy",
              "snapshot_too_large","deserialize_unavailable": return .busy
         case "history_permission","local_permission": return .access
@@ -974,7 +1032,7 @@ enum ConnectorReadFailure: Equatable, Sendable {
         guard !data.isEmpty, data.count <= 4096,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String:Any]
         else { return nil }
-        return classify(object["error"] as? String, for:id)
+        return fromStatus(object, for:id)
     }
 
     var settingsURL: URL? {
@@ -1006,9 +1064,30 @@ enum ConnectorReadFailure: Equatable, Sendable {
             detail = ("服务器、账号或目录身份与上次验证不符。请核对 SSH 配置和目录。","The server, account or folder identity changed. Check the SSH profile and folder.")
         case .remoteProfileChanged:
             detail = ("服务器设置已更改或已停用，请核对后重试。","Server settings changed or were disabled. Review them and retry.")
+        case .readerSignature:
+            detail = ("无法验证本机读取组件的签名。请从原安装包重新安装奇异点，再试一次。",
+                      "Oddot could not verify the local reader’s signature. Reinstall Oddot from the original package and try again.")
+        case .feishuRevoked, .feishuExpired, .feishuLogin:
+            let zh = self == .feishuRevoked ? "飞书授权已失效" : self == .feishuExpired ? "飞书授权已过期" : "飞书需要重新授权"
+            let en = self == .feishuRevoked ? "Feishu access was revoked" : self == .feishuExpired ? "Feishu access expired" : "Feishu needs authorization"
+            detail = (zh + "。请在本版「设置连接」中用原账号重新授权，无需断开连接。已选会话会保留。",
+                      en + ". Open Set up in this edition and authorize the same account again. Keep the connection to retain your selected chats.")
+        case .feishuClient:
+            detail = ("飞书应用认证失败。请在「设置连接」中核对原应用的 App ID 和 App Secret，再重新授权。",
+                      "Feishu rejected the app credentials. Check the original App ID and App Secret in Set up, then authorize again.")
+        case .feishuNetwork:
+            detail = ("暂时无法连接飞书授权服务。请稍后重试，已保留原授权。", "Feishu authorization is temporarily unavailable. Retry later. Your existing credentials have been kept.")
+        case .feishuBusy:
+            detail = ("飞书授权端口正忙。请先完成或关闭另一个授权窗口，再重试。", "The Feishu callback port is busy. Finish or close the other authorization and try again.")
+        case .feishuCode:
+            detail = ("飞书授权码已失效，请重新点击「在浏览器授权飞书」。", "The Feishu authorization code is invalid. Choose Authorize in browser again.")
+        case .feishuToken:
+            detail = ("飞书未能签发令牌。请核对应用权限、回调地址和授权设置。", "Feishu did not issue a token. Check the app permissions, redirect URL and authorization settings.")
+        case .feishuOther:
+            detail = ("飞书同步未完成。请核对连接方式和所选会话，再尝试同步。", "Feishu sync did not finish. Check the connection method and selected chats, then retry.")
         case .mailNetwork:
-            detail = ("邮箱连接中断。请检查网络后重试。已启用定时同步的邮箱会按计划重试。",
-                      "Mail connection interrupted. Check your network and retry. Scheduled sync will retry at the next interval.")
+            detail = ("邮箱连接中断。请检查网络和系统代理是否允许 IMAP 连接，再点「立即同步」。",
+                      "Mail connection interrupted. Check that your network and system proxy allow IMAP, then use Sync now.")
         case .mailLogin:
             detail = ("邮箱拒绝登录。请在「设置连接」中核对账号及应用专用密码，或重新授权。",
                       "Sign-in was rejected. Check the account and app password in Set up, or authorize again.")
@@ -1218,7 +1297,7 @@ extension ConnectorHub {
                     ?? (english ? "Check SSH access, Codex path and filter status." : "操作未完成，请检查 SSH 连接、Codex 目录和过滤器状态。")
             } else if ConnectorReadFailure.supports(id),
                       let source = items.first(where: { $0.id == id }) {
-                lastReadFailure = lastReadFailure ?? source.readFailure ?? (ConnectorReadFailure.isMail(id) ? .mailOther : .unknown)
+                lastReadFailure = lastReadFailure ?? source.readFailure ?? ConnectorReadFailure.fallback(id)
                 notice = lastReadFailure?.hint(source.title(english), english:english, browser:id == "browser")
             } else {
                 notice =

@@ -84,8 +84,8 @@ private struct StyleCard: View {
                 Image(nsImage: OddotStyleIconManager.previewImage(for: style))
                     .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                     .frame(width: 42, height: 42)
-                    // The ribbon icon includes a macOS safe margin in its bitmap.
-                    .scaleEffect(style.palette.artwork == .ribbon ? 1.16 : 1)
+                    // Both macOS tiles include the same transparent Dock margin.
+                    .scaleEffect(1.16)
                     .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {

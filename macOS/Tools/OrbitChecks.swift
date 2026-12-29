@@ -4,7 +4,8 @@ import AppKit
 @main struct OrbitChecks {
     static func checkRibbon() {
         let art = OrbitBadgeSize.home
-        precondition(art.logo >= 27 && art.codex >= art.logo && art.disc < art.halo)
+        precondition(art == OrbitBadgeSize(logo: 17, codex: 21, disc: 27, halo: 33))
+        precondition(UpdateFlight.hitDiameter == 48)
         precondition(art.halo + 1.1 < UpdateFlight.hitDiameter && OrbitBadgeSize.dream.disc <= 32)
         for (w, h) in [(661, 670), (720, 560), (930, 748), (1440, 900)] {
             let size = CGSize(width: w, height: h)
@@ -28,7 +29,7 @@ import AppKit
                         let distance = hypot(point.center.x - size.width / 2 - 22, point.center.y - sunY)
                         precondition(distance > point.hitDiameter / 2 + 12)
                         if count <= 12 {
-                            precondition(art.logo * point.scale > 22 && point.hitDiameter >= 46)
+                            precondition((13...17).contains(art.logo * point.scale) && point.hitDiameter >= 46)
                         }
                         for other in points.prefix(i) {
                             let gap = hypot(point.center.x - other.center.x, point.center.y - other.center.y)
@@ -46,7 +47,7 @@ import AppKit
         print("PASS ribbon size, hit clearance, narrow/wide layouts, dense imports and book target")
     }
 
-    @MainActor static func checkTargets() {
+    @MainActor static func checkTargets(style: OddotStyle) {
         let size = CGSize(width: 720, height: 560)
         let host = NSView(frame: CGRect(origin: .zero, size: size))
         let view = OrbitSurface(frame: host.bounds)
@@ -61,7 +62,7 @@ import AppKit
         func configure(dark: Bool, editing: Bool = false, dreaming: Bool = false) {
             view.configure(OrbitCanvas(
                 stream: stream, items: items, seat: .zero, editing: editing, reduced: true, dark: dark,
-                english: dark, dreaming: dreaming, inspect: { opened = $0 }, highlight: { _ in }))
+                english: dark, dreaming: dreaming, style: style, inspect: { opened = $0 }, highlight: { _ in }))
         }
         func key(_ characters: String, _ code: UInt16) {
             view.keyDown(with: NSEvent.keyEvent(
@@ -108,7 +109,7 @@ import AppKit
 
     @MainActor static func main() throws {
         checkRibbon()
-        checkTargets()
+        for style in OddotStyle.allCases { checkTargets(style: style) }
         precondition(UpdateFlight.dreamCount==20)
         for size in [CGSize(width:720,height:560),CGSize(width:1100,height:760),CGSize(width:1440,height:900)] {
             var dispersed=false

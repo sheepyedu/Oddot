@@ -324,6 +324,8 @@ enum DreamDeltaReader {
 
     static let lowSignalSources: Set<String> = [
         "usage", "apple-weather", "amap-maps", "caiyun-weather", "mcdonalds", "variflight", "rollinggo-hotel", "rail-12306",
+        "didi-ride", "luckin-coffee", "kuaidi100", "eastmoney", "futu-cloud", "qichacha", "tianyancha",
+        "aqara-home", "hellobike-hitch", "ctrip-wendao", "qweather", "zhihu-open", "home-assistant", "finance-local", "webdav-drives",
     ]
 
     static func unreadHighSignalDeltas(file: URL, readRefs: Set<String>) throws -> (
@@ -387,7 +389,7 @@ enum DreamDeltaReader {
                        min(CASE WHEN is_delta=1 THEN n END) AS first_n,
                        max(CASE WHEN is_delta=1 THEN n END) AS last_n
                 FROM event
-                WHERE source NOT IN ('usage', 'apple-weather', 'amap-maps', 'caiyun-weather', 'mcdonalds', 'variflight', 'rollinggo-hotel', 'rail-12306')
+                WHERE source NOT IN ('usage', 'apple-weather', 'amap-maps', 'caiyun-weather', 'mcdonalds', 'variflight', 'rollinggo-hotel', 'rail-12306', 'didi-ride', 'luckin-coffee', 'kuaidi100', 'eastmoney', 'futu-cloud', 'qichacha', 'tianyancha', 'aqara-home', 'hellobike-hitch', 'ctrip-wendao', 'qweather', 'zhihu-open', 'home-assistant', 'finance-local', 'webdav-drives')
                 GROUP BY topic
                 HAVING delta_cnt > 0
                 ORDER BY delta_cnt DESC, pre_cnt DESC

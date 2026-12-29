@@ -406,7 +406,7 @@ LOCAL_SYNC_ERRORS = frozenset({
     "usage_permission", "usage_missing", "usage_busy", "usage_schema",
     "usage_db_unavailable", "usage_damaged", "local_cache_busy",
     "local_cache_unavailable", "local_cache_full", "calendar_not_determined",
-    "calendar_write_only", "calendar_denied", "calendar_restricted",
+    "calendar_write_only", "calendar_denied", "calendar_restricted", "reader_signature_invalid",
     "calendar_unavailable", "narrow_window", "sync_superseded",
 })
 

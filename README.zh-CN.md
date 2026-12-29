@@ -17,6 +17,7 @@ https://github.com/user-attachments/assets/486eb94e-c040-49df-b2c4-cbd6abea0b8c
 </p>
 
 <p align="center">
+  <a href="https://syhy.work/oddot/"><strong>下载 Mac 版</strong></a> ·
   <a href="#安装奇异点"><strong>安装指南</strong></a> ·
   <a href="#核心亮点">核心亮点</a> ·
   <a href="#多端协作">多端协作</a> ·
@@ -60,7 +61,7 @@ https://github.com/user-attachments/assets/486eb94e-c040-49df-b2c4-cbd6abea0b8c
 
 | 平台 | 可以做什么 | 开始使用 |
 | :--- | :--- | :--- |
-| [Mac](macOS/) | 维护本地索引和记忆，运行对话与 Work，管理已配对设备的权限。 | [安装、权限与配对](macOS/RELEASE-1.03.md) |
+| [Mac](macOS/) | 维护本地索引和记忆，运行对话与 Work，管理已配对设备的权限。 | [安装、权限与配对](macOS/RELEASE-0.10.md) |
 | [iPhone](ios/) | 查看记忆、聊天、更新待办或跟进 Work。远程操作需要 Mac 保持唤醒并联网。 | [扫码配对与缓存](ios/RELEASE-1.03.md) |
 | [Apple Watch](watchOS/) | 用奇异点 Pulse 录音、勾选待办。手表与 Mac 通过同一 Apple 账号的 iCloud 云盘同步。 | [录音、待办与小组件](watchOS/RELEASE-1.03.md) |
 | [Relay](relay/) | 在自己的服务器上部署中继，让手机在外网连接 Mac。也可以配置局域网直连。 | [部署中继与推送](relay/RELEASE-1.03.md) |
@@ -225,7 +226,11 @@ iPhone 和 Apple Watch 的模拟器包只能在模拟器中运行。真机需要
 
 ## 安装奇异点
 
-可从 [Oddot 仓库](https://github.com/sheepyedu/Oddot) 获取源码，按[下方步骤构建](#从源码构建)。已有安装包时，请先按 [Mac 安装说明](macOS/RELEASE-1.03.md) 核对来源、SHA-256 和签名。本地构建采用临时签名，未经 Apple 公证。
+[下载奇异点 0.10](https://syhy.work/oddot/) · [Codex 版](https://syhy.work/oddot/stable/Oddot-1.zip) · [DeepSeek 版](https://syhy.work/oddot/deepseek/stable/Oddot-DeepSeek-1.zip)
+
+两个版本分别从构建 1 开始。使用较高构建号的测试版用户，请手动替换对应版本一次，保留原文件名和资料目录。
+
+可从 [Oddot 仓库](https://github.com/sheepyedu/Oddot) 获取源码，按[下方步骤构建](#从源码构建)。已有安装包时，请先按 [Mac 安装说明](macOS/RELEASE-0.10.md) 核对来源、SHA-256 和签名。本地构建采用临时签名，未经 Apple 公证。
 
 如果已在使用奇异点，请在替换应用前保存草稿，等 Work 和同步完成后暂停定时任务，退出应用，并按[备份与回退清单](docs/UPGRADE.zh-CN.md)备份完整资料目录。
 
@@ -256,7 +261,7 @@ CONFIGURATION=Release ./macOS/build.sh
 
 上面的命令默认使用 Codex，输出到 `macOS/.build/Derived/Build/Products/Release/Oddot.app`。需要「模型与 API」入口时，运行 `ODDOT_EDITION=deepseek CONFIGURATION=Release ./macOS/build.sh`，产物位于 `macOS/.build/Derived-deepseek/Build/Products/Release/`。显式指定 `ODDOT_EDITION=codex` 时，输出目录使用 `Derived-codex`。每次 Release 构建都会验证应用签名和内嵌运行环境。
 
-如需一次打包两种配置，运行 `bash macOS/Tools/build-editions.sh`。`dist/codex/` 和 `dist/deepseek/` 各自包含应用、ZIP 和对应的 SHA-256 校验文件。复制到应用程序目录前，请先阅读 [Mac 安装说明](macOS/RELEASE-1.03.md)。
+如需一次打包两种配置，运行 `bash macOS/Tools/build-editions.sh`。`dist/codex/` 和 `dist/deepseek/` 各自包含应用、ZIP 和对应的 SHA-256 校验文件。复制到应用程序目录前，请先阅读 [Mac 安装说明](macOS/RELEASE-0.10.md)。
 
 <details>
 <summary><strong>离线检查与源码入口</strong></summary>
@@ -297,4 +302,4 @@ export ODDOT_SANDBOX_SIGNING=adhoc
 
 奇异点以 [MIT 许可证](LICENSE) 开源。随附的第三方软件保留各自许可条款，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-[Oddot 仓库](https://github.com/sheepyedu/Oddot) · [Mac 安装说明](macOS/RELEASE-1.03.md) · [升级清单](docs/UPGRADE.zh-CN.md) · [English](README.md)
+[Oddot 仓库](https://github.com/sheepyedu/Oddot) · [Mac 安装说明](macOS/RELEASE-0.10.md) · [升级清单](docs/UPGRADE.zh-CN.md) · [English](README.md)

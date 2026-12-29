@@ -127,7 +127,7 @@ import SwiftUI
             try await render(DreamDesk(), "dream")
             try await render(
                 VStack(spacing: 0) {
-                    TopBar().frame(height: 66)
+                    TopBar().frame(height: TopBar.height)
                     DreamDesk()
                 }, "header")
             app.firstDream = DreamSetup(stage: .authorized, days: 30, chosenAt: day)
@@ -149,7 +149,7 @@ import SwiftUI
             app.mode = .dream
             try await render(
                 VStack(spacing: 0) {
-                    TopBar().frame(height: 66)
+                    TopBar().frame(height: TopBar.height)
                     DreamDesk()
                 }, "dream-compact")
             app.collapsed = false

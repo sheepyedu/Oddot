@@ -24,6 +24,19 @@ SCOPES = (
 )
 
 
+# A permanent refusal only applies to the credential which received it. Never
+# include provider error bodies or identifiers in sync state or UI results.
+TERMINAL = frozenset(
+    {
+        "feishu_refresh_revoked",
+        "feishu_refresh_expired",
+        "feishu_reauth_required",
+        "feishu_client_invalid",
+    }
+)
+SYNC_AUTH_ERRORS = TERMINAL | {"feishu_token_error", "feishu_oauth_network"}
+
+
 class Problem(Exception):
     """Safe operational error. Never include credentials or response bodies."""
 

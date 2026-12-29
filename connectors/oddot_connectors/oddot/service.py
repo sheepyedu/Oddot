@@ -3,6 +3,8 @@
 import json
 import os
 import plistlib
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,12 +49,16 @@ def archive(path):
         )
 
 
-def verify(path):
+class ReaderSignatureError(RuntimeError):
+    """Never expose a codesign diagnostic or an installation path to the UI."""
+
+
+def _signed(path, strict="--strict"):
     subprocess.run(
         [
             "/usr/bin/codesign",
             "--verify",
-            "--strict",
+            strict,
             "-R",
             f'=identifier "{BUNDLE}"',
             path,
@@ -60,6 +66,141 @@ def verify(path):
         check=True,
         capture_output=True,
     )
+
+
+def _finder_attribute(path, name, limit):
+    # macOS Python does not expose os.getxattr. Do not follow the icon file
+    # if Finder or another process races this read (XATTR_NOFOLLOW = 1).
+    import ctypes
+
+    read = ctypes.CDLL(None).getxattr
+    read.restype = ctypes.c_ssize_t
+    read.argtypes = (
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_uint32,
+        ctypes.c_int,
+    )
+    size = read(os.fsencode(path), name, None, 0, 0, 1)
+    if not 0 < size <= limit:
+        raise ValueError
+    data = ctypes.create_string_buffer(size)
+    if read(os.fsencode(path), name, data, size, 0, 1) != size:
+        raise ValueError
+    return data.raw
+
+
+def _icons(data):
+    # Match OddotStyleIconManager.representations: Finder can reorder chunks
+    # and omit iconutil's info record. All image bytes must still match.
+    kind, length = struct.unpack_from(">4sI", data)
+    if kind != b"icns" or length != len(data):
+        raise ValueError
+    offset = 8
+    images = {}
+    while offset < length:
+        kind, size = struct.unpack_from(">4sI", data, offset)
+        if size <= 8 or offset + size > length or kind in images or len(images) >= 64:
+            raise ValueError
+        if kind != b"info":
+            images[kind] = data[offset + 8 : offset + size]
+        offset += size
+    if not images:
+        raise ValueError
+    return images
+
+
+def _managed_icon(bundle):
+    icon = bundle / "Icon\r"
+    entry = icon.lstat()
+    if not stat.S_ISREG(entry.st_mode) or entry.st_size or entry.st_nlink != 1:
+        raise ValueError
+    if set(os.listdir(bundle)) != {"Contents", "Icon\r"}:
+        raise ValueError
+    # Only the custom-icon and invisible-file bits set by NSWorkspace.
+    for path, flag in ((bundle, 4), (icon, 64)):
+        info = _finder_attribute(path, b"com.apple.FinderInfo", 32)
+        if info != bytes(8) + bytes([flag]) + bytes(23):
+            raise ValueError
+    limit = 8 * 1024 * 1024
+    fork = _finder_attribute(icon, b"com.apple.ResourceFork", limit)
+    start, index, size, index_size = struct.unpack_from(">IIII", fork)
+    if (
+        start < 16
+        or size < 12
+        or start + size != index
+        or index + index_size != len(fork)
+    ):
+        raise ValueError
+    if struct.unpack_from(">I", fork, start)[0] != size - 4:
+        raise ValueError
+    images = _icons(fork[start + 4 : index])
+    styles = bundle / "Contents/Resources/Styles"
+    for style in ("Flow", "Aizuri"):
+        asset = styles / style / "Oddot.icns"
+        if (
+            asset.resolve() != asset
+            or not asset.is_file()
+            or asset.stat().st_size > limit
+        ):
+            continue
+        if _icons(asset.read_bytes()) == images:
+            return
+    raise ValueError
+
+
+def _bundle_stamp(bundle):
+    result = []
+    for name in (
+        ".",
+        "Contents",
+        "Contents/Info.plist",
+        "Contents/MacOS",
+        "Contents/MacOS/Oddot",
+        "Contents/_CodeSignature/CodeResources",
+        "Icon\r",
+    ):
+        item = (bundle / name).lstat()
+        if stat.S_ISLNK(item.st_mode):
+            raise ValueError
+        result.append((item.st_dev, item.st_ino, item.st_ctime_ns, item.st_size))
+    return result
+
+
+def _verify_styled(bundle):
+    if sys.platform != "darwin" or bundle.is_symlink():
+        raise ValueError
+    bundle = bundle.resolve(strict=True)
+    before = _bundle_stamp(bundle)
+    _managed_icon(bundle)
+    # A Finder icon is sideband data *outside* Contents. Check identity,
+    # resources and symlinks on the live app and run the complete strict
+    # check against an untouched, private APFS clone of the sealed tree.
+    # Preserve nested xattrs and links. Never launch the temporary copy.
+    _signed(bundle, "--strict=symlinks")
+    with tempfile.TemporaryDirectory(prefix="OddotVerify-") as tmp:
+        clone = Path(tmp) / "Oddot.app"
+        clone.mkdir(mode=0o700)
+        subprocess.run(
+            ["/bin/cp", "-cRp", bundle / "Contents", clone],
+            check=True,
+            capture_output=True,
+        )
+        _signed(clone)
+    if _bundle_stamp(bundle) != before:
+        raise ValueError
+
+
+def verify(path):
+    try:
+        try:
+            _signed(path)
+        except subprocess.CalledProcessError:
+            _verify_styled(Path(path))
+    except (OSError, ValueError, struct.error, subprocess.CalledProcessError):
+        raise ReaderSignatureError("reader_signature_invalid") from None
 
 
 def build(path=APP):

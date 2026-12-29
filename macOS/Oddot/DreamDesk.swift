@@ -34,7 +34,8 @@ struct DreamDesk: View {
         day.formatted(Date.FormatStyle().month(.wide).day().weekday(.wide).locale(app.locale))
     }
     private var status: String {
-        if let choice = app.firstDream, choice.stage != .authorized { return t("尚未首次追溯", "First pass not started") }
+        if app.needsFirstDream { return t("尚未首次追溯", "First pass not started") }
+        if app.needsDreamConfirmation { return t("已完成首次整理 · 待确认增量整理", "First pass complete · Confirm to resume") }
         if runtime.paused { return t("已暂停", "Paused") }
         if runtime.running != nil, let progress = runtime.displayProgress {
             return progress.summaryText(app.english)
@@ -175,7 +176,7 @@ struct DreamDesk: View {
         selectedFocus = value
         runtime.markRead(value.id, app: app)
     }
-    private var requiresSetup: Bool { app.firstDream.map { $0.stage != .authorized } == true }
+    private var requiresSetup: Bool { app.needsDreamConfirmation }
     private var resuming: Bool {
         h.retry != nil || runtime.issue == "attempt_limit" || runtime.issue == "authorization"
     }
@@ -225,7 +226,7 @@ struct DreamDesk: View {
                 Spacer()
                 Button(resuming ? t("检查并继续", "Check & resume") : t("立即整理", "Run now")) {
                     setup = false
-                    if app.firstDream.map({ $0.stage != .authorized }) == true {
+                    if app.needsDreamConfirmation {
                         app.returnToFirstDream()
                     } else {
                         runtime.runNow(app: app, memories: memories)

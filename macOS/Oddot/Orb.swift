@@ -81,6 +81,9 @@ enum Aizuri {
 /// Draw the tiles to their gutter centerlines to avoid subpixel cracks.
 enum AizuriPlate {
     static let side: CGFloat = 1024
+    // The Flow ICNS has a centred 844-unit tile on a 1024-unit canvas.
+    // Apply this margin only to macOS app icons, never to inline marks or iOS.
+    static let macIconInset: CGFloat = (side - 844) / 2
     private static let tiles = [Aizuri.Ink.pale, Aizuri.Ink.celadon, Aizuri.Ink.azurite, Aizuri.Ink.indigo]
 
     // Each corner is a cubic shoulder, a true circular arc, and its reflected shoulder.

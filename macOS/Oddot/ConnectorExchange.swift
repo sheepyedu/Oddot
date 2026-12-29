@@ -182,19 +182,9 @@ private final class NoExchangeRedirect:NSObject,URLSessionTaskDelegate {
 }
 
 struct ConnectorExchange:View {
-    @AppStorage(ConnectorMarket.preference) private var market: ConnectorMarket = .oddot
-    let open: (ConnectorInfo) -> Void
-
-    var body: some View {
-        // Each market owns its requests, confirmations and rows. An older response
-        // cannot replace the newly selected index, even after switching back.
-        MarketContent(market: market, select: { market = $0 }, open: open).id(market)
-    }
-}
-
-private struct MarketContent: View {
-    let market: ConnectorMarket
-    let select: (ConnectorMarket) -> Void
+    // Former catalog records remain readable on disk. The retired endpoint
+    // must never be selected by a saved preference or a retry.
+    private let market = ConnectorMarket.oddot
     @EnvironmentObject private var app:OddotStore
     @ObservedObject private var hub=ConnectorHub.shared
     @AppStorage(ExchangePackage.retryKey) private var retry=ExchangePackage.retryDefault
@@ -218,20 +208,12 @@ private struct MarketContent: View {
     var body:some View {
         VStack(alignment:.leading,spacing:12){
             HStack {
-                Picker(app.t("连接器市场","Connector catalog"), selection: Binding(get: { market }, set: select)) {
-                    Text(app.t("奇异点市场","Oddot")).tag(ConnectorMarket.oddot)
-                    Text(app.t("旧版市场","Legacy")).tag(ConnectorMarket.legacy)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 212)
-                    .accessibilityIdentifier("connectors.market").disabled(downloading)
+                Text(app.t("奇异点市场", "Oddot catalog")).font(.headline)
+                    .accessibilityIdentifier("connectors.market")
                 Spacer()
                 Link(app.t("浏览网站","Open website"),destination:market.base)
                 Button(app.t("刷新","Refresh"),systemImage:"arrow.clockwise"){Task{await refresh()}}
                     .disabled(waiting || downloading)
-            }
-            if market == .legacy {
-                Text(app.t("旧版市场仅供浏览和下载。切换市场会保留现有连接，提交模板请切回奇异点市场。",
-                           "Browse and download from the legacy catalog. Existing connections stay in place. Switch to Oddot to submit templates."))
-                    .font(.callout).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
             }
             Text(app.t("已连接","Connected")).font(.headline)
             if !hub.items.contains(where:\.connected) {
@@ -244,9 +226,7 @@ private struct MarketContent: View {
                     Button(item.title(app.english)){open(item)}.buttonStyle(.plain)
                     if item.thirdParty { ThirdPartyMark() }
                     Spacer()
-                    if market == .oddot {
-                        Button(app.t("分享","Share"),systemImage:"square.and.arrow.up"){share=item}
-                    }
+                    Button(app.t("分享","Share"),systemImage:"square.and.arrow.up"){share=item}
                 }.padding(.horizontal,12).frame(height:44).printSurface(Aizuri.field, radius: 7)
             }
             Text(app.t("其他连接器","Other connectors")).font(.headline).padding(.top,8)
@@ -254,12 +234,8 @@ private struct MarketContent: View {
             Toggle(app.t("公开目录或下载超时时，允许直连网站重试一次","Allow one direct retry if public catalog or download requests time out"),isOn:$retry).font(.caption)
             if waiting || downloading {ProgressView().controlSize(.small)}
             if issue == .catalog {
-                HStack {
-                    Text(app.t("当前市场暂时不可用。","This catalog is unavailable.")).foregroundStyle(Aizuri.warning)
-                    Button(market == .oddot ? app.t("切换到旧版市场","Switch to Legacy") : app.t("切换到奇异点市场","Switch to Oddot")) {
-                        select(market == .oddot ? .legacy : .oddot)
-                    }
-                }
+                Text(app.t("连接器目录暂时不可用，请稍后点「刷新」。","The catalog is temporarily unavailable. Try Refresh again later."))
+                    .foregroundStyle(Aizuri.warning)
             } else if issue == .download {
                 Text(app.t("下载或校验失败，请刷新目录后重试。","Download or verification failed. Refresh the catalog and try again."))
                     .foregroundStyle(Aizuri.warning)
@@ -273,7 +249,7 @@ private struct MarketContent: View {
                     }
                     Spacer()
                     if let url = entry.kitURL(in: market) {
-                        Link(app.t("完整包","Full kit"),destination:url)
+                        Link(app.t("指南包","Guide ZIP"),destination:url)
                     }
                     if let saved=hub.items.first(where:{$0.id==entry.installedID}) {
                         Button(app.t("打开","Open")){open(saved)}

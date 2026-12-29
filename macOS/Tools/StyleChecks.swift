@@ -114,15 +114,42 @@ private struct PaintProbe: View {
     }
 
     static func icons(_ out: URL, standalone: Bool) throws {
+        func checkMargins(_ cg: CGImage) {
+            let bitmap = NSBitmapImageRep(cgImage: cg)
+            let side = cg.width
+            precondition(side == cg.height)
+            let expected = CGFloat(side) * 90 / 1024
+            for vertical in [false, true] {
+                let span = (0..<side).filter { index in
+                    let pixel = bitmap.colorAt(x: vertical ? side / 2 : index, y: vertical ? index : side / 2)
+                    return (pixel?.alphaComponent ?? 0) > 0.5
+                }
+                guard let first = span.first, let last = span.last else { preconditionFailure("Empty icon") }
+                for edge in [first, side - 1 - last] {
+                    precondition(abs(CGFloat(edge) - expected) <= 1, "Incorrect Dock inset at \(side) px")
+                }
+            }
+        }
         var images = Set<Data>()
         for style in OddotStyle.allCases {
             let url = Bundle.main.url(forResource: "Oddot", withExtension: "icns", subdirectory: style.palette.iconDirectory)
             precondition((url == nil) == standalone, "Unexpected resource path for \(style)")
+            if let url {
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw CocoaError(.fileReadCorruptFile) }
+                var sizes = Set<Int>()
+                for index in 0..<CGImageSourceGetCount(source) {
+                    guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { throw CocoaError(.fileReadCorruptFile) }
+                    checkMargins(image)
+                    sizes.insert(image.width)
+                }
+                precondition(sizes == [16, 32, 64, 128, 256, 512, 1024])
+            }
             let icon = OddotStyleIconManager.previewImage(for: style)
             precondition(icon.isValid && icon.size.width > 0 && !icon.representations.isEmpty)
             var rect = CGRect(x: 0, y: 0, width: 512, height: 512)
             guard let cg = icon.cgImage(forProposedRect: &rect, context: nil, hints: nil)
             else { throw CocoaError(.fileReadCorruptFile) }
+            checkMargins(cg)
             let pixels = NSBitmapImageRep(cgImage: cg)
             var colors = Set<String>()
             for y in 1..<16 {

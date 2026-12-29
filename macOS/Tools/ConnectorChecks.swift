@@ -285,6 +285,26 @@ import SQLite3
         }
         precondition(ConnectorReadFailure.receipt(Data(#"{"error":"usage_permission /private/path"}"#.utf8), for:"usage") == nil)
         precondition(ConnectorReadFailure.receipt(Data(repeating:0,count:4097), for:"usage") == nil)
+        for id in ["feishu", "account-feishu-2"] {
+            precondition(ConnectorReadFailure.supports(id))
+            let saved = SetupRequest(source:id,operation:"feishu_reauthorize",account:"unused",secret:"unused",selected:["unused"]).wireRequest()
+            precondition(saved.source == "feishu" && saved.account.isEmpty && saved.secret.isEmpty && saved.selected.isEmpty)
+            let renewal = Data(#"{"errors":["feishu_oauth_network","feishu_refresh_revoked"]}"#.utf8)
+            precondition(ConnectorReadFailure.receipt(renewal, for:id) == .feishuRevoked)
+            precondition(ConnectorReadFailure.receipt(renewal, for:"calendar") == nil)
+            precondition(ConnectorReadFailure.classify("feishu_refresh_revoked /private/path", for:id) == nil)
+            precondition(ConnectorReadFailure.fromStatus(["errors":["primary":"feishu_refresh_expired"]],for:id) == .feishuExpired)
+            for code in ["feishu_refresh_revoked", "feishu_refresh_expired", "feishu_reauth_required", "feishu_client_invalid",
+                         "feishu_oauth_network", "feishu_oauth_busy", "feishu_oauth_code_invalid", "feishu_token_error"] {
+                let reason = ConnectorReadFailure.classify(code,for:id)!
+                precondition(reason.requiresFeishuAuthorization == ["feishu_refresh_revoked", "feishu_refresh_expired", "feishu_reauth_required", "feishu_client_invalid"].contains(code))
+                precondition(reason.settingsURL == nil)
+                precondition(reason.hint("",english:true) != reason.hint("",english:false))
+            }
+        }
+        precondition(ConnectorReadFailure.classify("reader_signature_invalid", for:"calendar") == .readerSignature)
+        precondition(ConnectorReadFailure.readerSignature.settingsURL == nil)
+        precondition(ConnectorReadFailure.classify("calendar_denied", for:"calendar")?.settingsURL != nil)
         let fixture = localRoot.appendingPathComponent("connectors/records.sqlite3")
         try fm.createDirectory(at:fixture.deletingLastPathComponent(),withIntermediateDirectories:true)
         func seed(_ sql: String) {
@@ -325,6 +345,34 @@ import SQLite3
         precondition(!usageInfo().issue && localHub.failureHint(for:usageInfo(),english:true) == nil)
         precondition(localHub.errorSettingsURL(for:"usage") == nil)
         print("PASS: detached local error codes, redaction, settings links, transient retry eligibility and disk fallback")
+
+        let feishuFolder = localRoot.appendingPathComponent("feishu")
+        try fm.createDirectory(at:feishuFolder,withIntermediateDirectories:true)
+        try Data("{}".utf8).write(to:feishuFolder.appendingPathComponent("settings.json"))
+        try Data().write(to:feishuFolder.appendingPathComponent("use-token"))
+        try Data(#"{"time":9,"errors":["feishu_refresh_revoked"]}"#.utf8)
+            .write(to:feishuFolder.appendingPathComponent("status.json"))
+        try Data(#"{"time":10,"sources":{"feishu":{"ok":false,"error":"feishu_refresh_revoked"}}}"#.utf8)
+            .write(to:localRoot.appendingPathComponent("oddot/background.json"))
+        func feishuInfo() -> ConnectorInfo {
+            ConnectorBridge.inspect(root:localRoot).first { $0.id == "feishu" }!
+        }
+        precondition(feishuInfo().readFailure == .feishuRevoked)
+        try fm.removeItem(at:feishuFolder.appendingPathComponent("status.json"))
+        try Data(#"{"time":11.5}"#.utf8).write(to:feishuFolder.appendingPathComponent("oauth-success.json"))
+        let reauthorized = feishuInfo()
+        precondition(reauthorized.connected && !reauthorized.issue && reauthorized.lastSync == nil)
+        try Data(#"{"time":13,"errors":["feishu_oauth_network"]}"#.utf8)
+            .write(to:feishuFolder.appendingPathComponent("status.json"))
+        precondition(feishuInfo().readFailure == .feishuNetwork)
+        try Data(#"{"time":14,"errors":[]}"#.utf8).write(to:feishuFolder.appendingPathComponent("status.json"))
+        precondition(!feishuInfo().issue && feishuInfo().lastSync == Date(timeIntervalSince1970:14))
+        let fence = feishuFolder.appendingPathComponent("oauth-error.json")
+        try Data(#"{"error":"feishu_refresh_expired","expires":14}"#.utf8).write(to:fence)
+        precondition(feishuInfo().readFailure == .feishuExpired && feishuInfo().issue)
+        try fm.removeItem(at:fence)
+        precondition(!feishuInfo().issue)
+        print("PASS: Feishu receipt arrays, independent reauthorization and subsequent failure/recovery")
 
         let browserFolder = localRoot.appendingPathComponent("browser")
         try fm.createDirectory(at:browserFolder,withIntermediateDirectories:true)

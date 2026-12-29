@@ -147,7 +147,7 @@ struct DreamImports: Sendable {
 
     func runNow(app: OddotStore, memories: MemoryStore) {
         guard app.homeProviderReady else { app.openHomeProviderSetup(); return }
-        if app.needsFirstDream { app.returnToFirstDream(); return }
+        if app.needsDreamConfirmation { app.returnToFirstDream(); return }
         guard app.homeAccess == .full else {
             app.flash(app.t("请先在首页允许完全访问。", "Allow Full Access on Home first."))
             return
@@ -461,12 +461,14 @@ struct DreamImports: Sendable {
                     app.firstRunning = true
                 }
             }
-            if manual || newImport || history.retry != nil {
-                _ = try engine.command("dream_first", args: [:], app: app, memories: memories)
-            } else {
-                engine.startIfReady(app: app, memories: memories)
+            if !wasInitialized {
+                if manual || newImport || history.retry != nil {
+                    _ = try engine.command("dream_first", args: [:], app: app, memories: memories)
+                } else {
+                    engine.startIfReady(app: app, memories: memories)
+                }
+                await engine.job?.value
             }
-            await engine.job?.value
             try Task.checkCancellation()
             let result = try engine.command("dream_status", args: [:], app: app, memories: memories)
             guard result["status"] as? String == "completed" else {

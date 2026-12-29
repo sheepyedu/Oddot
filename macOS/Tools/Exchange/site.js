@@ -9,7 +9,7 @@ async function refresh(){
       element.textContent=text
       item.append(element)
     }
-    for (const [ext,caption] of [['zip','下载完整包 ↓'],['json','导入文件 ↓']]){
+    for (const [ext,caption] of [['zip','下载指南包 ↓'],['json','下载 JSON ↓']]){
       if (ext === 'zip' && entry.hasKit === false) continue
       const link=document.createElement('a')
       link.href='packages/'+encodeURIComponent(entry.id)+'.'+ext
