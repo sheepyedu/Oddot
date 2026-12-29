@@ -38,7 +38,7 @@ Oddot turns commitments from email, meetings and chats into to-dos. Check the so
 </p>
 
 > [!IMPORTANT]
-> **The Mac app requires Apple silicon and macOS 26 or later.** Check your client and model settings before you start. To use Codex for Home chat, Dreaming and automation, install Codex CLI and sign in. Model and audio access depend on your account.
+> **The Mac app requires Apple silicon and macOS 26 or later.** For Home and Dreaming, install the Claude Code CLI if Settings includes **Model & API**. Otherwise install the Codex CLI and sign in. See [installation and model setup](#install-oddot) before connecting personal data.
 
 ## Why Oddot
 
@@ -231,9 +231,16 @@ With automatic reviews enabled, daily briefs are scheduled for 10 PM and weekly 
 Get the source from the [Oddot repository](https://github.com/sheepyedu/Oddot) and [build it locally](#build-from-source). If you already have an app archive, follow the [Mac installation notes](macOS/RELEASE-1.03.md) to verify its origin, SHA-256 checksum and signature. Local builds use ad hoc signing and have no Apple notarization.
 
 1. **Back up before upgrading.** Save drafts, let active work and sync finish, pause scheduled jobs and quit the old app. Back up its entire data folder. See the [upgrade and rollback checklist (中文)](docs/UPGRADE.zh-CN.md).
-2. **Install the app.** Move `Oddot.app` into Applications. On first upgrade, Oddot can copy local history from the same Mac and user account. It leaves the original folder in place and won’t automatically merge two existing data sets.
-3. **Get started.** Check your model settings and sign-in. If you upgraded, check memories, chats and Work history before restoring permissions, scheduled jobs and device pairings.
+2. **Install the app.** Extract each archive into its own folder. Both contain `Oddot.app`. To use both configurations, rename one in Finder (for example, `Oddot Work.app`) before moving them into `~/Applications`. Keep the `.app` extension and decline any prompt to replace the other app. Each configuration has its own data and permissions. A second copy of the same configuration still uses the same profile.
+3. **Set up Home.** Follow the matching instructions below. Send a short message without personal data to verify the connection. For an upgrade, check your memories, chats and Work history before restoring permissions, schedules and pairings.
 4. **Start Dreaming.** Add and sync a familiar source in **Connectors → Available**. Review the selected records. The first pass requires **Full access** in Home and can send excerpts to the configured model. Confirm the sources when you’re ready.
+
+### Choose the Home model
+
+- **Settings → Model & API is available.** Install the Claude Code CLI (`claude`). Choose **Add profile** or **Import local** to read a profile from DSH, Claude Code, Codex or environment variables. Verify the provider’s endpoint and model, enter the API key if needed and choose the matching protocol (Anthropic Messages, OpenAI Responses or OpenAI Chat Completions). **Test connection** sends a short request that may incur charges. Save and activate the profile. Keys are stored in Keychain. The recommended default is DeepSeek 1214 (`deepseek-v4-1-flash-261214`). Home stays on the selected model until you change it here. Work can use a different model.
+- **Settings has no Model & API tab.** Install the Codex CLI (`codex`), sign in and check that your account can access your chosen model. Audio features may require separate permissions.
+
+If you use both configurations, pair each one separately with your iPhone. Match the last eight hex digits in the invitation name to the first four bytes of the displayed fingerprint. The current Watch app reads to-dos from the default iCloud folder only. The separate channel is off by default and requires a compatible Watch client.
 
 ## Build from source
 
@@ -247,7 +254,9 @@ brew install uv zstd
 CONFIGURATION=Release ./macOS/build.sh
 ```
 
-The default output is `macOS/.build/Derived/Build/Products/Release/Oddot.app`. The build script verifies the app signature and embedded runtime.
+The command above uses Codex and writes `macOS/.build/Derived/Build/Products/Release/Oddot.app`. For the **Model & API** setup, run `ODDOT_EDITION=deepseek CONFIGURATION=Release ./macOS/build.sh`. Its output is under `macOS/.build/Derived-deepseek/Build/Products/Release/`. An explicit `ODDOT_EDITION=codex` uses `Derived-codex`. Each Release build verifies the app signature and embedded runtime.
+
+To package both, run `bash macOS/Tools/build-editions.sh`. The separate folders `dist/codex/` and `dist/deepseek/` each contain the app, a ZIP and the matching SHA-256 file. Follow the [Mac installation notes](macOS/RELEASE-1.03.md) before copying an app.
 
 <details>
 <summary><strong>Run offline checks and explore the source</strong></summary>
@@ -257,9 +266,9 @@ After preparing the Python dependencies above, run `./check` at the repository r
 | Command | Coverage |
 | :--- | :--- |
 | `./check python` | Connectors, write retries, setup guides, remote protocol and mobile relay. |
-| `./check swift` | Update signatures, native sources, linked tasks, transaction recovery, Dreaming 2.0, privacy filters and the mobile gateway. |
+| `./check swift` | Both connector lists, styles, model providers, profile and Watch isolation, update signatures, native sources, linked tasks, recovery, Dreaming, filters and the mobile gateway. |
 | `./check gui` | Conversation search, first-use tour and reopening a to-do across processes. Requires a logged-in macOS desktop. |
-| `./check build` | Temporary Debug build, signature, embedded Python, remote collaboration, media and voice. |
+| `./check build` | Both Debug apps, signatures, embedded runtime dependencies, simultaneous MCP sessions, remote collaboration, media, voice and Watch. |
 
 | Area | Entry points |
 | :--- | :--- |

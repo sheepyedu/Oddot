@@ -897,7 +897,7 @@ else {
     show()
     if (extra?.path && extra.path !== process.execPath && win && !sandbox) {
       const en = store?.prefs().lang === 'en'
-      dialog.showMessageBox(win, { type: 'info', title: 'Oddot · Windows R9',
+      dialog.showMessageBox(win, { type: 'info', title: 'Oddot · Windows ' + app.getVersion(),
         message: en ? 'Oddot is already running from another folder.' : '奇异点已从另一个目录启动。',
         detail: (en ? 'Running from ' : '当前运行位置 ') + process.execPath +
           (en ? '\nQuit Oddot before switching versions.' : '\n切换版本前请先完全退出当前奇异点。') })

@@ -6,13 +6,18 @@ const hash = (bytes) => crypto.hash('sha256', bytes, 'hex')
 const check = (ok, code = 'format') => {
   if (!ok) throw Error(code)
 }
-const hub = 'https://syhy.work/jarvis-connectors/'
+const catalogs = Object.freeze({
+  oddot: Object.freeze({ base: 'https://syhy.work/oddot-connectors/', format: 'oddot.connector.v1', readOnly: false }),
+  legacy: Object.freeze({ base: 'https://syhy.work/jarvis-connectors/', format: 'jarvis.connector.v1', readOnly: true }),
+})
+const hub = catalogs.oddot.base
+// Reviewed pins from macOS/Oddot/SourceDigests.swift. Legacy downloads never use these pins.
 const digests = {
-  'google-workspace': 'fd510099d1cdd56d28c5c086a8e34ac12e128d34fbc087c5621486d76ff84697',
-  'ms-teams': '2d36db8066962f967710dd7eb71605db1e575e826a5a3c53b2f51badc87b89bf',
-  linear: '2062fad000d61f1a9e27b061540528a0605c3b22439cd7ce897e02472c14ef31',
-  slack: 'c465d3d4d768b4c9f6a283ef545baaf6f18f298fddbb2e80da2ec778adbe55e1',
-  'wechat-export': '9fc70be121e11d9b5f6c38a03c2f78be8cc8a7e76f89b333cbda7eef9658a44f',
+  'google-workspace': 'c4423aa339b04099ba11ecad4a335057ae48bab8e071b80659bea59056610c3a',
+  'ms-teams': '83b11ecfc49e5d7a6e4543357a171ba4079a57e9e8558b3a5458291357569898',
+  linear: 'f6be178014c585c70a63b500f5d8d6664fb1676e920fc45a25d032ecb074f690',
+  slack: '9204147c35dbefa1b12019c36c605a7f11e63373f66092cfcd54a835bc1956c4',
+  'wechat-export': '7929eda5dff8bb186495b9b83b36a56bbbd5ec2c5ba33ab171d3ff5152b19bb2',
 }
 const publicKey = crypto.createPublicKey({
   type: 'spki',
@@ -116,8 +121,12 @@ async function snapshot(file, provider) {
     records: data.records.map((r, i) => ({ id: String(i), updated: when, title: r.title, body: r.summary })),
   }
 }
-async function transfer(resource, body) {
-  const response = await fetch(new URL(resource, hub), {
+async function transfer(catalog, resource, body) {
+  check(Object.hasOwn(catalogs, catalog), 'catalog')
+  const { base, readOnly } = catalogs[catalog]
+  if (body) check(!readOnly && resource === 'share', 'read_only')
+  else check(resource === 'index.json' || /^packages\/[a-z0-9-]{1,40}\.json$/.test(resource))
+  const response = await fetch(new URL(resource, base), {
     redirect: 'error',
     signal: AbortSignal.timeout(20000),
     ...(body
@@ -134,8 +143,8 @@ async function transfer(resource, body) {
   }
   return Buffer.concat(parts)
 }
-async function index() {
-  const data = JSON.parse(await transfer('index.json'))
+async function index(catalog = 'oddot') {
+  const data = JSON.parse(await transfer(catalog, 'index.json'))
   const entries = Array.isArray(data) ? data : data.packages
   check(Array.isArray(entries))
   return entries.filter(
@@ -150,30 +159,32 @@ async function index() {
       x.scope.length <= 90,
   )
 }
-async function download(id) {
-  const entry = (await index()).find((x) => x.id === id)
+async function download(id, catalog = 'oddot') {
+  const entry = (await index(catalog)).find((x) => x.id === id)
   check(entry)
-  const bytes = await transfer('packages/' + id + '.json')
+  const bytes = await transfer(catalog, 'packages/' + id + '.json')
   check(hash(bytes) === entry.sha256, 'mismatch')
   const doc = JSON.parse(bytes)
-  check(doc.id === 'hub-' + id && !doc.records, 'mismatch')
+  check(doc.format === catalogs[catalog].format && doc.id === 'hub-' + id && !doc.records, 'mismatch')
   const metadata = parse(doc)
   if (Object.hasOwn(digests, id)) {
     check(
       bytes.length <= 262144 &&
-        (hash(bytes) === digests[id] ||
+        ((catalog === 'oddot' && entry.sha256 === digests[id]) ||
           crypto.verify(null, bytes, publicKey, Buffer.from(entry.signature || '', 'base64'))),
       'mismatch',
     )
-    return { id, agent: doc.agent, guide: doc.guide, builtin: true }
+    // Localize the legacy brand only in displayed prose, after validating the original bytes.
+    const display = (text) => catalog === 'legacy' ? text.replace(/(?<![\/\w-])Jarvis(?![\w-])/g, 'Oddot') : text
+    return { id, agent: display(doc.agent), guide: display(doc.guide), builtin: true }
   }
   return metadata
 }
-async function share({ name, scope, guide, consent }) {
+async function share({ name, scope, guide, consent, catalog = 'oddot' }) {
   check(consent === true, 'consent')
   validate({ name, scope, guide, agent: guide })
-  const { ticket } = JSON.parse(await transfer('share', { name, scope, guide }))
+  const { ticket } = JSON.parse(await transfer(catalog, 'share', { name, scope, guide }))
   check(typeof ticket === 'string' && ticket.length < 200, 'network')
   return ticket
 }
-module.exports = { inspect, parse, snapshot, index, download, share, hub, hash }
+module.exports = { inspect, parse, snapshot, index, download, share, hub, catalogs, hash }

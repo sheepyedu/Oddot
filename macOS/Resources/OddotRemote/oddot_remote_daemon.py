@@ -48,7 +48,11 @@ CHUNK = 384 * 1024
 INLINE_EVENT = 96 * 1024
 EVENT_HEAD = 16 * 1024
 MAX_EVENT = 8 * 1024 * 1024
-UPLOAD_ROOT = Path(tempfile.gettempdir()) / f"oddot-remote-uploads-{os.getuid()}"
+REMOTE_DIR = os.environ.get("ODDOT_REMOTE_DIR", ".oddot-remote")
+if REMOTE_DIR not in (".oddot-remote", ".oddot-remote-deepseek"):
+    raise ValueError("invalid_state_dir")
+PEER_NAME = peer_mcp.server_name(os.environ)
+UPLOAD_ROOT = Path(tempfile.gettempdir()) / f"{REMOTE_DIR[1:]}-uploads-{os.getuid()}"
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS sessions(
@@ -243,10 +247,14 @@ def safe_regular_file(path_str):
     parents = {(s.st_dev, s.st_ino) for s in (p.stat() for p in resolved.parents)}
     for name in (
         ".oddot-remote",
+        ".oddot-remote-deepseek",
+        ".oddot-id",
+        ".oddot-id-deepseek",
         ".ssh",
         ".aws",
         ".gnupg",
         "Library/Application Support/Oddot",
+        "Library/Application Support/Oddot-DeepSeek",
     ):
         forbidden = Path.home() / name
         try:
@@ -628,23 +636,24 @@ def agent_command(name, peer, model=None, effort=None):
             )
         )
         peer_mcp.scope(env)
+        env["ODDOT_REMOTE_DIR"] = REMOTE_DIR
         args = ["-I", "-B", str(HERE / "peer_mcp.py")]
         if name == "codex":
             for key, value in (
                 ("command", sys.executable),
                 ("args", args),
-                ("env_vars", list(peer_mcp.ENV_KEYS)),
+                ("env_vars", [*peer_mcp.ENV_KEYS, "ODDOT_REMOTE_DIR"]),
             ):
                 cmd += [
                     "-c",
-                    "mcp_servers.oddot_peer." + key + "=" + json.dumps(value),
+                    f"mcp_servers.{PEER_NAME}.{key}=" + json.dumps(value),
                 ]
         elif name == "claude":
             spec = {"command": sys.executable, "args": args}
             cmd += [
                 "--strict-mcp-config",
                 "--mcp-config",
-                json.dumps({"mcpServers": {"oddot_peer": spec}}),
+                json.dumps({"mcpServers": {PEER_NAME: spec}}),
             ]
     return cmd, env
 
@@ -760,7 +769,7 @@ def run_owner(state, sid):
                                 if config.get("peer"):
                                     servers.append(
                                         {
-                                            "name": "oddot_peer",
+                                            "name": PEER_NAME,
                                             "command": sys.executable,
                                             "args": [
                                                 "-I",
@@ -1419,7 +1428,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument(
-        "--state", type=Path, default=Path.home() / ".oddot-remote/state"
+        "--state", type=Path, default=Path.home() / REMOTE_DIR / "state"
     )
     parser.add_argument("--owner")
     parser.add_argument("--ready", type=Path)

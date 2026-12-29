@@ -23,6 +23,10 @@ ENV_KEYS = (
 )
 
 
+def server_name(env):
+    return "oddot_ds_peer" if env.get("ODDOT_REMOTE_DIR") == ".oddot-remote-deepseek" else "oddot_peer"
+
+
 def scope(env):
     url, token, group, sid = (env[k] for k in ENV_KEYS)
     endpoint = urlsplit(url)
@@ -109,7 +113,7 @@ def handle(req, env):
                 "protocolVersion", "2024-11-05"
             ),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "oddot_peer", "version": "1.02"},
+            "serverInfo": {"name": server_name(env), "version": "1.02"},
         }
     if method == "ping":
         return {}

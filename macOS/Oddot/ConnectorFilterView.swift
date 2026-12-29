@@ -215,6 +215,7 @@ private struct HookTestView: View {
 struct ConnectorFilterView: View {
     @EnvironmentObject private var app: OddotStore
     @ObservedObject private var manager = ConnectorFilterManager.shared
+    @ObservedObject private var hub = ConnectorHub.shared
     @State private var port = ""
     @State private var reveal = false
     @State private var rotating = false
@@ -359,25 +360,34 @@ struct ConnectorFilterView: View {
     private func title(_ id: String) -> String {
         if id == "wecom" { return app.t("企业微信", "WeCom") }
         if id == "codex-remote" { return app.t("远程 Codex", "Remote Codex") }
-        return ConnectorInfo.catalog.first(where: { $0.id == id })?.title(app.english) ?? id
+        return ConnectorInfo.allCatalog.first(where: { $0.id == id })?.title(app.english) ?? id
+    }
+
+    private var visibleSources: [String] {
+        // Include connected account slots even if the primary login has gone away.
+        let connected = hub.items.filter(\.connected).map { ConnectorAccount.provider($0.id) }
+        let allowed = Set(ConnectorInfo.catalog.map(\.id))
+            .union(ExtraSource.available.map(\.id)).union(connected)
+        return ConnectorFilterConfig.sources.filter(allowed.contains)
     }
 
     private var scope: some View {
-        card {
+        let visible = visibleSources
+        return card {
             HStack {
                 Label(app.t("受保护来源", "Protected sources"), systemImage: "checklist").font(.headline)
                 Spacer()
-                Button(app.t("全选", "Select all")) { setSources(Set(ConnectorFilterConfig.sources)) }
-                Button(app.t("清空", "Clear all")) { setSources([]) }
+                Button(app.t("全选", "Select all")) { setSources(Set(visible), in: visible) }
+                Button(app.t("清空", "Clear all")) { setSources([], in: visible) }
             }.buttonStyle(QuietPill(compact: true))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading, spacing: 12) {
-                ForEach(ConnectorFilterConfig.sources, id: \.self) { id in
+                ForEach(visible, id: \.self) { id in
                     Toggle(isOn: Binding(
                         get: { manager.config.enabledSources.contains(id) },
                         set: { enabled in
                             var sources = Set(manager.config.enabledSources)
                             if enabled { sources.insert(id) } else { sources.remove(id) }
-                            setSources(sources)
+                            setSources(sources, in: visible)
                         }
                     )) {
                         HStack(spacing: 7) {
@@ -392,10 +402,10 @@ struct ConnectorFilterView: View {
         }.disabled(manager.storageError)
     }
 
-    private func setSources(_ selected: Set<String>) {
+    private func setSources(_ selected: Set<String>, in visible: [String]) {
         manager.update { config in
-            let extra = config.enabledSources.filter { !ConnectorFilterConfig.sources.contains($0) }
-            config.enabledSources = ConnectorFilterConfig.sources.filter(selected.contains) + extra
+            let hidden = config.enabledSources.filter { !visible.contains($0) }
+            config.enabledSources = visible.filter(selected.contains) + hidden
         }
     }
 

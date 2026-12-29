@@ -129,10 +129,89 @@ def window(tmp, env):
         )
 
 
+def watch_isolation(tmp, env):
+    """Run the two real Mac bridges against a single disposable iCloud folder."""
+    sources = tmp / "watch-src"
+    shutil.copytree(MAC / "Oddot", sources)
+    entry = sources / "OddotApp.swift"
+    entry.write_bytes(subprocess.check_output(
+        ["sed", "/@main struct OddotDesktop/,/^}/d", MAC / "Oddot/OddotApp.swift"], env=env
+    ))
+    (sources / "WatchIsolation.swift").write_text(r'''
+import Foundation
+
+@main struct WatchIsolation {
+    @MainActor static func main() throws {
+        let fm = FileManager.default
+        let home = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let root = OddotEdition.appSupportURL(in: home)
+        let docs = home.appendingPathComponent("Library/Mobile Documents/iCloud~com~oddot~pulse/Documents")
+        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
+        let legacy = docs.appendingPathComponent("Todos/snapshot-v1.json")
+        let action = docs.appendingPathComponent("Todos/actions/test.json")
+        let app = OddotStore(dataFolder: root.appendingPathComponent("desktop"))
+        let memory = MemoryStore(folder: root.appendingPathComponent("memory"))
+        let bridge = OddotWatchSync(stateRoot: root.appendingPathComponent("watch"), homeURL: home)
+        let todo = JournalTodo(id: UUID(uuidString: "CCCCCCCC-1111-2222-3333-123456789ABC")!, text: "Watch fixture")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        func snapshot(_ file: URL) throws -> WatchSyncedTodoSnapshot {
+            try decoder.decode(WatchSyncedTodoSnapshot.self, from: Data(contentsOf: file))
+        }
+        if OddotEdition.isCodex {
+            precondition(bridge.config.enabled && bridge.todoSnapshotURL.path == legacy.path)
+            if CommandLine.arguments[2] == "finish" {
+                precondition(bridge.syncNow(app: app, memories: memory) == 1)
+                let updated = try snapshot(legacy)
+                precondition(updated.acknowledgedActionIds.count == 1 && !fm.fileExists(atPath: action.path))
+            } else {
+                precondition(app.persist(todo))
+                bridge.tick(app: app, memories: memory)
+                let original = try snapshot(legacy)
+                precondition(original.items.first?.id == todo.id)
+                let op = WatchSyncedTodoAction(id: UUID(), todoId: todo.id, completed: true, actedAt: Date(), deviceId: "test")
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                try encoder.encode(op).write(to: action)
+            }
+            return
+        }
+        let before = try Data(contentsOf: legacy), pending = try Data(contentsOf: action)
+        precondition(!bridge.config.enabled)
+        bridge.tick(app: app, memories: memory)
+        bridge.syncNow(app: app, memories: memory)
+        precondition(!fm.fileExists(atPath: bridge.todosDirectoryURL.path))
+        bridge.config.enabled = true
+        bridge.tick(app: app, memories: memory)
+        let empty = try snapshot(bridge.todoSnapshotURL)
+        precondition(empty.items.isEmpty && empty.acknowledgedActionIds.isEmpty)
+        precondition(app.persist(todo))
+        let restarted = OddotWatchSync(stateRoot: bridge.stateRoot, homeURL: home)
+        precondition(restarted.config.enabled && restarted.syncNow(app: app, memories: memory) == 0)
+        let separate = try snapshot(restarted.todoSnapshotURL)
+        precondition(separate.items.first?.id == todo.id && separate.items.first?.finishedAt == nil)
+        precondition(separate.acknowledgedActionIds.isEmpty)
+        let after = try Data(contentsOf: legacy), retained = try Data(contentsOf: action)
+        precondition(before == after && pending == retained)
+    }
+}
+''')
+    private = environment(tmp / "watch-home")
+    for edition in ("codex", "deepseek"):
+        run("xcrun", "swiftc", "-parse-as-library", "-swift-version", "5", "-Onone",
+            "-whole-module-optimization", "-num-threads", "4", "-target", os.uname().machine + "-apple-macos26.0",
+            "-D", "ODDOT_MEMORY_TEST", "-D", "ODDOT_ASSISTANT_FIXTURE", "-D", "ODDOT_EDITION_" + edition.upper(),
+            *sorted(sources.glob("*.swift")), "-o", tmp / ("watch-" + edition), env=env)
+    for edition, phase in (("codex", "seed"), ("deepseek", "check"), ("codex", "finish")):
+        run(tmp / ("watch-" + edition), private["HOME"], phase, env=private, timeout=45)
+    print("PASS Watch opt-in, empty profile, matching IDs, restart and legacy snapshot/action isolation")
+
+
 def build(tmp, env):
     # build.sh regenerates project.pbxproj. Keep both it and DerivedData disposable.
     run("xcodebuild", "-version", env=env)
     copy = tmp / "macOS"
+    shutil.copytree(ROOT / "editions", tmp / "editions")
     shutil.copytree(
         MAC, copy, ignore=shutil.ignore_patterns(".build", "Previews", "*.xcodeproj", "xcuserdata")
     )
@@ -149,9 +228,11 @@ def build(tmp, env):
     # A local runner can keep the static library outside the Homebrew prefix.
     if os.environ.get("ODDOT_ZSTD_LIBRARY"):
         build_env["ODDOT_ZSTD_LIBRARY"] = str(Path(os.environ["ODDOT_ZSTD_LIBRARY"]).resolve(strict=True))
-    run("bash", copy / "build.sh", env=build_env, timeout=1500)
-    app = copy / ".build/Derived/Build/Products/Debug/Oddot.app"
-    run(PYTHON, CON / "tools/check_runtime_dependencies.py", app, env=env)
+    for edition in ("codex", "deepseek"):
+        run("bash", copy / "build.sh", env=dict(build_env, ODDOT_EDITION=edition), timeout=1500)
+        app = copy / f".build/Derived-{edition}/Build/Products/Debug/Oddot.app"
+        run(PYTHON, CON / "tools/check_runtime_dependencies.py", app, env=env)
+    run(PYTHON, copy / "Tools/check-dual-apps.py", env=env)
 
 
 def mobile_relay(tmp, env):
@@ -223,6 +304,11 @@ def main():
             ),
             ("python", "guides", lambda: run(PYTHON, TOOLS / "check-connector-guides.py", env=env)),
             ("python", "oddot-remote", lambda: run(PYTHON, TOOLS / "check-oddot-remote.py", env=env)),
+            ("swift", "editions", script("check-editions.sh")),
+            ("swift", "styles", script("check-styles.sh")),
+            ("swift", "deepseek provider", script("check-deepseek-provider.sh")),
+            ("swift", "dual isolation", script("check-dual-isolation.sh")),
+            ("swift", "watch isolation", lambda: watch_isolation(tmp, env)),
             ("swift", "feed", script("feed-check.sh")),
             ("swift", "messages", script("check-message-actions.sh", tmp / "messages")),
             ("swift", "native sources", script("check-connectors.sh", "--swift-only")),

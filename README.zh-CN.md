@@ -38,7 +38,7 @@
 </p>
 
 > [!IMPORTANT]
-> **Mac 端需要 Apple 芯片和 macOS 26 或更高版本。** 首次使用前请检查客户端和模型配置。使用 Codex 驱动首页对话、Dreaming 和自动化时，请先安装并登录 Codex CLI。模型和音频权限取决于账号配置。
+> **Mac 端需要 Apple 芯片和 macOS 26 或更高版本。** 使用首页和 Dreaming 前，请先查看「设置」。若有「模型与 API」，请安装 Claude Code CLI。若没有，请安装并登录 Codex CLI。接入个人资料前，请先完成[安装和模型配置](#安装奇异点)。
 
 ## 核心亮点
 
@@ -231,9 +231,16 @@ Mac 默认使用 **青摺（Aizuri）**，浅色像和纸上的木版画，深�
 可从 [Oddot 仓库](https://github.com/sheepyedu/Oddot) 获取源码，按[下方步骤构建](#从源码构建)。已有安装包时，请先按 [Mac 安装说明](macOS/RELEASE-1.03.md) 核对来源、SHA-256 和签名。本地构建采用临时签名，未经 Apple 公证。
 
 1. **升级前先备份。** 保存草稿，等 Work 和同步结束，暂停定时任务并退出旧应用。按[升级与回退清单](docs/UPGRADE.zh-CN.md)备份完整资料目录。
-2. **安装。** 将 `Oddot.app` 拖到「应用程序」。首次升级时，应用可复制同一台 Mac、同一系统账户下的旧资料，原目录会保留。已有两套资料时不会自动合并。
-3. **开始使用。** 确认模型配置和登录状态。升级用户请先抽查记忆、聊天和 Work 历史，再重新确认权限、定时任务和设备配对。
+2. **安装。** 两个安装包内都叫 `Oddot.app`，请分别解压到不同目录。如需并存，先在访达中将其中一个改名，例如 `Oddot Work.app`，保留 `.app` 后缀，再将两者放入 `~/Applications`。遇到替换提示请取消。两种构建配置的资料与权限独立，复制同一种配置的应用仍会共用资料。
+3. **配置首页。** 按下方说明完成设置，试发一条不含私人资料的消息，确认能收到回复。升级用户请先抽查记忆、聊天和 Work 历史，再重新确认权限、定时任务和设备配对。
 4. **启动 Dreaming。** 到「连接器 → 可使用」接入并同步一个常用来源，核对记录。首次整理要求首页设为「完全访问」，资料片段可能发送给所选模型。了解权限后，再确认要整理的来源。
+
+### 选择首页模型
+
+- **设置中有「模型与 API」**　安装 Claude Code CLI（`claude`），选择「添加配置」或「本机导入」。支持从 DSH、Claude Code、Codex 和环境变量中导入。核对服务地址和模型，按需填写 API Key，选择服务商支持的协议（Anthropic Messages、OpenAI Responses 或 OpenAI Chat Completions）。点「测试连接」会发送一条简短请求，可能产生费用。保存并启用配置，密钥存放在系统钥匙串中。默认推荐 DeepSeek 1214（`deepseek-v4-1-flash-261214`）。首页固定使用这里选定的模型，Work 可独立切换。
+- **设置中没有「模型与 API」**　安装 Codex CLI（`codex`）并登录，确认账号能使用所选模型。音频功能可能需要额外权限。
+
+同时使用两种配置时，请在 iPhone 上分别配对。邀请名称末尾的 8 位十六进制字符对应身份指纹的前 4 个字节。当前手表端只读取 iCloud 默认目录中的待办，独立通道默认关闭，需配合支持该通道的手表端使用。
 
 ## 从源码构建
 
@@ -247,7 +254,9 @@ brew install uv zstd
 CONFIGURATION=Release ./macOS/build.sh
 ```
 
-默认产物为 `macOS/.build/Derived/Build/Products/Release/Oddot.app`。构建脚本会验证应用签名和内嵌运行环境。
+上面的命令默认使用 Codex，输出到 `macOS/.build/Derived/Build/Products/Release/Oddot.app`。需要「模型与 API」入口时，运行 `ODDOT_EDITION=deepseek CONFIGURATION=Release ./macOS/build.sh`，产物位于 `macOS/.build/Derived-deepseek/Build/Products/Release/`。显式指定 `ODDOT_EDITION=codex` 时，输出目录使用 `Derived-codex`。每次 Release 构建都会验证应用签名和内嵌运行环境。
+
+如需一次打包两种配置，运行 `bash macOS/Tools/build-editions.sh`。`dist/codex/` 和 `dist/deepseek/` 各自包含应用、ZIP 和对应的 SHA-256 校验文件。复制到应用程序目录前，请先阅读 [Mac 安装说明](macOS/RELEASE-1.03.md)。
 
 <details>
 <summary><strong>离线检查与源码入口</strong></summary>
@@ -257,9 +266,9 @@ CONFIGURATION=Release ./macOS/build.sh
 | 命令 | 覆盖范围 |
 | :--- | :--- |
 | `./check python` | 连接器、写入重试、指南、远程协议和手机中继。 |
-| `./check swift` | 更新签名、原生来源、任务关联、事务恢复、Dreaming 2.0、隐私过滤和手机网关。 |
+| `./check swift` | 两份连接器清单、界面风格、模型服务、资料和手表隔离、更新签名、原生来源、任务关联、事务恢复、Dreaming、隐私过滤和手机网关。 |
 | `./check gui` | 聊天查找、首次引导、待办创建与跨进程重开。需要登录 macOS 桌面。 |
-| `./check build` | 在临时目录构建 Debug 应用，核对签名、内嵌 Python、远程协作、媒体和语音。 |
+| `./check build` | 两种配置的 Debug 应用、签名、内嵌运行依赖、并发 MCP 会话、远程协作、媒体、语音和手表。 |
 
 | 模块 | 源码 |
 | :--- | :--- |

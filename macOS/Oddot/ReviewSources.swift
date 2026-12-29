@@ -41,9 +41,14 @@ struct ReviewSourcesSheet: View {
 
     init(items: [ConnectorInfo], initial: ReviewActivitySelection, save: @escaping (ReviewActivitySelection) -> Void)
     {
-        self.items = items
+        let archived = Set(items.filter(\.readOnlyArchive).map(\.id))
+        var excluded = archived
+        if !OddotEdition.current.supportsWeChatImport { excluded.insert("wechat") }
+        self.items = items.filter { !excluded.contains($0.id) }
         self.save = save
-        _selection = State(initialValue: initial)
+        var choice = initial
+        choice.sources.subtract(excluded)
+        _selection = State(initialValue: choice)
     }
 
     private var ordered: [ConnectorInfo] {

@@ -1009,8 +1009,8 @@ struct ConnectorPanel: View {
                     }
                     Text(
                         app.t(
-                            "开启后，Dreaming 会补查导入范围内的历史聊天，新消息导入后自动整理。聊天片段会发送给 Codex。仅统计私聊频率。关闭不删除已生成的记忆。",
-                            "Dreaming checks earlier chats in scope and runs after new imports. Excerpts go to Codex. Only direct chats count toward contact frequency. Turning off keeps existing memories."
+                            "开启后，Dreaming 会补查导入范围内的历史聊天，新消息导入后自动整理。聊天片段会发送给已配置的模型服务。仅统计私聊频率。关闭不删除已生成的记忆。",
+                            "Dreaming checks earlier chats in scope and runs after new imports. Excerpts are sent to your configured model provider. Only direct chats count toward contact frequency. Turning off keeps existing memories."
                         )
                     )
                     .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)

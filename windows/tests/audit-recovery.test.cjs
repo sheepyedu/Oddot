@@ -539,7 +539,7 @@ test(
         return { success: true, text: 'ok' }
       },
     })
-    const cmd = bridge.claude.mcpServers.jarvis
+    const cmd = bridge.claude.mcpServers.oddot
     const child = spawn(cmd.command, cmd.args, {
       cwd: root,
       env: { ...agentEnvironment('claude', true, root), ...cmd.env },

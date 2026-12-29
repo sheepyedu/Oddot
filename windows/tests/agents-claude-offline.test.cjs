@@ -133,7 +133,7 @@ function serve(requests, problems) {
       const input = JSON.stringify(p.messages || [])
       const mode = [...input.matchAll(/JARVIS_OFFLINE_(message|resume|question|mcp)/g)].at(-1)?.[1]
       const names = (p.tools || []).map((v) => v.name)
-      const tool = mode === 'question' ? 'AskUserQuestion' : mode === 'mcp' ? 'mcp__jarvis__lookup' : ''
+      const tool = mode === 'question' ? 'AskUserQuestion' : mode === 'mcp' ? 'mcp__oddot__lookup' : ''
       const active =
         mode && requests.filter((r) => r.mode === mode).length === 0 && !!tool && names.includes(tool)
       if (mode)

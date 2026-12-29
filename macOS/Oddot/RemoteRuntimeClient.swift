@@ -412,6 +412,8 @@ private final class RemoteHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sen
     }
 
     private func descriptor(_ host:RemoteServerProfile, _ master:Master, deploy:Bool, deferIfBusy:Bool = true) async throws -> Object {
+        // Only build-time constants may reach the remote shell and installer.
+        let directory = OddotEdition.isDeepSeek ? ".oddot-remote-deepseek" : ".oddot-remote"
         let data: Data
         if deploy {
             guard let script = Bundle.main.resourceURL?.appendingPathComponent("OddotRemote/deploy.py"),
@@ -424,10 +426,10 @@ private final class RemoteHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sen
             deploy=runpy.run_path(sys.argv[1])['deploy']
             original=deploy.__globals__['ssh_command']
             def through_master(host,**kwargs):
-                command=original(host)[-1]
+                command=original(host,**kwargs)[-1]
                 return ['/usr/bin/ssh','-F','/dev/null','-o','ProxyCommand=/usr/bin/false','-T','-S',sys.argv[2],'--',host,command]
             deploy.__globals__['ssh_command']=through_master
-            options = dict(pinned_host_id=sys.argv[4] or None)
+            options = dict(pinned_host_id=sys.argv[4] or None, state_dir=sys.argv[6])
             if 'defer_if_busy' in inspect.signature(deploy).parameters:
                 options['defer_if_busy'] = sys.argv[5] == '1'
             try:
@@ -437,10 +439,10 @@ private final class RemoteHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sen
             """
             data = try await run(FileManager.default.isExecutableFile(atPath:python) ? python : "/usr/bin/python3",
                                  ["-I","-B","-c",bootstrap,script.path,master.socket,host.destination,host.runtimeHostID ?? "",
-                                  deferIfBusy ? "1" : "0"],timeout:SshReconnectLadder.deployTimeoutSeconds)
+                                  deferIfBusy ? "1" : "0", directory],timeout:SshReconnectLadder.deployTimeoutSeconds)
         } else {
             data = try await run(Self.ssh,Self.muxOnly + ["-T","-S",master.socket,"--",host.destination,
-                                                          "cat \"$HOME/.oddot-remote/state/daemon.json\""])
+                                                          "cat \"$HOME/\(directory)/state/daemon.json\""])
         }
         guard let row = WorkBridge.dict(data) else { throw RemoteFailure.untrusted("服务描述无效。") }
         if let reason = row["error"] as? String {

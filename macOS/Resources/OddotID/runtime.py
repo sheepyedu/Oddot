@@ -1458,11 +1458,17 @@ def remote(host, request):
     import subprocess
 
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", host), "invalid_host")
+    # OddotNode and the worker CLI set the trusted installation identity.
+    # Resolve it here, before SSH, independently of the request and remote shell.
+    bundle = os.environ.get("ODDOT_BUNDLE_ID")
+    isolated = (bundle == "local.oddot.desktop.deepseek" if bundle else
+                os.environ.get("ODDOT_REMOTE_DIR") == ".oddot-remote-deepseek")
+    directory = ".oddot-id-deepseek" if isolated else ".oddot-id"
     script = Path(__file__).read_text().split("\nif __name__ ==")[0]
     payload = base64.b64encode(encode(request).encode()).decode()
     batch = (
         script
-        + "\nos.umask(0o077)\nprint(encode(execute(Path.home()/'.oddot-id',json.loads(base64.b64decode('"
+        + f"\nos.umask(0o077)\nprint(encode(execute(Path.home()/{directory!r},json.loads(base64.b64decode('"
         + payload
         + "')))))\n"
     )

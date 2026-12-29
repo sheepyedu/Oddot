@@ -22,6 +22,16 @@ from pathlib import Path
 VERSION = "1.02"
 DAEMON = "oddot_remote_daemon.py"
 FILES = (DAEMON, "peer_mcp.py", "deploy.py", "codex_reader.py")
+STATE_DIRS = (".oddot-remote", ".oddot-remote-deepseek")
+
+
+def state_directory(name=None):
+    # Only accept installation names, never an arbitrary local or remote path.
+    if name is None:
+        name = os.environ.get("ODDOT_REMOTE_DIR", STATE_DIRS[0])
+    if name not in STATE_DIRS:
+        raise ValueError("invalid_state_dir")
+    return name
 
 
 def bundle():
@@ -267,6 +277,7 @@ def activate(
                     stderr=errors,
                     start_new_session=True,
                     cwd=root,
+                    env=dict(os.environ, ODDOT_REMOTE_DIR=root.name if root.name in STATE_DIRS else STATE_DIRS[0]),
                 )
                 deadline = time.monotonic() + 12
                 while not ready.exists():
@@ -307,10 +318,10 @@ def activate(
         return dict(status="activated", **pin)
 
 
-def ssh_command(host, port=None, user=None, identity_file=None, proxy_jump=None):
+def ssh_command(host, port=None, user=None, identity_file=None, proxy_jump=None, state_dir=None):
     if not re.fullmatch(r"[A-Za-z0-9_:][A-Za-z0-9_.:-]*", host):
         raise ValueError("invalid_host")
-    control = Path.home() / ".oddot-remote" / "ssh"
+    control = Path.home() / state_directory(state_dir) / "ssh"
     private_dir(control)
     cmd = [
         "/usr/bin/ssh",
@@ -371,7 +382,8 @@ def bootstrap():
 
     try:
         header = json.loads(sys.stdin.buffer.readline())
-        result = activate(Path.home() / ".oddot-remote", receive=receive, **header)
+        directory = state_directory(header.pop("state_dir", STATE_DIRS[0]))
+        result = activate(Path.home() / directory, receive=receive, **header)
     except Exception as exc:  # noqa: BLE001 - serialize bootstrap failures
         result = {"error": str(exc)}
     print(json.dumps(result), flush=True)
@@ -381,11 +393,13 @@ def deploy(
     host=None,
     *,
     local_test_root=None,
+    state_dir=None,
     version=VERSION,
     pinned_host_id=None,
     defer_if_busy=False,
     **ssh,
 ):
+    directory = state_directory(state_dir)
     files = bundle()
     header = {
         "version": version,
@@ -399,13 +413,14 @@ def deploy(
         return activate(local_test_root, receive=lambda: files, **header)
     if not host:
         raise ValueError("host_required")
+    header["state_dir"] = directory
     src = (
         b"__name__='oddot_bootstrap'\n"
         + Path(__file__).read_bytes()
         + b"\nbootstrap()\n"
     )
     with subprocess.Popen(
-        ssh_command(host, **ssh),
+        ssh_command(host, state_dir=directory, **ssh),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         bufsize=0,
@@ -458,6 +473,7 @@ def main():
     parser.add_argument("--pinned-host-id")
     parser.add_argument("--defer-if-busy", action="store_true")
     parser.add_argument("--local-test-root")
+    parser.add_argument("--state-dir", choices=STATE_DIRS)
     parser.add_argument("--version", default=VERSION)
     try:
         print(json.dumps(deploy(**vars(parser.parse_args()))))

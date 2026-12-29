@@ -307,7 +307,7 @@ test('Valid scoped MCP requests use a private stdio subprocess', timeout, async 
     },
   })
   t.after(() => b.close())
-  const s = b.claude.mcpServers.jarvis
+  const s = b.claude.mcpServers.oddot
   const child = spawn(s.command, s.args, {
     env: { ...agentEnvironment('claude', true, work(t)), ...s.env },
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -327,6 +327,9 @@ test('Valid scoped MCP requests use a private stdio subprocess', timeout, async 
     .trim()
     .split('\n')
     .map((v) => JSON.parse(v))
+  assert.deepEqual(rows[0].result.serverInfo, {
+    name: 'oddot', title: 'Oddot', version: require('../package.json').version,
+  })
   assert.deepEqual(rows[1].result.tools, [dyn('read')])
   assert.equal(rows[2].result.content[0].text, '示例')
   assert.equal(rows[3].error.code, -32601)
@@ -595,7 +598,7 @@ test('Unattended Codex CLI configuration only grants listed tools on transient M
   const bridge = {
     claude: {
       mcpServers: {
-        jarvis: {
+        oddot: {
           command: process.execPath,
           args: ['bridge.cjs'],
           env: { JARVIS_TOOL_PORT: '50', JARVIS_TOOL_TOKEN: 'test_token_value' },
@@ -607,8 +610,8 @@ test('Unattended Codex CLI configuration only grants listed tools on transient M
   assert.deepEqual(
     s.args.filter((x) => x.includes('approval_mode')),
     [
-      'mcp_servers.jarvis.tools.safe_lookup.approval_mode="approve"',
-      'mcp_servers.jarvis.tools.safe_receipt.approval_mode="approve"',
+      'mcp_servers.oddot.tools.safe_lookup.approval_mode="approve"',
+      'mcp_servers.oddot.tools.safe_receipt.approval_mode="approve"',
     ],
   )
   for (const name of [

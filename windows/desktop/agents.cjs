@@ -2473,9 +2473,9 @@ class Turn {
         return
       }
       if (
-        (p?.tool_name?.startsWith('mcp__jarvis__') &&
+        (p?.tool_name?.startsWith('mcp__oddot__') &&
           this.bridge &&
-          this.o.dynamicTools.some((t) => 'mcp__jarvis__' + t.name === p.tool_name)) ||
+          this.o.dynamicTools.some((t) => 'mcp__oddot__' + t.name === p.tool_name)) ||
         (p?.tool_name?.startsWith('mcp__oddot_peer__') && this.peerBridgeMemberId)
       ) {
         send({ behavior: 'allow', toolUseID: p.tool_use_id, updatedInput: p.input })
@@ -2530,8 +2530,8 @@ class Turn {
       for (const part of parts) {
         if (part.type === 'tool_use') {
           const label =
-            this.bridge && part.name?.startsWith('mcp__jarvis__')
-              ? part.name.slice('mcp__jarvis__'.length)
+            this.bridge && part.name?.startsWith('mcp__oddot__')
+              ? part.name.slice('mcp__oddot__'.length)
               : part.name
           this.items.set(part.id, label)
           const inp = record(part.input) ? part.input : null

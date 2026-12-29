@@ -71,7 +71,7 @@ struct WatchSyncedAudioManifest: Codable, Equatable, Sendable {
 }
 
 struct WatchSyncConfig: Codable, Equatable, Sendable {
-    var enabled: Bool = true
+    var enabled: Bool = !OddotEdition.isDeepSeek
     var containerID: String = "iCloud.com.oddot.pulse"
     var customDocumentsPath: String? = nil
     var includePrivateTodos: Bool = false
@@ -81,7 +81,10 @@ struct WatchSyncConfig: Codable, Equatable, Sendable {
         guard fileManager.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url),
               let cfg = try? JSONDecoder().decode(WatchSyncConfig.self, from: data)
-        else { return WatchSyncConfig(enabled: !ProfileMigration.wasImported(root)) }
+        else {
+            if OddotEdition.isDeepSeek { return WatchSyncConfig(enabled: false) }
+            return WatchSyncConfig(enabled: !ProfileMigration.wasImported(root))
+        }
         return cfg
     }
 
@@ -183,8 +186,13 @@ final class OddotWatchSync: ObservableObject {
         documentsURL.appendingPathComponent("Recordings", isDirectory: true)
     }
 
+    // Pulse v1 uses Documents/Todos. Never fall back to it for a separate
+    // installation, even when the user has chosen a custom Documents folder.
     var todosDirectoryURL: URL {
-        documentsURL.appendingPathComponent("Todos", isDirectory: true)
+        let channel = OddotEdition.isDeepSeek
+            ? documentsURL.appendingPathComponent(OddotEdition.bundleID, isDirectory: true)
+            : documentsURL
+        return channel.appendingPathComponent("Todos", isDirectory: true)
     }
 
     var todoSnapshotURL: URL {
@@ -252,7 +260,7 @@ final class OddotWatchSync: ObservableObject {
 
     @discardableResult
     func ingestWatchTodoActions(app: OddotStore, memories: MemoryStore) -> Int {
-        guard !app.memoryReadOnly else { return 0 }
+        guard config.enabled, !app.memoryReadOnly else { return 0 }
         let dir = todoActionsURL
         guard let entries = try? fileManager.contentsOfDirectory(
             at: dir,
@@ -353,6 +361,7 @@ final class OddotWatchSync: ObservableObject {
     // MARK: - 2. Export Atomic Snapshot for Apple Watch
 
     func exportTodosSnapshot(app: OddotStore, memories: MemoryStore, force: Bool = false) {
+        guard config.enabled else { return }
         let now = Date()
         let cal = Calendar.current
         let includePrivate = config.includePrivateTodos
@@ -429,7 +438,9 @@ final class OddotWatchSync: ObservableObject {
         do {
             try fileManager.createDirectory(at: todosDirectoryURL, withIntermediateDirectories: true)
             try fileManager.createDirectory(at: todoActionsURL, withIntermediateDirectories: true)
-            try fileManager.createDirectory(at: recordingsURL, withIntermediateDirectories: true)
+            if !OddotEdition.isDeepSeek {
+                try fileManager.createDirectory(at: recordingsURL, withIntermediateDirectories: true)
+            }
             let data = try encoder.encode(liveSnapshot)
             try coordinatedWrite(data: data, to: todoSnapshotURL)
             lastPayloadFingerprint = try? encoder.encode(fingerprintPayload)
@@ -540,15 +551,20 @@ final class OddotWatchSync: ObservableObject {
         refreshAvailability()
     }
 
+    // Do not replay receipts from a build that used the unscoped v1 channel.
+    private static var ledgerName: String {
+        OddotEdition.isDeepSeek ? "applied-ops-\(OddotEdition.bundleID)-v1.json" : "applied-ops-v1.json"
+    }
+
     private func saveAppliedOps(_ next: WatchAppliedOpsLedger) throws {
         try fileManager.createDirectory(at: stateRoot, withIntermediateDirectories: true)
-        let url = stateRoot.appendingPathComponent("applied-ops-v1.json")
+        let url = stateRoot.appendingPathComponent(Self.ledgerName)
         try Self.makeEncoder().encode(next).write(to: url, options: .atomic)
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     private static func loadAppliedOps(from root: URL, fileManager: FileManager) -> WatchAppliedOpsLedger {
-        let url = root.appendingPathComponent("applied-ops-v1.json")
+        let url = root.appendingPathComponent(ledgerName)
         guard fileManager.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url),
               let ledger = try? makeDecoder().decode(WatchAppliedOpsLedger.self, from: data)
@@ -590,7 +606,12 @@ struct WatchSyncSettingsCard: View {
                     Text(app.t("奇异点 Pulse · Apple Watch 同步", "Oddot Pulse · Apple Watch Sync"))
                         .font(.headline)
                     Text(
-                        watch.containerAvailable
+                        OddotEdition.isDeepSeek
+                            ? app.t(
+                                "开启后会把待办写入独立的 iCloud 目录。当前手表端只读取默认目录，无法同步这里的待办。",
+                                "Enabling sync writes to-dos to a separate iCloud folder. The current Watch app reads only the default folder and cannot sync these to-dos."
+                            )
+                            : watch.containerAvailable
                             ? app.t(
                                 "已连接 iCloud Drive 共享容器 · 双向待办同步 · 自动接收端侧过滤后的交流录音",
                                 "iCloud Drive container ready · 2-way to-dos · speech-filtered dialogue clips"
@@ -634,7 +655,7 @@ struct WatchSyncSettingsCard: View {
                             .font(.caption)
                             .foregroundStyle(Aizuri.jade)
                         }
-                        Text(verbatim: (watch.documentsURL.path as NSString).abbreviatingWithTildeInPath)
+                        Text(verbatim: (watch.todosDirectoryURL.path as NSString).abbreviatingWithTildeInPath)
                             .font(.caption2)
                             .foregroundStyle(Aizuri.secondary)
                             .lineLimit(1)

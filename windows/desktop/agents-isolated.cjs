@@ -56,16 +56,16 @@ function isolatedCommand(o, bridge, schemaFile) {
   if (schemaFile) args.push('--output-schema', schemaFile)
   const env = {}
   if (bridge) {
-    const m = bridge.claude.mcpServers.jarvis
-    flag('mcp_servers.jarvis.command', m.command)
-    flag('mcp_servers.jarvis.args', m.args)
-    flag('mcp_servers.jarvis.required', true)
+    const m = bridge.claude.mcpServers.oddot
+    flag('mcp_servers.oddot.command', m.command)
+    flag('mcp_servers.oddot.args', m.args)
+    flag('mcp_servers.oddot.required', true)
     // Restrict unattended access to the current request's declared capability
     // list. The main-process callback independently checks lifecycle and scope.
     for (const tool of o.dynamicTools)
-      flag('mcp_servers.jarvis.tools.' + tool.name + '.approval_mode', 'approve')
-    flag('mcp_servers.jarvis.env_vars', ['JARVIS_TOOL_PORT', 'JARVIS_TOOL_TOKEN'])
-    flag('mcp_servers.jarvis.env.ELECTRON_RUN_AS_NODE', '1')
+      flag('mcp_servers.oddot.tools.' + tool.name + '.approval_mode', 'approve')
+    flag('mcp_servers.oddot.env_vars', ['JARVIS_TOOL_PORT', 'JARVIS_TOOL_TOKEN'])
+    flag('mcp_servers.oddot.env.ELECTRON_RUN_AS_NODE', '1')
     env.JARVIS_TOOL_PORT = m.env.JARVIS_TOOL_PORT
     env.JARVIS_TOOL_TOKEN = m.env.JARVIS_TOOL_TOKEN
   }

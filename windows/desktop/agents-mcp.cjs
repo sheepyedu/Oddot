@@ -83,7 +83,7 @@ function validatePeerToolCall(name, args) {
   return true
 }
 
-async function createToolBridge({ tools, call, serverName = 'jarvis' }) {
+async function createToolBridge({ tools, call, serverName = 'oddot' }) {
   const token = randomBytes(32).toString('hex')
   const sockets = new Set()
   const server = net.createServer((socket) => {
@@ -205,7 +205,7 @@ async function stdio() {
             id,
             result: {
               protocolVersion: input.params?.protocolVersion || '2024-11-05',
-              serverInfo: { name: 'jarvis', version: '1.03' },
+              serverInfo: { name: 'oddot', title: 'Oddot', version: require('../package.json').version },
               capabilities: { tools: {} },
             },
           })

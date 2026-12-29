@@ -378,10 +378,24 @@ const definition = {
   guide: '使用指南',
   agent: 'Agent docs',
 }
-test('previous v1 connector packages undergo the same validation as Oddot packages', () => {
+test('previous v1 packages remain readable and only the Oddot catalog accepts submissions', async (t) => {
   const legacy = { ...definition, format: 'jarvis.connector.v1' }
   assert.deepEqual(kits.parse(legacy), kits.parse(definition))
   assert.throws(() => kits.parse({ ...legacy, command: 'run' }))
+  const calls = []
+  t.mock.method(global, 'fetch', async (url, options) => {
+    calls.push([url.href, options.method || 'GET'])
+    return Response.json(options.method === 'POST' ? { ticket: 'sample' } : [])
+  })
+  await kits.index()
+  await kits.index('legacy')
+  await assert.rejects(kits.share({ ...definition, catalog: 'legacy', consent: true }), /read_only/)
+  assert.equal(await kits.share({ ...definition, consent: true }), 'sample')
+  assert.deepEqual(calls, [
+    ['https://syhy.work/oddot-connectors/index.json', 'GET'],
+    ['https://syhy.work/jarvis-connectors/index.json', 'GET'],
+    ['https://syhy.work/oddot-connectors/share', 'POST'],
+  ])
 })
 test('custom package and matching snapshot import with no automatic activation', async (t) => {
   let file

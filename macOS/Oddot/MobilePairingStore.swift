@@ -246,10 +246,15 @@ struct MobileHandshake {
         guard enabled, !relayURL.isEmpty || !lan.isEmpty else { throw MobileError.unavailable }
         if !refresh, let invitation, invitation.expires > Int64(now.timeIntervalSince1970),
            invitation.lan == lan, invitation.relay == relayURL { return invitation }
-        let display = String(name.components(separatedBy: .controlCharacters).joined().prefix(64))
+        // Match the first four bytes of the identity fingerprint shown on iPhone.
+        // Reserve space for the tag even when the computer name must be shortened.
+        let tag = " · " + MobileCrypto.digest(macIK).prefix(8).uppercased()
+        let clean = name.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespaces)
+        var display = String(clean.prefix(64 - tag.count))
+        while display.utf8.count + tag.utf8.count > 256 { display.removeLast() }
         let value = MobilePairingURI(relay: relayURL, lan: lan, macPK: macPK, macIK: macIK,
                                      code: MobileCrypto.random(32), expires: Int64(now.timeIntervalSince1970) + 600,
-                                     name: display.isEmpty ? "Mac" : display)
+                                     name: (display.isEmpty ? "Mac" : display) + tag)
         _ = try MobilePairingURI.parse(value.link, now: now)
         guard let filter = CIFilter(name: "CIQRCodeGenerator") else { throw MobileError.unavailable }
         filter.setValue(Data(value.link.utf8), forKey: "inputMessage")
