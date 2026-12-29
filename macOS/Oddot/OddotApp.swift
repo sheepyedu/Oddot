@@ -374,8 +374,8 @@ struct RootDesk: View {
                 }
             #endif
         }
-        .onChange(of: app.account?.signedIn) { _, ready in
-            if ready == true && app.firstDream?.stage == .authorized && app.assistantLibrary != nil {
+        .onChange(of: app.homeProviderReady) { _, ready in
+            if ready && app.firstDream?.stage == .authorized && app.assistantLibrary != nil {
                 DreamRuntime.shared.tick(app: app, memories: memories)
             }
         }

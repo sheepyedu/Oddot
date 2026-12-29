@@ -269,7 +269,10 @@ private struct RemoteServerCard: View {
             Button(app.t("确认并连接","Trust and connect")) {
                 run { try await client.testConnection(host, confirmed:pin) }
             }
-        } message: { pin in Text(host.endpoint + "\n" + pin + "\n~/.oddot-remote/") }
+        } message: { pin in
+            let remoteDir = OddotEdition.isDeepSeek ? ".oddot-remote-deepseek" : ".oddot-remote"
+            Text(host.endpoint + "\n" + pin + "\n~/\(remoteDir)/")
+        }
         .alert(app.t("移除服务器？","Remove server?"),isPresented:$removing) {
             Button(app.t("取消","Cancel"),role:.cancel) {}
             Button(app.t("移除","Remove"),role:.destructive) { RemoteHostStore.shared.remove(host.id) }
