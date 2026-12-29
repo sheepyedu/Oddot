@@ -1,12 +1,7 @@
 <p align="center"><strong>English</strong>　·　<a href="README.zh-CN.md">简体中文</a></p>
 
-<h1 align="center">Oddot · 奇异点</h1>
-
-<p align="center"><strong>Ahead of the question.</strong><br>
-Oddot turns commitments from email, meetings and chats into to-dos. Check the source, choose what to share and let agents take it from there in Work.</p>
-
 <p align="center">
-  <a href="docs/assets/en-cover.png"><img src="docs/assets/en-cover.png" alt="Oddot Home in Aizuri with an ink landscape and the chat field"></a>
+  <a href="docs/assets/en-cover.png"><img src="docs/assets/en-cover.png" alt="Oddot for Mac — Pick up where you left off. The Aizuri icon over an indigo landscape."></a>
 </p>
 
 <!-- DEMO_VIDEO_START -->
@@ -20,15 +15,20 @@ Oddot turns commitments from email, meetings and chats into to-dos. Check the so
 <!-- DEMO_VIDEO_END -->
 
 <p align="center">
+  <strong>Ahead of the question.</strong><br>
+  Oddot turns commitments from email, meetings and chats into to-dos. Check the source, choose what to share and hand the next step to an agent in Work.
+</p>
+
+<p align="center">
   <a href="#install-oddot"><strong>Install</strong></a> ·
   <a href="#why-oddot">Highlights</a> ·
-  <a href="#new-in-103">New in 1.03</a> ·
-  <a href="#new-in-102">1.02</a> ·
+  <a href="#across-your-devices">Devices</a> ·
   <a href="#interface-styles">Interface styles</a> ·
+  <a href="#remote-work-voice-and-privacy-controls">Remote Work</a> ·
   <a href="#before-the-gallery-opens">In practice</a> ·
   <a href="#connectors">Connectors</a> ·
   <a href="#native-audio-and-video">Audio and video</a><br>
-  <a href="#dreaming-20">Dreaming 2.0</a> ·
+  <a href="#dreaming">Dreaming</a> ·
   <a href="#people-and-projects">People and projects</a> ·
   <a href="#to-dos-and-work">To-dos and Work</a> ·
   <a href="#daily-review-and-weekly-brief">Review</a> ·
@@ -51,7 +51,13 @@ Oddot turns commitments from email, meetings and chats into to-dos. Check the so
 | **What can I delegate?** | Preview a Work draft from a to-do and choose the evidence to include. Put two agents side by side so one can check the other’s work. |
 | **What changed this week?** | Revisit activity by hour, completed tasks and daily notes. Use the weekly brief to see what moved forward and what still needs a reply. |
 
-## New in 1.03
+<p align="center">
+  <a href="docs/assets/en-home.png"><img src="docs/assets/en-home.png" alt="Oddot Home in Aizuri light mode, with ink ridges, a vermilion sun and the chat field"></a>
+</p>
+
+*All screenshots on this page show Oddot for Mac in Aizuri light mode with simulated data. Click any screenshot to see it at full resolution.*
+
+## Across your devices
 
 Organize records on your Mac, follow up on your iPhone and capture a new idea on your watch. You can set up the phone and watch independently.
 
@@ -67,17 +73,13 @@ Simulator builds run only in simulators. Physical devices require an Apple devel
 
 ### Interface styles
 
-The Mac app opens in **Aizuri (青摺)**, with warm paper, indigo ink and a vermilion sun. Choose **Flow (流光)** in **Settings → General → Interface Style** for luminous ribbons and frosted glass. The app icon changes with the interface. Light, dark and system appearance are independent of the style.
+Oddot opens in **Aizuri (青摺)**, with warm paper, indigo ink and a vermilion sun. For luminous ribbons and frosted glass, choose **Flow (流光)** in **Settings → General → Interface Style**. The Dock icon changes with the style. You can set the appearance to light, dark or system independently.
 
-<table>
-<tr>
-<td width="50%"><a href="docs/assets/en-styles.png"><img src="docs/assets/en-styles.png" alt="Light appearance with Aizuri selected and Flow available"></a></td>
-<td width="50%"><a href="docs/assets/en-styles-dark.png"><img src="docs/assets/en-styles-dark.png" alt="Dark appearance showing both interface styles and their app icons"></a></td>
-</tr>
-<tr><td><strong>Light</strong> · Aizuri and Flow</td><td><strong>Dark</strong> · Matching icons and previews</td></tr>
-</table>
+<p align="center">
+  <a href="docs/assets/en-styles.png"><img src="docs/assets/en-styles.png" width="640" alt="Interface Style in light mode with Aizuri selected and Flow alongside it"></a>
+</p>
 
-## New in 1.02
+## Remote Work, voice and privacy controls
 
 | Feature | Where to start |
 | :--- | :--- |
@@ -94,7 +96,7 @@ The Mac app opens in **Aizuri (青摺)**, with warm paper, indigo ink and a verm
 The printer’s email says signed proofs are due by noon on Wednesday. In a group chat, curator Yi Lin offered to measure the entrance panels. The calendar says to meet at the gallery at 4 PM. Oddot puts those records together and flags what’s holding up the print order. **The team still needs the inside width of both frames.** Take the matte proof along and you can check for glare under the gallery lights on the same trip.
 
 <p align="center">
-  <a href="docs/assets/en-chat.png"><img src="docs/assets/en-chat.png" alt="Oddot brings together the print deadline, the gallery visit and the missing frame measurements"></a>
+  <a href="docs/assets/en-chat.png"><img src="docs/assets/en-chat.png" alt="Aizuri light chat showing the print deadline, the gallery visit and the missing frame measurements"></a>
 </p>
 
 | Next step | Try asking |
@@ -104,14 +106,12 @@ The printer’s email says signed proofs are due by noon on Wednesday. In a grou
 | Schedule a follow-up | “Every weekday at 9 AM, list what’s waiting on a reply, starting with the earliest deadline.” |
 | Divide the work | “Make a print list from the catalogue. Have a second agent count the files independently and flag discrepancies.” |
 
-*The app screenshots on this page show Oddot for Mac in Aizuri with simulated data. Click any screenshot to see it at full resolution.*
-
 ## Connectors
 
 Choose one source under **Connectors → Available**. Read its connection guide and check the account, folder and permissions before syncing. For the exhibition, you could start with mail and calendar and add the design notes when you need to check a decision.
 
 <p align="center">
-  <a href="docs/assets/en-connectors.png"><img src="docs/assets/en-connectors.png" alt="Available connectors in dark Aizuri, including Gmail, Notion, GitHub, Calendar and Zoom"></a>
+  <a href="docs/assets/en-connectors.png"><img src="docs/assets/en-connectors.png" alt="Available connectors in Aizuri light mode, including Gmail, Notion, GitHub, Calendar and Zoom"></a>
 </p>
 
 | Category | Examples |
@@ -130,14 +130,14 @@ Available sources depend on your connector list and permissions. [Browse bilingu
 “Let’s try one matte print” leaves the rest of the print run undecided. Back at your Mac, find the line in a timestamped transcript and replay the few seconds around it before approving the order.
 
 <p align="center">
-  <a href="docs/assets/en-audio.png"><img src="docs/assets/en-audio.png" alt="Oddot speaking in a Home voice call, with a waveform and controls for muting, interrupting and ending the call"></a>
+  <a href="docs/assets/en-audio.png"><img src="docs/assets/en-audio.png" alt="Home voice call in Aizuri light mode, with a waveform and controls to mute, interrupt or end the call"></a>
 </p>
 
-- **Original audio and transcripts.** Connect [Just Press Record](macOS/Resources/Guides/just-press-record/en-human.md) or Oddot Pulse. With your permission, Oddot sends audio segments through your signed-in Codex account to Astra 6.3 for processing. This requires audio access. The originals stay available locally for comparison.
+- **Original audio and transcripts.** Connect [Just Press Record](macOS/Resources/Guides/just-press-record/en-human.md) or Oddot Pulse. With your permission, Oddot sends audio segments through your signed-in Codex account to Astra for processing. This requires audio access. The originals stay available locally for comparison.
 - **Project memory.** With separate permission to read and update memory, the recording service can check names and projects, then add or revise memories from the transcript. Review the [scope of full memory access](#local-first-and-privacy) first.
 - **Meeting recordings.** [Zoom](macOS/Resources/Guides/zoom/en-human.md) can supply exported chats, captions and recording details. [Tencent Meeting](macOS/Resources/Guides/tencent-meeting/en-human.md) uses local video files to identify meeting times and durations. Importing a recording doesn’t imply that the model has reviewed every frame.
 
-## Dreaming 2.0
+## Dreaming
 
 While you prepare for the show, Dreaming organizes records into a timeline. Open the overview to see the day’s key moments, questions waiting for an answer and the people and projects involved.
 
@@ -230,14 +230,17 @@ With automatic reviews enabled, daily briefs are scheduled for 10 PM and weekly 
 
 Get the source from the [Oddot repository](https://github.com/sheepyedu/Oddot) and [build it locally](#build-from-source). If you already have an app archive, follow the [Mac installation notes](macOS/RELEASE-1.03.md) to verify its origin, SHA-256 checksum and signature. Local builds use ad hoc signing and have no Apple notarization.
 
-1. **Back up before upgrading.** Save drafts, let active work and sync finish, pause scheduled jobs and quit the old app. Back up its entire data folder. See the [upgrade and rollback checklist (中文)](docs/UPGRADE.zh-CN.md).
-2. **Install the app.** Extract each archive into its own folder. Both contain `Oddot.app`. To use both configurations, rename one in Finder (for example, `Oddot Work.app`) before moving them into `~/Applications`. Keep the `.app` extension and decline any prompt to replace the other app. Each configuration has its own data and permissions. A second copy of the same configuration still uses the same profile.
-3. **Set up Home.** Follow the matching instructions below. Send a short message without personal data to verify the connection. For an upgrade, check your memories, chats and Work history before restoring permissions, schedules and pairings.
-4. **Start Dreaming.** Add and sync a familiar source in **Connectors → Available**. Review the selected records. The first pass requires **Full access** in Home and can send excerpts to the configured model. Confirm the sources when you’re ready.
+If you already use Oddot, save your drafts, let work and sync finish, pause scheduled jobs and quit the app. Back up the entire data folder before replacing anything. See the [backup and rollback checklist (中文)](docs/UPGRADE.zh-CN.md).
+
+1. **Install Oddot.** Extract the archive and move `Oddot.app` to `~/Applications`. If you want both configurations, follow the instructions below before moving either app.
+2. **Set up Home.** [Choose the Home model](#choose-the-home-model) and send a short message without personal data to verify the connection. If you restored an existing profile, check your memories, chats and Work history before re-enabling permissions, schedules and device pairings.
+3. **Start Dreaming.** Add and sync a familiar source in **Connectors → Available**. Review the records. The first pass requires **Full access** in Home and can send excerpts to your chosen model. Confirm the sources when you’re ready.
+
+To keep both configurations, extract the archives into separate folders. Both contain `Oddot.app`. Rename one in Finder (for example, `Oddot Work.app`) before moving them into `~/Applications`. Keep the `.app` extension and decline any prompt to replace the other app. Each configuration has its own data and permissions. Copies of the same configuration share a profile.
 
 ### Choose the Home model
 
-- **Settings → Model & API is available.** Install the Claude Code CLI (`claude`). Choose **Add profile** or **Import local** to read a profile from DSH, Claude Code, Codex or environment variables. Verify the provider’s endpoint and model, enter the API key if needed and choose the matching protocol (Anthropic Messages, OpenAI Responses or OpenAI Chat Completions). **Test connection** sends a short request that may incur charges. Save and activate the profile. Keys are stored in Keychain. The recommended default is DeepSeek 1214 (`deepseek-v4-1-flash-261214`). Home stays on the selected model until you change it here. Work can use a different model.
+- **Settings → Model & API is available.** Install the Claude Code CLI (`claude`). Choose **Add profile** or **Import local** to read a profile from DSH, Claude Code, Codex or environment variables. Verify the provider’s endpoint and model, enter the API key if needed and choose the matching protocol (Anthropic Messages, OpenAI Responses or OpenAI Chat Completions). **Test connection** sends a short request that may incur charges. Save and activate the profile. Keys are stored in Keychain. Home stays on the selected model until you change it here. Work can use a different model.
 - **Settings has no Model & API tab.** Install the Codex CLI (`codex`), sign in and check that your account can access your chosen model. Audio features may require separate permissions.
 
 If you use both configurations, pair each one separately with your iPhone. Match the last eight hex digits in the invitation name to the first four bytes of the displayed fingerprint. The current Watch app reads to-dos from the default iCloud folder only. The separate channel is off by default and requires a compatible Watch client.

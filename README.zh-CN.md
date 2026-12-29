@@ -1,12 +1,7 @@
 <p align="center"><a href="README.md">English</a>　·　<strong>简体中文</strong></p>
 
-<h1 align="center">奇异点 · Oddot</h1>
-
-<p align="center"><strong>未开口，已着手。</strong><br>
-奇异点把邮件、会议和聊天里的约定整理成待办。你可以回看依据，选好要分享的内容，再交给 Work。</p>
-
 <p align="center">
-  <a href="docs/assets/zh-cover.png"><img src="docs/assets/zh-cover.png" alt="奇异点的青摺首页，山影、朱日与对话输入框"></a>
+  <a href="docs/assets/zh-cover.png"><img src="docs/assets/zh-cover.png" alt="奇异点 · Oddot，记住来龙去脉，接着做下一件事。流光图标与蓝紫色极光。"></a>
 </p>
 
 <!-- DEMO_VIDEO_START -->
@@ -20,15 +15,20 @@
 <!-- DEMO_VIDEO_END -->
 
 <p align="center">
+  <strong>未开口，已着手。</strong><br>
+  奇异点把邮件、会议和聊天里的约定整理成待办。你可以回看依据，选好要分享的内容，再交给 Work 里的智能体。
+</p>
+
+<p align="center">
   <a href="#安装奇异点"><strong>安装指南</strong></a> ·
   <a href="#核心亮点">核心亮点</a> ·
-  <a href="#103-多端协作">1.03 多端协作</a> ·
-  <a href="#102-新功能">1.02 新功能</a> ·
+  <a href="#多端协作">多端协作</a> ·
   <a href="#界面风格">界面风格</a> ·
-  <a href="#未开口已理清">使用场景</a> ·
+  <a href="#远程协作语音与隐私控制">远程协作</a> ·
+  <a href="#展览开幕前">使用场景</a> ·
   <a href="#全渠道连接器">连接器</a> ·
   <a href="#原生音视频">原生音视频</a><br>
-  <a href="#dreaming-20">Dreaming 2.0</a> ·
+  <a href="#dreaming">Dreaming</a> ·
   <a href="#人物与项目">人物与项目</a> ·
   <a href="#待办与-work">待办与 Work</a> ·
   <a href="#每日复盘与周报">复盘</a> ·
@@ -51,7 +51,13 @@
 | **哪些工作可以交出去？** | 从待办预览 Work 草稿，选择要附上的依据。让两个智能体分屏工作，一个整理结果，一个独立复核。 |
 | **这一周推进了什么？** | 从 24 小时活动分布、已完成的待办和每日手记回看一天，再用周报梳理进展和遗留事项。 |
 
-## 1.03 多端协作
+<p align="center">
+  <a href="docs/assets/zh-home.png"><img src="docs/assets/zh-home.png" alt="流光深色首页，蓝紫色光带环绕对话框和语音按钮"></a>
+</p>
+
+*本页应用截图均来自奇异点 Mac 端，使用流光深色界面和模拟数据。点击图片可查看原图。*
+
+## 多端协作
 
 在 Mac 上整理资料，出门时用 iPhone 追问进展，走到现场再用手表记下新发现。手机和手表可以分别启用。
 
@@ -67,17 +73,13 @@ iPhone 和 Apple Watch 的模拟器包只能在模拟器中运行。真机需要
 
 ### 界面风格
 
-Mac 默认使用 **青摺（Aizuri）**，浅色像和纸上的木版画，深色保留靛青底和朱红印记。在 **设置 → 通用 → 界面风格** 选择 **流光（Flow）**，界面和应用图标会一起更新。浅色、深色或跟随系统可以单独设置。
+在 **设置 → 通用 → 界面风格** 选择 **流光（Flow）**，就能看到首页的蓝紫色光带和半透明面板，程序坞图标也会同步更新。Mac 默认使用 **青摺（Aizuri）**，以和纸、靛青和朱印呈现木版画质感。外观可单独设为浅色、深色或跟随系统。
 
-<table>
-<tr>
-<td width="50%"><a href="docs/assets/zh-styles.png"><img src="docs/assets/zh-styles.png" alt="浅色设置，已选青摺，右侧可选流光"></a></td>
-<td width="50%"><a href="docs/assets/zh-styles-dark.png"><img src="docs/assets/zh-styles-dark.png" alt="深色设置，青摺与流光的界面及图标预览"></a></td>
-</tr>
-<tr><td><strong>浅色</strong> · 青摺与流光</td><td><strong>深色</strong> · 两种风格的图标和预览</td></tr>
-</table>
+<p align="center">
+  <a href="docs/assets/zh-styles.png"><img src="docs/assets/zh-styles.png" width="640" alt="深色界面风格设置，右侧已选流光，左侧为青摺预览"></a>
+</p>
 
-## 1.02 新功能
+## 远程协作、语音与隐私控制
 
 | 功能 | 从这里开始 |
 | :--- | :--- |
@@ -87,14 +89,14 @@ Mac 默认使用 **青摺（Aizuri）**，浅色像和纸上的木版画，深�
 | **语音追问** | 在「设置 → 语音」选择原生 Codex 或本地极速流，再从首页开始对话。可以在播报时插话。本地模式在 Mac 上识别和合成语音，回答仍由所选模型生成。 |
 | **隐私过滤与 Hook** | 在「连接器 → Hook」配对本机过滤程序，对选定来源先过滤再保存。另可[测试事件和模型输入](docs/hooks.zh-CN.md)，测试默认关闭，退出应用后重置。 |
 
-## 未开口，已理清
+## 展览开幕前
 
-**“「城市切片」开幕前，还有哪些事没定？”**
+**「城市切片」开幕前，还有哪些事没定？**
 
 印厂在邮件里说周三中午截稿。策展人林一在群里答应量展板，日历上只写着下午四点去展厅。奇异点把这三条记录放到一起，指出送印前还缺的关键信息是**两块入口展板的内框净宽**。到现场时，顺便带上哑光纸样张，就能在展灯下核对反光情况。
 
 <p align="center">
-  <a href="docs/assets/zh-chat.png"><img src="docs/assets/zh-chat.png" alt="奇异点汇总签样期限、展厅碰面时间和待确认的展板尺寸"></a>
+  <a href="docs/assets/zh-chat.png"><img src="docs/assets/zh-chat.png" alt="流光深色聊天页汇总签样期限、展厅碰面时间和待确认的展板尺寸"></a>
 </p>
 
 | 接下来 | 可以这样问 |
@@ -104,14 +106,12 @@ Mac 默认使用 **青摺（Aizuri）**，浅色像和纸上的木版画，深�
 | 持续跟进 | 「每个工作日上午九点列出还在等别人回复的事，按截止时间排序。」 |
 | 分工 | 「按作品目录做一份送印清单，再请另一个智能体独立清点文件，把差异列出来。」 |
 
-*本页应用截图均来自奇异点 Mac 端，使用青摺界面和模拟数据。点击图片可查看原图。*
-
 ## 全渠道连接器
 
 从 **连接器 → 可使用** 选一个来源，打开接入指南，核对账号、目录和权限后再同步。你可以先接入邮箱和日历，等需要核对设计稿或讨论记录时再添加其他来源。
 
 <p align="center">
-  <a href="docs/assets/zh-connectors.png"><img src="docs/assets/zh-connectors.png" alt="青摺深色界面的可使用连接器，包括 Gmail、Notion、GitHub、日历和 Zoom"></a>
+  <a href="docs/assets/zh-connectors.png"><img src="docs/assets/zh-connectors.png" alt="流光深色界面的可使用连接器，包括 Gmail、Notion、GitHub、日历和 Zoom"></a>
 </p>
 
 | 类别 | 来源举例 |
@@ -130,14 +130,14 @@ Mac 默认使用 **青摺（Aizuri）**，浅色像和纸上的木版画，深�
 在现场说一句「哑光纸先试一张」，和确认整批印刷是两回事。回到 Mac 后，可以先查看带时间的逐字稿，再回听那几秒原声，判断这次讨论定下了什么。
 
 <p align="center">
-  <a href="docs/assets/zh-audio.png"><img src="docs/assets/zh-audio.png" alt="首页语音通话正在播报，波形旁可静音、打断或挂断"></a>
+  <a href="docs/assets/zh-audio.png"><img src="docs/assets/zh-audio.png" alt="流光深色首页正在播报，彩色光环下方显示波形和静音、打断、挂断按钮"></a>
 </p>
 
-- **原声与逐字稿**　[Just Press Record](macOS/Resources/Guides/just-press-record/zh-Hans-human.md) 和奇异点 Pulse 可提供录音。经你同意后，奇异点通过已登录的 Codex 将音频片段交给具备音频权限的 Astra 6.3 处理，保留本地原件供核对。
+- **原声与逐字稿**　[Just Press Record](macOS/Resources/Guides/just-press-record/zh-Hans-human.md) 和奇异点 Pulse 可提供录音。经你同意后，奇异点通过已登录的 Codex 将音频片段交给具备音频权限的 Astra 处理，保留本地原件供核对。
 - **关联项目**　另行授权录音服务读写记忆后，它可以核对人名与项目，并依据逐字稿新增或修订记忆。请先查看[完整记忆访问范围](#本地优先与隐私)。
 - **会议音视频**　[Zoom](macOS/Resources/Guides/zoom/zh-Hans-human.md) 可读取导出的聊天、字幕和录制信息。[腾讯会议](macOS/Resources/Guides/tencent-meeting/zh-Hans-human.md) 可从本地录像核对会议时间和时长。各来源可读取的内容不同，导入录像不代表已分析全部画面。
 
-## Dreaming 2.0
+## Dreaming
 
 你忙着准备展览时，Dreaming 会沿着时间线整理资料。打开「整理」就能看到当天有哪些关键节点、哪些问题还在等你回答，以及涉及哪些人和项目。
 
@@ -230,14 +230,17 @@ Mac 默认使用 **青摺（Aizuri）**，浅色像和纸上的木版画，深�
 
 可从 [Oddot 仓库](https://github.com/sheepyedu/Oddot) 获取源码，按[下方步骤构建](#从源码构建)。已有安装包时，请先按 [Mac 安装说明](macOS/RELEASE-1.03.md) 核对来源、SHA-256 和签名。本地构建采用临时签名，未经 Apple 公证。
 
-1. **升级前先备份。** 保存草稿，等 Work 和同步结束，暂停定时任务并退出旧应用。按[升级与回退清单](docs/UPGRADE.zh-CN.md)备份完整资料目录。
-2. **安装。** 两个安装包内都叫 `Oddot.app`，请分别解压到不同目录。如需并存，先在访达中将其中一个改名，例如 `Oddot Work.app`，保留 `.app` 后缀，再将两者放入 `~/Applications`。遇到替换提示请取消。两种构建配置的资料与权限独立，复制同一种配置的应用仍会共用资料。
-3. **配置首页。** 按下方说明完成设置，试发一条不含私人资料的消息，确认能收到回复。升级用户请先抽查记忆、聊天和 Work 历史，再重新确认权限、定时任务和设备配对。
-4. **启动 Dreaming。** 到「连接器 → 可使用」接入并同步一个常用来源，核对记录。首次整理要求首页设为「完全访问」，资料片段可能发送给所选模型。了解权限后，再确认要整理的来源。
+如果已在使用奇异点，请在替换应用前保存草稿，等 Work 和同步完成后暂停定时任务，退出应用，并按[备份与回退清单](docs/UPGRADE.zh-CN.md)备份完整资料目录。
+
+1. **安装奇异点。** 解压安装包，将 `Oddot.app` 移到 `~/Applications`。如果需要同时使用两种构建配置，请先看下方的并存说明。
+2. **配置首页。** [选择首页模型](#选择首页模型)，试发一条不含私人资料的消息，确认能收到回复。如果恢复了已有资料，请先抽查记忆、聊天和 Work 历史，再重新确认权限、定时任务和设备配对。
+3. **启动 Dreaming。** 到「连接器 → 可使用」接入并同步一个常用来源，核对记录。首次整理要求首页设为「完全访问」，资料片段可能发送给所选模型。了解权限后，再确认要整理的来源。
+
+两种构建配置的应用都叫 `Oddot.app`。如需并存，请分别解压到不同目录，在访达中将其中一个改名，例如 `Oddot Work.app`。保留 `.app` 后缀，再将两者移到 `~/Applications`。遇到替换提示请取消。两种配置的资料与权限独立，同一种配置的多个副本会共用资料。
 
 ### 选择首页模型
 
-- **设置中有「模型与 API」**　安装 Claude Code CLI（`claude`），选择「添加配置」或「本机导入」。支持从 DSH、Claude Code、Codex 和环境变量中导入。核对服务地址和模型，按需填写 API Key，选择服务商支持的协议（Anthropic Messages、OpenAI Responses 或 OpenAI Chat Completions）。点「测试连接」会发送一条简短请求，可能产生费用。保存并启用配置，密钥存放在系统钥匙串中。默认推荐 DeepSeek 1214（`deepseek-v4-1-flash-261214`）。首页固定使用这里选定的模型，Work 可独立切换。
+- **设置中有「模型与 API」**　安装 Claude Code CLI（`claude`），选择「添加配置」或「本机导入」。支持从 DSH、Claude Code、Codex 和环境变量中导入。核对服务地址和模型，按需填写 API Key，选择服务商支持的协议（Anthropic Messages、OpenAI Responses 或 OpenAI Chat Completions）。点「测试连接」会发送一条简短请求，可能产生费用。保存并启用配置，密钥存放在系统钥匙串中。首页固定使用这里选定的模型，Work 可独立切换。
 - **设置中没有「模型与 API」**　安装 Codex CLI（`codex`）并登录，确认账号能使用所选模型。音频功能可能需要额外权限。
 
 同时使用两种配置时，请在 iPhone 上分别配对。邀请名称末尾的 8 位十六进制字符对应身份指纹的前 4 个字节。当前手表端只读取 iCloud 默认目录中的待办，独立通道默认关闭，需配合支持该通道的手表端使用。
@@ -297,4 +300,4 @@ export ODDOT_SANDBOX_SIGNING=adhoc
 
 奇异点以 [MIT 许可证](LICENSE) 开源。随附的第三方软件保留各自许可条款，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-[Oddot 仓库](https://github.com/sheepyedu/Oddot) · [Mac 版本说明](macOS/RELEASE-1.03.md) · [升级清单](docs/UPGRADE.zh-CN.md) · [English](README.md)
+[Oddot 仓库](https://github.com/sheepyedu/Oddot) · [Mac 安装说明](macOS/RELEASE-1.03.md) · [升级清单](docs/UPGRADE.zh-CN.md) · [English](README.md)
