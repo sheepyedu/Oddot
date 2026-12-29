@@ -50,6 +50,7 @@ struct AuroraMotion: Equatable {
     var dreaming = false
     var editing = false
     var dark = false
+    private(set) var style: OddotStyle = .active
     var motion = AuroraMotion()
     weak var stream: AuroraStream? {
         didSet {
@@ -185,7 +186,10 @@ struct AuroraMotion: Equatable {
         if inactive { requestStill() }
     }
 
-    func configure(dark: Bool, active: Bool, reduced: Bool, editing: Bool, count: Int, dreaming: Bool) {
+    func configure(dark: Bool, active: Bool, reduced: Bool, editing: Bool, count: Int, dreaming: Bool,
+                   style: OddotStyle = .active) {
+        let changedStyle = self.style != style
+        self.style = style
         if !editing || dreaming || !active { dismissOrigin = nil }
         if self.editing != editing || previousCount != count {
             if previousCount != count && editing { motion.typing = min(1, motion.typing + 0.58) }
@@ -204,6 +208,9 @@ struct AuroraMotion: Equatable {
         self.front = active
         if reduced || !active { motion.advance(by: 0, editing: editing, reduced: true) }
         visibility()
+        // A live link draws on the next refresh. Inspection and Reduce Motion
+        // pause it, so explicitly schedule one still with the new pipeline.
+        if changedStyle { requestStill() }
     }
 
     private func interact() {
@@ -240,7 +247,8 @@ struct AuroraMotion: Equatable {
         }
         stream?.frame = motion
         lastFrame = now
-        gpu.draw(to: drawable.texture, frame: motion.frame(bounds.size, dark: dark, dreaming: dreaming), on: command)
+        gpu.draw(to: drawable.texture, frame: motion.frame(bounds.size, dark: dark, dreaming: dreaming),
+                 style: style, on: command)
         command.commit()
         // Schedule first, update the small retained layers while the GPU works, then
         // present both in the same transaction. Never wait for rendering to finish.
@@ -253,6 +261,7 @@ struct AuroraMotion: Equatable {
 private struct AuroraMetalView: NSViewRepresentable {
     let stream: AuroraStream
     let gpu: AuroraGPU
+    let style: OddotStyle
     var dark, active, reduced, editing: Bool
     var count: Int
     var dreaming: Bool
@@ -265,7 +274,8 @@ private struct AuroraMetalView: NSViewRepresentable {
     func updateNSView(_ view: AuroraSurface, context: Context) {
         view.stream = stream
         view.dismissEditor = dismiss
-        view.configure(dark: dark, active: active, reduced: reduced, editing: editing, count: count, dreaming: dreaming)
+        view.configure(dark: dark, active: active, reduced: reduced, editing: editing, count: count,
+                       dreaming: dreaming, style: style)
     }
     static func dismantleNSView(_ view: AuroraSurface, coordinator: ()) {
         view.stopDisplayLink()
@@ -281,6 +291,7 @@ struct AuroraBackdrop: View {
     let count: Int
     var dreaming = false
     var dismiss: () -> Void
+    @Environment(\.oddotStyle) private var style
     @Environment(\.colorScheme) private var scheme
     @Environment(\.controlActiveState) private var activity
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -292,7 +303,7 @@ struct AuroraBackdrop: View {
                     AuroraStill(gpu: gpu, dark: scheme == .dark, editing: editing)
                 #else
                     AuroraMetalView(
-                        stream: stream, gpu: gpu, dark: scheme == .dark, active: activity != .inactive,
+                        stream: stream, gpu: gpu, style: style, dark: scheme == .dark, active: activity != .inactive,
                         reduced: reduced,
                         editing: editing, count: count, dreaming: dreaming, dismiss: dismiss)
                 #endif
@@ -303,18 +314,29 @@ struct AuroraBackdrop: View {
                         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduced || activity == .inactive)) { context in
                             let time = reduced ? 0 : context.date.timeIntervalSinceReferenceDate
                             let offset = AuroraFrame.drift(time, bounds.size)
-                            ZStack {
-                                ForEach(0..<3, id: \.self) { i in
-                                    Ellipse().stroke(Aizuri.celadon, lineWidth: 1)
-                                        .frame(width: size * (0.23 + CGFloat(i) * 0.032),
-                                               height: size * (0.08 + CGFloat(i) * 0.014))
+                            Group {
+                                if style.palette.artwork == .ribbon {
+                                    Circle().fill(.black.opacity(scheme == .dark ? 0.93 : 0.46))
+                                        .frame(width: size * 0.125)
+                                        .overlay(Circle().stroke(AngularGradient(
+                                            colors: [.indigo, .cyan, .indigo, .purple, .indigo],
+                                            center: .center), lineWidth: 1.5))
+                                        .rotationEffect(.radians(time * 0.58))
+                                } else {
+                                    ZStack {
+                                        ForEach(0..<3, id: \.self) { i in
+                                            Ellipse().stroke(Aizuri.celadon, lineWidth: 1)
+                                                .frame(width: size * (0.23 + CGFloat(i) * 0.032),
+                                                       height: size * (0.08 + CGFloat(i) * 0.014))
+                                        }
+                                        Circle().fill(Aizuri.indigo).frame(width: size * 0.125)
+                                            .overlay(Circle().stroke(Aizuri.washi, lineWidth: 1.4))
+                                        Circle().fill(Aizuri.seal).frame(width: size * 0.03)
+                                            .overlay(Circle().stroke(Aizuri.washi, lineWidth: 1.4))
+                                    }
+                                    .rotationEffect(.radians(-0.18 + 0.08 * sin(time * 0.18)))
                                 }
-                                Circle().fill(Aizuri.indigo).frame(width: size * 0.125)
-                                    .overlay(Circle().stroke(Aizuri.washi, lineWidth: 1.4))
-                                Circle().fill(Aizuri.seal).frame(width: size * 0.03)
-                                    .overlay(Circle().stroke(Aizuri.washi, lineWidth: 1.4))
                             }
-                            .rotationEffect(.radians(-0.18 + 0.08 * sin(time * 0.18)))
                             .position(x: bounds.size.width / 2 + offset.x, y: bounds.size.height * 0.52 + offset.y)
                         }
                     } else {

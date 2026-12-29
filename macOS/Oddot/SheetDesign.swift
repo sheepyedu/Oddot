@@ -1,68 +1,52 @@
 import SwiftUI
 
-/// The six fixed printing inks are declared with the mark in Orb.swift. These
-/// semantic pairs resolve against the drawing appearance of each window, including
-/// independently hosted AppKit editors, popovers and SwiftUI previews.
+/// Preserve the existing semantic names at all call sites. A retained NSColor
+/// (for example in an AppKit editor) looks up the current palette on every draw.
 extension Aizuri {
-    private static func pair(_ day: Int, _ night: Int, contrast: (Int, Int)? = nil) -> Color {
-        func color(_ value: Int) -> NSColor { NSColor(cgColor: pigment(value))! }
-        let light = color(day), dark = color(night)
-        let strongLight = contrast.map { color($0.0) } ?? light
-        let strongDark = contrast.map { color($0.1) } ?? dark
-        return Color(nsColor: NSColor(name: nil) { appearance in
-            switch appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua,
-                                                .darkAqua, .aqua]) {
-            case .accessibilityHighContrastDarkAqua: strongDark
-            case .accessibilityHighContrastAqua: strongLight
-            case .darkAqua: dark
-            default: light
-            }
-        })
-    }
-
-    // Fixed inks define a ramp. Paper and fields stay opaque even above live Metal.
-    static let paper = pair(0xF4EEDF, 0x0C1420)
-    static let field = pair(0xF8F4EC, 0x121F31)
-    static let surface = pair(0xFCF9F1, 0x1A2D46)
-    static let rail = pair(0xE5E9DE, 0x121F31)
-    static let well = pair(0xE8EDE5, 0x203750)
-    static let selected = pair(0xC6D3CC, 0x2C4D65)
-    static let gutter = pair(0xF4EEDF, 0x263E5C)
-    static let rule = pair(0xC4CEC5, 0x34506B, contrast: (0x426A7D, 0xAEBFC4))
-    static let outline = pair(0x9FB2B0, 0x527187, contrast: (0x1D3657, 0xC6D3CC))
-
-    static let ink = pair(0x1D3657, 0xF4EEDF, contrast: (0x102742, 0xFFFAEE))
-    static let secondary = pair(0x385968, 0xB7CAD0, contrast: (0x203D56, 0xE7EDE2))
-    static let caption = pair(0x405C69, 0xAEBFC4, contrast: (0x284A61, 0xD3DFD9))
-    static let accent = pair(0x315C70, 0xA1C8D0, contrast: (0x1D3657, 0xE3EEE6))
-    static let lake = pair(0x295B79, 0x95C3DA)
-    static let slate = pair(0x435772, 0xB1C5DD)
-    static let jade = pair(0x2F5E5B, 0x92C9BE)
-    static let moss = pair(0x455B43, 0xB7CEAC)
-    static let warning = pair(0x744E29, 0xE1B87F, contrast: (0x603904, 0xFFE1B1))
-    static let danger = pair(0x9C3020, 0xFFA58B, contrast: (0x822311, 0xFFCBBC))
-    static let action = pair(0x1D3657, 0xBAD1CE)
-    static let onAction = pair(0xF8F4EC, 0x10233C)
-    static let night = Color(cgColor: pigment(0x0C1420))
-    static let daylight = Color(cgColor: pigment(0xF8F4EC))
-
-    // Preserve the macOS control accent as a second ink in the default swatch.
+    static let paper = pair(\.paper)
+    static let field = pair(\.field)
+    static let surface = pair(\.surface)
+    static let rail = pair(\.rail)
+    static let well = pair(\.well)
+    static let selected = pair(\.selected)
+    static let gutter = pair(\.gutter)
+    static let rule = pair(\.rule)
+    static let outline = pair(\.outline)
+    static let ink = pair(\.ink)
+    static let secondary = pair(\.secondary)
+    static let caption = pair(\.caption)
+    static let accent = pair(\.accent)
+    static let lake = pair(\.lake)
+    static let slate = pair(\.slate)
+    static let jade = pair(\.jade)
+    static let moss = pair(\.moss)
+    static let warning = pair(\.warning)
+    static let danger = pair(\.danger)
+    static let action = pair(\.action)
+    static let onAction = pair(\.onAction)
+    static let night = pair(\.night)
+    static let daylight = pair(\.daylight)
     static let system = Color(nsColor: NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let base = NSColor(cgColor: pigment(dark ? 0xAFD4D2 : 0x284E60))!
+        let base = OddotStylePalette.current.system.resolve(appearance)
         return base.blended(withFraction: 0.13, of: .controlAccentColor) ?? base
     })
 
-    // Keep the original per-source normalization. Quantize its square-root
-    // response into four printing inks and reserve the empty ground for zero.
+    // Preserve the per-source square-root scale and reserve empty ground for zero.
     static func heat(_ count: Int, peak: Int, dark: Bool) -> Color {
-        guard count > 0 else { return Aizuri.well }
+        guard count > 0 else { return well }
         let level = sqrt(Double(count) / Double(max(1, peak)))
-        switch level {
-        case ..<0.32: return dark ? Aizuri.azurite : Aizuri.pale
-        case ..<0.58: return Aizuri.celadon
-        case ..<0.83: return dark ? Aizuri.pale : Aizuri.azurite
-        default: return dark ? Aizuri.washi : Aizuri.indigo
+        let index = level < 0.32 ? 0 : level < 0.58 ? 1 : level < 0.83 ? 2 : 3
+        return (dark ? darkHeat : lightHeat)[index]
+    }
+
+    private static let lightHeat = ramp(dark: false)
+    private static let darkHeat = ramp(dark: true)
+    private static func ramp(dark: Bool) -> [Color] {
+        (0..<4).map { index in
+            Color(nsColor: NSColor(name: nil) { _ in
+                let color = OddotStylePalette.current.heat[index]
+                return dark ? color.dark : color.light
+            })
         }
     }
 
@@ -78,19 +62,32 @@ private struct PrintSurface: ViewModifier {
     let radius: CGFloat
     let edge: Color?
     let focused: Bool
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var opaque
+
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let glass = style.palette.finish == .glass
         let strong = contrast == .increased
+        let translucent = glass && !strong && !opaque
+        // Preserve smaller, deliberately specified radii on compact controls.
+        let shape = RoundedRectangle(cornerRadius: glass && radius >= Aizuri.radius ? 14 : radius, style: .continuous)
         let line = focused ? Aizuri.accent : strong ? Aizuri.secondary : (edge ?? Aizuri.rule)
         content
             .background {
-                if opaque { shape.fill(Aizuri.field) }
-                shape.fill(fill)
+                if translucent {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(fill.opacity(scheme == .dark ? 0.64 : 0.72))
+                    shape.fill(LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.055 : 0.28), .clear],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                } else {
+                    if opaque { shape.fill(Aizuri.field) }
+                    shape.fill(fill)
+                }
             }
             .overlay {
-                shape.strokeBorder(line, lineWidth: strong || focused ? 1.5 : 0.8)
+                shape.strokeBorder(line, lineWidth: strong || focused ? 1.5 : glass ? 0.75 : 0.8)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
     }
@@ -105,13 +102,20 @@ extension View {
 
 /// A small four-step imprint. It can mark a section boundary without extra copy.
 struct AizuriRegister: View {
+    @Environment(\.oddotStyle) private var style
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(0..<4, id: \.self) { index in
-                Rectangle().fill([Aizuri.pale, Aizuri.celadon, Aizuri.azurite, Aizuri.indigo][index])
-                    .frame(width: CGFloat(24 >> index), height: 4)
-            }
-        }.accessibilityHidden(true).allowsHitTesting(false)
+        if style.palette.finish == .glass {
+            Capsule().fill(LinearGradient(colors: [.cyan, .blue, .indigo, .purple],
+                                          startPoint: .leading, endPoint: .trailing))
+                .frame(width: 51, height: 3).accessibilityHidden(true).allowsHitTesting(false)
+        } else {
+            HStack(spacing: 2) {
+                ForEach(0..<4, id: \.self) { index in
+                    Rectangle().fill([Aizuri.pale, Aizuri.celadon, Aizuri.azurite, Aizuri.indigo][index])
+                        .frame(width: CGFloat(24 >> index), height: 4)
+                }
+            }.accessibilityHidden(true).allowsHitTesting(false)
+        }
     }
 }
 
@@ -122,6 +126,7 @@ struct SheetHeading: View {
     let symbol: String
     let tone: Color
     let detail: String?
+    @Environment(\.oddotStyle) private var style
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     init(_ title: String, _ symbol: String, tone: Color = Aizuri.accent, detail: String? = nil) {
@@ -139,7 +144,14 @@ struct SheetHeading: View {
                 .symbolRenderingMode(.hierarchical)
                 .contentTransition(reduced ? .identity : .symbolEffect(.replace))
                 .frame(width: 38, height: 38)
-                .background(Aizuri.selected, in: .rect(cornerRadius: Aizuri.smallRadius))
+                .background {
+                    if style.palette.finish == .glass {
+                        RoundedRectangle(cornerRadius: 12).fill(tone.opacity(0.12).gradient)
+                            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(tone.opacity(0.16)) }
+                    } else {
+                        RoundedRectangle(cornerRadius: Aizuri.smallRadius).fill(Aizuri.selected)
+                    }
+                }
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: title)
@@ -155,6 +167,8 @@ struct SheetHeading: View {
 }
 
 private struct SheetTint: ViewModifier {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     let tone: Color
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorSchemeContrast) private var contrast
@@ -167,7 +181,12 @@ private struct SheetTint: ViewModifier {
                 Aizuri.paper
                     .overlay(alignment: .top) {
                         if !opaque && contrast != .increased {
-                            Rectangle().fill(tone.opacity(0.08)).frame(height: 2)
+                            if style.palette.finish == .glass {
+                                RadialGradient(colors: [tone.opacity(scheme == .dark ? 0.105 : 0.075), .clear],
+                                               center: .topLeading, startRadius: 12, endRadius: 330)
+                            } else {
+                                Rectangle().fill(tone.opacity(0.08)).frame(height: 2)
+                            }
                         }
                     }
                     .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
@@ -176,11 +195,12 @@ private struct SheetTint: ViewModifier {
 }
 
 private struct SheetInset: ViewModifier {
+    @Environment(\.oddotStyle) private var style
     let inset: CGFloat
     func body(content: Content) -> some View {
         content.frame(maxWidth: .infinity, alignment: .leading)
             .padding(inset)
-            .printSurface(Aizuri.field)
+            .printSurface(style.palette.finish == .glass ? Aizuri.surface : Aizuri.field)
     }
 }
 
