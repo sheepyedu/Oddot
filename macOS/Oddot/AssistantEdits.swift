@@ -34,7 +34,7 @@ enum AssistantEdits {
                 ],
             ]
         }
-        let id = text(36, "UUID. For creation, optionally supply a stable new UUID for retries.")
+        let id = text(100, "UUID. For creation, optionally supply a stable new UUID for retries.")
         let revision = text(64, "Exact current revision from a fresh read. Re-read before resolving conflicts.")
         let date = text(40, "ISO 8601 with a timezone or a local YYYY-MM-DD. Empty string clears the date.")
         let bool: Object = ["type": "boolean"]
@@ -91,7 +91,7 @@ enum AssistantEdits {
         memory["appendBody"] = text(16000, "Add a paragraph without replacing body. Mutually exclusive with body.")
         memory["addLinks"] = ids
         memory["removeLinks"] = ids
-        todo["id"] = text(36, "To-do UUID or exact public reference (#N) from desktop_search.")
+        todo["id"] = text(100, "To-do UUID or exact public reference (#N) from desktop_search.")
         todo["expectedRevision"] = revision
         return [
             makeMemory,
@@ -256,11 +256,39 @@ enum AssistantEdits {
     }
 
     static func apply(
-        name: String, args: Object, app: OddotStore, memories: MemoryStore,
+        name: String, args input: Object, app: OddotStore, memories: MemoryStore,
         dreaming: Bool = false, eventTime: Date? = nil, cleanup: Bool = false, recording: Bool = false
     ) throws -> Object {
         guard !app.memoryReadOnly, !memories.dreamWriting else { throw Failure.protected }
+        var args = input
+        for key in ["id", "sourceID"] {
+            if let token = input[key] as? String { args[key] = token.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        for key in ["links", "addLinks", "removeLinks"] {
+            if let links = input[key] as? [String] { args[key] = links.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }
+        }
         let id = try validateRequest(name, checkedFields(args,generated:dreaming), desk: app.desk)
+        // Check before completion proposals, duplicate/retry receipts or any
+        // mutation. A valid revision never grants access to a local reminder.
+        let hidden = app.desk.privateTodoIDs(in: memories.allRecords)
+        if name.hasPrefix("memory_") {
+            let other = (args["sourceID"] as? String).flatMap(UUID.init(uuidString:))
+            guard hidden.isDisjoint(with: [id, other].compactMap { $0 }) else { throw Failure.protected }
+            for key in ["links", "addLinks", "removeLinks"] {
+                let links = (args[key] as? [String] ?? []).compactMap(UUID.init(uuidString:))
+                guard hidden.isDisjoint(with: links) else { throw Failure.badLink }
+            }
+            if name == "memory_delete" || name == "memory_merge", let removed = other ?? id,
+               memories.allRecords.contains(where: { hidden.contains($0.id) && $0.links.contains(removed) }) {
+                throw Failure.protected
+            }
+        }
+        if name == "todo_create", let id {
+            guard !app.storageProblem, !memories.error else { throw Failure.storage }
+            guard memories.matchesSavedLibrary() else { throw Failure.stale }
+            guard !hidden.contains(id) else { throw Failure.protected }
+        }
+        if !dreaming && name == "todo_update", app.ambiguousHomeTodoEdit { throw Failure.invalid }
         // Memory chat's routine-cleanup grant is narrower than a Dreaming pass
         // or a user's explicit one-turn edit. Validate both sides of a merge.
         if cleanup && !dreaming && name.hasPrefix("memory_") {
@@ -289,27 +317,17 @@ enum AssistantEdits {
             if let pair = app.desk.taskPairs?.first(where:{ $0.task == id && $0.muted != true }),
                var item = app.desk.todos.first(where:{$0.id == pair.todo && $0.finished == nil}) {
                 guard matchesSavedDesk(app) else {throw Failure.stale}
+                guard app.desk.chatTodos(in: memories.allRecords).contains(where: { $0.id == item.id })
+                else { throw Failure.protected }
                 let changed = item.suggestCompletion(at:Date(),reason:"",evidence:[rev],sources:["oddot"])
                 if changed && !app.persistAssistantTodo(item) {throw Failure.storage}
                 var result = receipt(id,rev,created:false,changed:changed)
                 result["completion"] = "pending_user_confirmation"
                 return result
             }
-            if row.isPrivate && (row.privateReminder != nil || TaskSync.qualifies(row,at:Date())) {
-                var updated = row
-                var item = row.privateReminder ?? TaskSync.project(row,as:id)
-                let changed = item.suggestCompletion(at:Date(),reason:"",evidence:[rev],sources:["oddot"])
-                if changed {
-                    updated.privateReminder = item
-                    guard memories.commitConsolidation(memories.allRecords.map{$0.id == id ? updated : $0}) else {throw Failure.storage}
-                }
-                var result = receipt(id,revision(updated),created:false,changed:changed)
-                result["completion"] = "pending_user_confirmation"
-                return result
-            }
         }
         if name.hasPrefix("memory_") {
-            return try editMemory(create, id, args, memories, dreaming || cleanup, eventTime, recording)
+            return try editMemory(create, id, args, memories, dreaming || cleanup, eventTime, recording, hidden)
         }
         return try editTodo(create, id, args, app, memories, dreaming, dreaming ? eventTime : nil)
     }
@@ -391,7 +409,8 @@ enum AssistantEdits {
     }
 
     private static func editMemory(
-        _ create: Bool, _ id: UUID?, _ args: Object, _ store: MemoryStore, _ dreaming: Bool, _ at: Date?, _ recording: Bool
+        _ create: Bool, _ id: UUID?, _ args: Object, _ store: MemoryStore, _ dreaming: Bool, _ at: Date?, _ recording: Bool,
+        _ hidden: Set<UUID>
     ) throws -> Object {
         guard !store.error else { throw Failure.storage }
         guard store.matchesSavedLibrary() else { throw Failure.stale }
@@ -425,6 +444,8 @@ enum AssistantEdits {
         }
         if args["links"] != nil, let old {
             item.links = store.memoryIndex.mergingVisibleLinks(item.links, previous: old.links)
+            let retained = Set(item.links)
+            item.links.append(contentsOf: old.links.filter { hidden.contains($0) && !retained.contains($0) })
         }
         let valid = Set(store.allRecords.map(\.id)).subtracting([item.id])
         guard Set(item.links).isSubset(of: valid) else { throw Failure.badLink }
@@ -441,7 +462,7 @@ enum AssistantEdits {
                 $0.id != item.id && $0.category == item.category && normalized($0.title) == normalized(item.title)
             }
             if let row = duplicates.first {
-                if create && id == nil && duplicates.count == 1 && !row.isFrozen {
+                if create && id == nil && duplicates.count == 1 && !row.isFrozen && !hidden.contains(row.id) {
                     var copy = item
                     copy.id = row.id
                     copy.updated = row.updated

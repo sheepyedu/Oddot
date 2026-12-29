@@ -235,6 +235,13 @@ enum EditChecks {
         let planner = app.planner
         precondition(!planner.context(app).split(separator: "\n").contains { $0.hasPrefix("#12 ") })
         precondition(planner.referencePreview(app, query: "待办 #12 到期了吗")?.contains(target.text) == true)
+        planner.executor = { prompt, _ in
+            precondition(prompt.contains("Example 1") && prompt.contains("Example 2"))
+            return #"{"answer":"预览","action":"reschedule","when":"2030-05-02 11:45"}"#
+        }
+        planner.input = "把待办 #1 和 #2 改到明天"
+        await planner.chat(app, includeTasks: false)
+        precondition(app.todoChatChange == nil && app.desk.todos == rows.reversed())
         planner.executor = { prompt, web in
             precondition(!web && prompt.contains(target.text) && !prompt.contains(other.text))
             return #"{"answer":"预览","action":"reschedule","when":"2030-05-02 11:45"}"#
@@ -344,7 +351,107 @@ enum EditChecks {
         defer { free(path) }
         let physical = URL(fileURLWithPath: String(cString: path), isDirectory: true)
         try legacyReferences(root: physical)
+        try reminderPrivacy(root: physical)
         try await privateNumbers(root: physical)
+    }
+
+    private static func reminderPrivacy(root: URL) throws {
+        typealias Input = [String: Any]
+        let fm = FileManager.default, base = root.appendingPathComponent("reminder-privacy-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: base) }
+        let home = base.appendingPathComponent("desktop"), folder = base.appendingPathComponent("memory")
+        let app = OddotStore(dataFolder: home), store = MemoryStore(folder: folder)
+        let now = Date()
+        let retired = MemoryRecord(title: "Retire", body: "", category: .tasks,
+                                   updated: now.addingTimeInterval(-10), isPrivate: true, importance: 2)
+        let alias = UUID(), paired = UUID()
+        var owner = MemoryRecord(title: "PRIVATE_OWNER", body: "PRIVATE_BODY", category: .tasks,
+                                 updated: now, isPrivate: true, importance: 2)
+        owner.privateReminder = JournalTodo(id: alias, text: owner.title, created: now)
+        let stale = MemoryRecord(id: paired, title: "PRIVATE_PAIR", body: "", category: .tasks)
+        let related = MemoryRecord(title: "Visible project", body: "", category: .projects, links: [owner.id, paired])
+        precondition(store.commitConsolidation([owner, retired, stale, related]))
+        app.desk.taskPairs = [TaskPair(owner, todo: paired, fromTodo: true)]
+        app.assistantLibrary = store
+        app.bindTaskSync(store)
+        let reader = MemoryTools(root: base, includePrivate: true, sources: [])
+        func read(_ name: String, _ args: Input) -> Input { reader.invoke(["name": name, "arguments": args]) }
+        func deny(_ name: String, _ args: Input) throws {
+            let library = store.allRecords, todos = app.desk.todos
+            do {
+                _ = try AssistantEdits.apply(name: name, args: args, app: app, memories: store)
+                preconditionFailure("Unexpected private edit via " + name)
+            } catch AssistantEdits.Failure.protected {}
+            precondition(store.allRecords == library && app.desk.todos == todos)
+        }
+        let legacy = alias.uuidString.lowercased()
+        precondition(app.localTodoMatches("#P2").map(\.id) == [owner.id])
+        precondition(app.desk.modelMemories(in: store.allRecords).map(\.id) == [related.id])
+        for raw in [owner.id.uuidString, legacy, paired.uuidString] {
+            let token = " \t" + raw + "\n"
+            precondition(read("memory_get", ["id": token, "includeFrozen": true])["error"] as? String == "not_found")
+            precondition(read("memory_related", ["id": raw])["error"] as? String == "not_found")
+            for patch: Input in [["state": 4], ["title": "Hijack"], ["isPrivate": false]] {
+                var fields = patch
+                fields["id"] = token
+                fields["expectedRevision"] = AssistantEdits.revision(raw == paired.uuidString ? stale : owner)
+                try deny("memory_update", fields)
+            }
+            try deny("todo_create", ["id": token, "text": "Public collision"])
+            precondition(app.desk.todoNumber(UUID(uuidString: raw)!) == nil && app.localTodoMatches(" ＃P2 ").first?.id == owner.id)
+        }
+        for query in ["PRIVATE_", "#P2", owner.id.uuidString, legacy, paired.uuidString] {
+            precondition((read("memory_search", ["query": query, "includeFrozen": true])["items"] as? [Input])?.isEmpty == true)
+        }
+        let visible = read("memory_get", ["id": related.id.uuidString])
+        precondition((visible["links"] as? [String])?.isEmpty == true)
+        precondition((read("memory_related", ["id": related.id.uuidString])["items"] as? [Input])?.isEmpty == true)
+        // Remove the synthetic stale alias before exercising ordinary sync.
+        app.desk.taskPairs = nil
+        precondition(store.commitConsolidation([owner, retired]))
+        for completed in [true, false] {
+            var projected = app.localTodoMatches(legacy)[0]
+            projected.finished = completed ? now : nil
+            precondition(app.persist(projected))
+            app.syncTasks()
+            let reopened = OddotStore(dataFolder: home), saved = MemoryStore(folder: folder)
+            reopened.assistantLibrary = saved
+            reopened.bindTaskSync(saved)
+            precondition(saved.allRecords.first { $0.id == owner.id }?.privateReminder?.id == alias)
+            precondition(reopened.localTodoMatches(legacy).map(\.id) == [owner.id] && reopened.hasPrivateTodoReference(legacy))
+            precondition(reopened.localTodoMatches("#P2").map(\.id) == [owner.id])
+            precondition((reopened.localTodoMatches(legacy)[0].finished != nil) == completed)
+        }
+        precondition(store.remove(retired.id))
+        let ledger = try JSONSerialization.jsonObject(with: Data(contentsOf: store.privateTodoNumbersFile)) as! NSDictionary
+        try fm.removeItem(at: store.privateTodoNumbersFile)
+        let fresh = OddotStore(dataFolder: home), restored = MemoryStore(folder: folder)
+        fresh.assistantLibrary = restored
+        fresh.bindTaskSync(restored)
+        precondition(fresh.localTodoMatches("#P1").isEmpty && fresh.localTodoMatches("#P2").map(\.id) == [owner.id])
+        let recovered = try JSONSerialization.jsonObject(with: Data(contentsOf: restored.privateTodoNumbersFile)) as! NSDictionary
+        precondition(recovered == ledger)
+
+        let todo = JournalTodo(text: "OWNED_FREEZE")
+        precondition(fresh.persist(todo))
+        try DreamTransaction.syncTasks(app: fresh, library: restored, at: now)
+        let mirror = restored.allRecords.first { $0.id == todo.id }!
+        _ = try AssistantEdits.apply(name: "memory_update", args: [
+            "id": mirror.id.uuidString, "expectedRevision": AssistantEdits.revision(mirror), "isPrivate": true, "frozen": true,
+        ], app: fresh, memories: restored)
+        let frozen = restored.allRecords.first { $0.id == todo.id }!
+        precondition(frozen.isPrivate && frozen.isFrozen)
+        for _ in 0..<2 { try DreamTransaction.syncTasks(app: fresh, library: restored, at: now) }
+        precondition(restored.allRecords.filter { $0.title == todo.text } == [frozen])
+        precondition(fresh.desk.taskPairs?.first { $0.todo == todo.id }?.task == mirror.id)
+        for full in [true, false] {
+            let tools = MemoryTools(root: base, includePrivate: full, sources: [])
+            var query: Input = ["query": todo.text]
+            if full { query["includeFrozen"] = true }
+            let result = tools.invoke(["name": "memory_search", "arguments": query])
+            precondition((result["items"] as? [Input])?.isEmpty == true)
+        }
+        print("PASS private owner, pair and legacy ID fences, checkbox reload, retired index recovery and frozen mirror")
     }
 
     private static func legacyReferences(root: URL) throws {
@@ -392,7 +499,20 @@ enum EditChecks {
             let tools = MemoryTools(root: base, includePrivate: full, sources: [])
             return tools.invoke(["name": "desktop_search", "arguments": ["kind": "todos", "query": query]])["items"] as! [Input]
         }
-        let aliases = ["#1", "＃1", first.id.uuidString.lowercased(), first.id.uuidString]
+        let aliases = ["#1", "＃1", first.id.uuidString.lowercased(), first.id.uuidString, " #1 ", " \t\(first.id)\n"]
+        precondition(TodoReference.mentions(in: "待办 #1 和 #2") == [1, 2])
+        precondition(TodoReference.mentions(in: "  ＃1、＃２  ", scoped: true) == [1, 2])
+        precondition(TodoReference.mentions(in: "To-do #1 and #2, #3 and PR #4") == [1, 2, 3])
+        precondition(app.desk.ambiguousTodoEdit(in: "待办 #1 和 #2") && app.desk.todoID(for: "#1 和 #2") == nil)
+        precondition(Set(app.localTodoMatches("待办 #1 和 #2").map(\.id)) == [first.id, second.id])
+        precondition(search("待办 #1 和 #2", full: true).count == 2)
+        do {
+            _ = try AssistantEdits.apply(name: "todo_update", args: [
+                "id": "#1 和 #2", "expectedRevision": AssistantEdits.revision(first), "priority": true,
+            ], app: app, memories: store)
+            preconditionFailure("Multiple references accepted as one ID")
+        } catch AssistantEdits.Failure.missing {}
+        precondition(app.desk.todos == legacy.todos)
         for query in aliases {
             precondition(app.localTodoMatches(query).map(\.id) == [first.id])
             precondition(app.planner.referencePreview(app, query: query)?.contains("#1 Original") == true)

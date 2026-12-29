@@ -659,7 +659,7 @@ private struct TodoGuideHelp: View {
         VStack(alignment:.leading,spacing:11) {
             Text(app.t("待办是怎样更新的？","How do to-dos change?")).font(.headline)
             Label {
-                Text(app.t("红橙实带表示重要，完成后隐藏。", "A solid red-orange band marks an important to-do until it’s done."))
+                Text(app.t("实心斜角标表示重要，完成后隐藏。", "A solid corner band marks an important to-do until it’s done."))
             } icon: {
                 TodoCornerBands(important: true, localOnly: false).accessibilityHidden(true)
             }

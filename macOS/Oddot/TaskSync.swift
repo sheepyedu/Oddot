@@ -140,17 +140,61 @@ extension PersonalDesk {
     /// Tool IDs must be a single canonical token. Never extract a number from
     /// prose, use a retired reservation, or reinterpret a #P number as public.
     func todoID(for token: String) -> UUID? {
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = UUID(uuidString: token) { return id }
         let value = token.folding(options: .widthInsensitive, locale: nil)
         guard value.first == "#", let number = Int(value.dropFirst()), number > 0,
               value == "#\(number)" else { return nil }
         return todos.first { $0.privateTaskID == nil && todoNumber($0.id) == number }?.id
     }
+
+    func ambiguousTodoEdit(in text: String) -> Bool {
+        var targets = Set(TodoReference.mentions(in: text, scoped: true))
+        for id in TodoReference.uuids(in: text, scoped: false) {
+            targets.insert(todoNumber(id) ?? 0)
+        }
+        return targets.count > 1 || (!targets.isEmpty && !TodoReference.privateMentions(in: text, scoped: true).isEmpty)
+    }
     func updatedTodoNumbers() -> TodoNumbers? { (todoNumbers ?? TodoNumbers()).updated(for: todos) }
     @discardableResult mutating func assignTodoNumbers() -> Bool {
         guard let numbers = updatedTodoNumbers() else { return false }
         todoNumbers = numbers
         return true
+    }
+
+    /// A task and its old desktop reminder can have different UUIDs. Follow
+    /// only explicit identity bindings, never ordinary project/knowledge links.
+    /// Keep private aliases fenced even between a privacy edit and reconciliation.
+    func privateTodoIDs(in records: [MemoryRecord]) -> Set<UUID> {
+        var ids = Set<UUID>()
+        for row in records where row.category == .tasks && row.isPrivate {
+            ids.insert(row.id)
+            if let reminder = row.privateReminder { ids.insert(reminder.id) }
+        }
+        for item in todos {
+            if let owner = item.privateTaskID { ids.insert(owner); ids.insert(item.id) }
+        }
+        return linkedTodoIDs(ids)
+    }
+
+    func linkedTodoIDs(_ initial: Set<UUID>) -> Set<UUID> {
+        var ids = initial
+        guard !ids.isEmpty, let pairs = taskPairs, !pairs.isEmpty else { return ids }
+        var neighbors = [UUID: [UUID]]()
+        for pair in pairs {
+            neighbors[pair.task, default: []].append(pair.todo)
+            neighbors[pair.todo, default: []].append(pair.task)
+        }
+        var queue = Array(ids)
+        while let id = queue.popLast() {
+            for other in neighbors[id] ?? [] where ids.insert(other).inserted { queue.append(other) }
+        }
+        return ids
+    }
+
+    func modelMemories(in records: [MemoryRecord]) -> [MemoryRecord] {
+        let hidden = privateTodoIDs(in: records)
+        return records.filter { !$0.isFrozen && !hidden.contains($0.id) }
     }
 
     /// Check the actual bindings again, including the interval between a
@@ -161,6 +205,7 @@ extension PersonalDesk {
               Set(records.map(\.id)).count == records.count else { return [] }
         let tasks = Set(records.lazy.filter { $0.category == .tasks && !$0.isPrivate && !$0.isFrozen }.map(\.id))
         var blocked = Set(records.lazy.filter { $0.isPrivate || $0.isFrozen }.map(\.id))
+        blocked.formUnion(privateTodoIDs(in: records))
         var paired = Set<UUID>()
         var owners = [UUID: UUID]()
         for pair in taskPairs ?? [] {
@@ -225,6 +270,10 @@ struct TodoReference {
 
     private static let label = try! NSRegularExpression(
         pattern: #"(?i)(?:待办(?:事项)?|(?<![a-z0-9_])to[- ]?dos?)\s*#\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
+    // A list may omit the noun after its first item. Stop at intervening
+    // prose such as "and PR #2" so an issue does not become a reminder.
+    private static let continuation = try! NSRegularExpression(
+        pattern: #"(?i)(?:\s*(?:[,、，&+和与及或]|以及|(?:,\s*)?(?:and|or))\s*|\s+)#\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
     private static let localLabel = try! NSRegularExpression(
         pattern: #"(?i)(?:^|待办(?:事项)?|(?<![a-z0-9_])to[- ]?dos?)\s*#\s*p\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
     private static let localToken = try! NSRegularExpression(
@@ -232,26 +281,38 @@ struct TodoReference {
 
     static func mentions(in text: String, scoped: Bool = false) -> [Int] {
         guard text.contains("#") || text.contains("＃") else { return [] }
-        let value = text.folding(options: .widthInsensitive, locale: nil)
-        return numbers(in: scoped && value.first == "#" ? "待办" + value : value, matching: label)
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: .widthInsensitive, locale: nil)
+        return numbers(in: scoped && value.first == "#" ? "待办" + value : value, matching: label, list: true)
     }
 
     static func privateMentions(in text: String, scoped: Bool = false) -> [Int] {
         guard text.contains("#") || text.contains("＃") else { return [] }
-        return numbers(in: text.folding(options: .widthInsensitive, locale: nil),
+        return numbers(in: text.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: .widthInsensitive, locale: nil),
                        matching: scoped ? localToken : localLabel)
     }
 
-    private static func numbers(in value: String, matching pattern: NSRegularExpression) -> [Int] {
+    private static func numbers(in value: String, matching pattern: NSRegularExpression, list: Bool = false) -> [Int] {
         var result = [Int]()
         var seen = Set<Int>()
-        for match in pattern.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
-            guard let range = Range(match.range(at: 1), in: value) else { continue }
+        func append(_ match: NSTextCheckingResult) {
+            guard let range = Range(match.range(at: 1), in: value) else { return }
             // An impossible number must remain a failed exact lookup, never
             // fall through to a substring search or a new to-do.
             let digits = value[range]
             let number = digits.first == "0" ? 0 : Int(digits) ?? 0
             if seen.insert(number).inserted { result.append(number) }
+        }
+        let full = NSRange(value.startIndex..., in: value)
+        for match in pattern.matches(in: value, range: full) {
+            append(match)
+            guard list else { continue }
+            var start = NSMaxRange(match.range)
+            while start < full.length, let next = continuation.firstMatch(
+                in: value, options: .anchored, range: NSRange(location: start, length: full.length - start)
+            ) {
+                append(next)
+                start = NSMaxRange(next.range)
+            }
         }
         return result
     }
@@ -497,6 +558,7 @@ enum TaskSync {
                 rows[j].reminderArchivedInto = rows[i].id
             }
             var saved = item
+            if let prior = rows[i].privateReminder { saved.id = prior.id }
             saved.privateTaskID = nil
             saved.actionGroup = nil
             if let date = item.finished, !item.isDreamCompletion {
@@ -569,7 +631,13 @@ enum TaskSync {
             }
             var row = rows[ri]
             if row.isFrozen || row.isPrivate {
-                if !pair.fromTodo { removedTodos.insert(pair.todo) }
+                if row.isPrivate && pair.fromTodo, todoIndex[pair.todo] != nil {
+                    // A frozen owner cannot accept a metadata migration. Retain
+                    // its binding until thaw, so this native reminder is never
+                    // matched to another task or re-created as a public mirror.
+                    usedTodos.insert(pair.todo)
+                    pairs.append(pair)
+                } else if !pair.fromTodo { removedTodos.insert(pair.todo) }
                 usedRows.insert(row.id)
                 continue
             }
@@ -655,15 +723,16 @@ enum TaskSync {
             changed = true
         }
         // Bind an existing pair only for an exact, unique match with compatible status and dates.
+        let protectedIDs = desk.privateTodoIDs(in: rows)
         let candidates = Dictionary(
             grouping: rows.indices.filter {
                 rows[$0].category == .tasks && !rows[$0].isPrivate && !rows[$0].isFrozen
-                    && !usedRows.contains(rows[$0].id)
+                    && !usedRows.contains(rows[$0].id) && !protectedIDs.contains(rows[$0].id)
             }, by: { actionKey(rows[$0].title) })
         let counts = Dictionary(grouping: desk.todos.filter { !usedTodos.contains($0.id) }, by: {actionKey($0.text)})
         for i in desk.todos.indices where !usedTodos.contains(desk.todos[i].id) {
             var todo = desk.todos[i]
-            guard !todo.text.isEmpty else { continue }
+            guard !todo.text.isEmpty, !protectedIDs.contains(todo.id) else { continue }
             let match = candidates[actionKey(todo.text)] ?? []
             if match.count == 1, counts[actionKey(todo.text)]?.count == 1, let j = match.first,
                 !usedRows.contains(rows[j].id), (rows[j].state >= 4) == (todo.finished != nil),
@@ -687,7 +756,8 @@ enum TaskSync {
             }
             changed = true
         }
-        for row in rows where !usedRows.contains(row.id) && !row.isPrivate && qualifies(row, at: now) {
+        for row in rows where !usedRows.contains(row.id) && !protectedIDs.contains(row.id)
+            && !row.isPrivate && qualifies(row, at: now) {
             var item = project(row, as: todoIndex[row.id] == nil ? row.id : UUID())
             // A returning task may have changed while it had no reminder.
             // Never apply references left by a previous use of the same ID.
@@ -740,8 +810,16 @@ private struct PrivateTodoLedger {
         guard fstat(dir, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
               flock(dir, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileReadNoPermission) }
         let name = file.lastPathComponent
-        var keys = try Self.read(dir, name)
-        let storedCount = keys.count
+        // Keep the same opaque reservations outside the index directory. A
+        // missing primary is recoverable after restart, including retired IDs.
+        // Corrupt, redirected or contradictory copies must fail closed.
+        let backup = ".local-todo-reservations-v1.json"
+        let primary = try Self.read(dir, name)
+        let saved = try Self.read(parent, backup)
+        guard primary.starts(with: saved) || saved.starts(with: primary) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var keys = primary.count >= saved.count ? primary : saved
         // Don't start over after a failed read, an external rollback or a
         // missing file in a running profile.
         guard keys.starts(with: issued) else { throw CocoaError(.fileReadCorruptFile) }
@@ -759,9 +837,10 @@ private struct PrivateTodoLedger {
             }
             result[id] = index[token]
         }
-        if keys.count > storedCount {
+        if writable && (keys != primary || keys != saved) {
             let bytes = try JSONEncoder().encode(Archive(keys))
-            try Self.write(bytes, dir, name)
+            if keys != primary { try Self.write(bytes, dir, name) }
+            if keys != saved { try Self.write(bytes, parent, backup) }
         }
         issued = keys
         return result
