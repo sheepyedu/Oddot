@@ -406,6 +406,20 @@ enum EditChecks {
         let visible = read("memory_get", ["id": related.id.uuidString])
         precondition((visible["links"] as? [String])?.isEmpty == true)
         precondition((read("memory_related", ["id": related.id.uuidString])["items"] as? [Input])?.isEmpty == true)
+        // Detached private pair aliases must survive sync and restart without losing their fence.
+        app.syncTasks()
+        let syncedStore = MemoryStore(folder: folder), syncedApp = OddotStore(dataFolder: home)
+        syncedApp.assistantLibrary = syncedStore
+        syncedApp.bindTaskSync(syncedStore)
+        let syncedReader = MemoryTools(root: base, includePrivate: true, sources: [])
+        precondition(syncedApp.desk.taskPairs?.contains(where: { $0.task == owner.id && $0.todo == paired }) == true)
+        precondition(syncedReader.invoke(["name": "memory_get", "arguments": ["id": paired.uuidString, "includeFrozen": true]])["error"] as? String == "not_found")
+        precondition((syncedReader.invoke(["name": "memory_search", "arguments": ["query": "PRIVATE_PAIR", "includeFrozen": true]])["items"] as? [Input])?.isEmpty == true)
+        precondition(syncedApp.desk.privateTodoIDs(in: syncedStore.allRecords).contains(paired))
+        precondition(syncedApp.hasPrivateTodoReference(paired.uuidString))
+        precondition(TodoReference.mentions(in: "待办 #1 或者 #2") == [1, 2])
+        precondition(TodoReference.mentions(in: "待办 #1，或 #2") == [1, 2])
+        precondition(syncedApp.desk.ambiguousTodoEdit(in: "待办 #1 或者 #2") && syncedApp.desk.ambiguousTodoEdit(in: "待办 #1，或 #2"))
         // Remove the synthetic stale alias before exercising ordinary sync.
         app.desk.taskPairs = nil
         precondition(store.commitConsolidation([owner, retired]))
@@ -444,6 +458,8 @@ enum EditChecks {
         for _ in 0..<2 { try DreamTransaction.syncTasks(app: fresh, library: restored, at: now) }
         precondition(restored.allRecords.filter { $0.title == todo.text } == [frozen])
         precondition(fresh.desk.taskPairs?.first { $0.todo == todo.id }?.task == mirror.id)
+        precondition(fresh.desk.chatTodos(in: restored.allRecords).allSatisfy { $0.id != todo.id && $0.text != todo.text })
+        precondition(fresh.desk.modelMemories(in: restored.allRecords).allSatisfy { $0.id != mirror.id && $0.title != todo.text })
         for full in [true, false] {
             let tools = MemoryTools(root: base, includePrivate: full, sources: [])
             var query: Input = ["query": todo.text]

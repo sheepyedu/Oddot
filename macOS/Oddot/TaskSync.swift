@@ -273,7 +273,7 @@ struct TodoReference {
     // A list may omit the noun after its first item. Stop at intervening
     // prose such as "and PR #2" so an issue does not become a reminder.
     private static let continuation = try! NSRegularExpression(
-        pattern: #"(?i)(?:\s*(?:[,、，&+和与及或]|以及|(?:,\s*)?(?:and|or))\s*|\s+)#\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
+        pattern: #"(?i)(?:\s*(?:(?:[,、，]\s*)?(?:以及|或者|和|与|及|或)|[,、，&+]|(?:,\s*)?(?:and|or))\s*|\s+)#\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
     private static let localLabel = try! NSRegularExpression(
         pattern: #"(?i)(?:^|待办(?:事项)?|(?<![a-z0-9_])to[- ]?dos?)\s*#\s*p\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
     private static let localToken = try! NSRegularExpression(
@@ -631,11 +631,11 @@ enum TaskSync {
             }
             var row = rows[ri]
             if row.isFrozen || row.isPrivate {
-                if row.isPrivate && pair.fromTodo, todoIndex[pair.todo] != nil {
-                    // A frozen owner cannot accept a metadata migration. Retain
-                    // its binding until thaw, so this native reminder is never
-                    // matched to another task or re-created as a public mirror.
-                    usedTodos.insert(pair.todo)
+                if row.isPrivate {
+                    // Retain private pair bindings for both live native reminders
+                    // (until thaw) and detached aliases so privacy fences survive sync.
+                    if pair.fromTodo, todoIndex[pair.todo] != nil { usedTodos.insert(pair.todo) }
+                    if !pair.fromTodo { removedTodos.insert(pair.todo) }
                     pairs.append(pair)
                 } else if !pair.fromTodo { removedTodos.insert(pair.todo) }
                 usedRows.insert(row.id)

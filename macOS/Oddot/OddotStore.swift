@@ -1238,7 +1238,10 @@ struct PersonalDesk: Codable {
         if access == .full {
             client.recentContext = AssistantChannel.context(desk.modelMemories(in: liveLibrary?.allRecords ?? records))
             if let history = try? DreamHistory.read(home) {
-                let messages = history.messages.filter { $0.resolved == nil && !$0.replay }.suffix(5).map {
+                let messages = history.messages.filter {
+                    $0.resolved == nil && !$0.replay
+                        && !hasPrivateTodoReference($0.title) && !hasPrivateTodoReference($0.text)
+                }.suffix(5).map {
                     [$0.title, $0.text]
                 }
                 if !messages.isEmpty, let encoded = try? DreamHarness.json(messages) {
@@ -1251,7 +1254,7 @@ struct PersonalDesk: Codable {
         let id = thread.id
         guard
             let prompt = try? client.prompt(
-                question: text, history: thread.entries,
+                question: text, history: thread.entries.filter { !hasPrivateTodoReference($0.text) },
                 attachments: Array(attached), english: english)
         else {
             flash(t("无法准备问题，请稍后重试。", "Could not prepare this question. Try again."))

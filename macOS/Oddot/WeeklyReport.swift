@@ -133,7 +133,7 @@ extension DreamingEngine {
             if !replay { app.offerReport(week, at: now) }
             return
         }
-        let open = app.desk.todos.filter {
+        let open = app.desk.chatTodos(in: app.assistantLibrary?.allRecords ?? []).filter {
             $0.created < end && ($0.finished ?? .distantFuture) >= end && !history.excludesTodo($0.id)
         }
         material += open.sorted(by: TaskOrder.before).prefix(32).map {

@@ -155,14 +155,14 @@ struct WorkMemoryScope: Codable, Hashable, Sendable {
             else { return }
             rows.append(["category": kind, "title": String(title.prefix(200)), "text": String(body.prefix(2800))])
         }
-        for record in store.records where scope.permits(record, enabled: allowed) {
+        for record in app.desk.modelMemories(in: store.allRecords) where scope.permits(record, enabled: allowed) {
             add(
                 record.category.rawValue, record.title,
                 record.readingBody + "\n"
                     + record.fields.keys.sorted().compactMap { record.fields[$0] }.joined(separator: "\n"))
         }
-        for todo in app.desk.todos
-        where todo.privateTaskID == nil && (scope.mode == .combined || todo.taskDomain == "work") {
+        for todo in app.desk.chatTodos(in: store.allRecords)
+        where scope.mode == .combined || todo.taskDomain == "work" {
             add("todos", todo.text, todo.finished == nil ? "open" : "completed")
         }
         result = [

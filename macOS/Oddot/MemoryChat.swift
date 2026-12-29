@@ -6,10 +6,7 @@ struct PrivateReminderScope {
     private let ids: Set<UUID>
 
     init(records: [MemoryRecord], desk: PersonalDesk) {
-        let tasks = records.filter { $0.category == .tasks && $0.isPrivate }
-        let owners = Set(tasks.map(\.id))
-        ids = owners.union(tasks.compactMap { $0.privateReminder?.id })
-            .union((desk.taskPairs ?? []).compactMap { owners.contains($0.task) ? $0.todo : nil })
+        ids = desk.privateTodoIDs(in: records)
     }
 
     func contains(_ text: String) -> Bool {
