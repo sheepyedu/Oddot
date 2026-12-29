@@ -1029,6 +1029,8 @@ struct MobileSyncDelta {
             try validateHomePolicy(body)
             let valid: @MainActor @Sendable () -> Bool = { [weak self] in
                 guard let self, self.chatTurn(id) == turn, self.authorizePeer?(device, sid) != false else { return false }
+                guard !(self.app?.hasPrivateTodoReference(message)
+                    ?? PrivateReminderScope(records: self.records, desk: self.desk).contains(message)) else { return false }
                 return !full || (self.leases[device.id + "/" + sid] ?? .distantPast) > Date()
             }
             var result = await guidance { receipt in
@@ -1342,6 +1344,8 @@ struct MobileSyncDelta {
                 var result = await guidance { receipt in
                     session.steer(message, validate: { [weak self, weak session] in
                         guard let self, let session, session.active, session.runID == turn else { return false }
+                        guard !(self.app?.hasPrivateTodoReference(message)
+                            ?? PrivateReminderScope(records: self.records, desk: self.desk).contains(message)) else { return false }
                         return self.authorizePeer?(device, sid) != false
                     }, receipt: receipt)
                 }

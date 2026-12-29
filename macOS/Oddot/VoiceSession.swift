@@ -1061,9 +1061,10 @@ private final class VoicePipe: @unchecked Sendable {
         let origin = client
         pendingFollowUp = nil
         let sent = driver.guideWithResult(Self.localUtterance(text, english: app.english), validate: { [weak self, weak driver] in
-            guard let self, let driver, self.turn == token, self.activeDriver === driver,
-                  self.active || self.finishingInChat, self.stream != nil, self.reply == nil else { return false }
-            return !OddotEdition.isDeepSeek || (self.client?.deepSeek?.stillSelected == true && self.store?.homeProviderReady == true)
+            guard let self, let driver, let app = self.store, self.turn == token, self.activeDriver === driver,
+                  self.active || self.finishingInChat, self.stream != nil, self.reply == nil,
+                  !app.hasPrivateTodoReference(text) else { return false }
+            return !OddotEdition.isDeepSeek || (self.client?.deepSeek?.stillSelected == true && app.homeProviderReady)
         }) { [weak self, weak app] outcome in
             Task { @MainActor [weak self, weak app] in
                 guard let self, self.active || self.finishingInChat, self.turn == token else {

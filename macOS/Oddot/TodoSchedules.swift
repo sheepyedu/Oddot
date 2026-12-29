@@ -191,7 +191,7 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
             next.add(question:query,answer:value)
             saveChat(next)
         }
-        if let answer = await numberedChat(app, query: query, past: past) {
+        if let answer = await numberedChat(app, query: query, past: past, route: route) {
             if currentRequest == ticket, !Task.isCancelled { finish(answer) }
             return
         }
@@ -252,7 +252,7 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
                 // Check the final request, including its optional task context.
                 if app.hasPrivateTodoReference(request) {
                     job.result = app.localTodoReferenceNotice
-                    throw WorkIssue.authorization
+                    throw WorkIssue.failed
                 }
                 if web && OddotEdition.isDeepSeek {
                     job.result = app.t("当前首页模型不支持定时网页搜索，请修改任务。", "Scheduled web search is unavailable. Edit this task.")

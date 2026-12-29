@@ -634,10 +634,11 @@ struct PersonalDesk: Codable {
     func guideCurrentTurn(_ text: String, validate: @escaping @MainActor @Sendable () -> Bool = { true },
                           receipt: @escaping WorkRPC.SteeringReceipt) -> Bool {
         guard let chat = pending, let request = currentRequest, let turn = activeHomeTurn,
-              let driver = guideDriver, canSteerCurrentTurn, validate() else { return false }
+              let driver = guideDriver, canSteerCurrentTurn, !hasPrivateTodoReference(text), validate() else { return false }
         return driver.guide(text, validate: { [weak self, weak driver] in
             guard let self, let driver, self.pending == chat, self.currentRequest == request,
-                  self.activeHomeTurn == turn, self.guideDriver === driver, self.guideRouteValid else { return false }
+                  self.activeHomeTurn == turn, self.guideDriver === driver, self.guideRouteValid,
+                  !self.hasPrivateTodoReference(text) else { return false }
             return validate()
         }, receipt: receipt)
     }
@@ -750,6 +751,7 @@ struct PersonalDesk: Codable {
     func canGuide(_ item: FollowUp) -> Bool {
         !item.guiding && !item.uncertain && item.files.isEmpty && item.memories.isEmpty
             && item.text.utf8.count <= 32000 && pending == item.chat && sameContext(item)
+            && !hasPrivateTodoReference(item.text)
             && canSteerCurrentTurn
             && (!OddotEdition.isDeepSeek || item.route?.routeDigest == guideRouteDigest)
     }

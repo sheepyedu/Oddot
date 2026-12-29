@@ -59,7 +59,8 @@ extension TodoPlanner {
         }.joined(separator: " · ")
     }
 
-    func numberedChat(_ app: OddotStore, query: String, past _: String) async -> String? {
+    func numberedChat(_ app: OddotStore, query: String, past _: String,
+                      route: AssistantRoute? = try? AssistantRoute.current()) async -> String? {
         if let hint = localHint(app, query: query) { return hint }
         guard let items = selection(app, query) else { return nil }
         let unavailable = app.t("待办不可用或已变化，请检查编号和权限。", "Check the to-do number and access. The item may have changed.")
@@ -83,7 +84,8 @@ extension TodoPlanner {
             Current question: \(query)
             """
         do {
-            let raw = try await executor(request, false)
+            guard let route else { throw WorkIssue.authorization }
+            let raw = try await route.withApproval { try await executor(request, false) }
             guard !Task.isCancelled, asking == query, selection(app, query) == items else { return unavailable }
             let json = raw.drop(while: { $0 != "{" }).reversed().drop(while: { $0 != "}" }).reversed()
             let plan = try JSONDecoder().decode(Plan.self, from: Data(String(json).utf8))
