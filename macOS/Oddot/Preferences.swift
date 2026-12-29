@@ -21,7 +21,6 @@ struct PreferencePane: View {
         }
     }
     var body: some View {
-        let _ = app.visualStyle
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 SheetHeading(app.t("设置", "Settings"), pageSymbol, tone: app.accent)
@@ -62,6 +61,7 @@ struct PreferencePane: View {
         .padding(20).sheetBounds(width: app.english ? (OddotEdition.isDeepSeek ? 690 : 644) : (OddotEdition.isDeepSeek ? 624 : 578), height: 712)
         #endif
         .sheetTint(app.accent)
+        .environment(\.oddotStyle, app.visualStyle)
         .onExitCommand { dismiss() }
             .onAppear {
                 if OddotEdition.isDeepSeek && app.openDeepSeekSettings {
@@ -159,14 +159,16 @@ struct PreferencePane: View {
                                 .foregroundStyle(app.accent)
                             Text(app.t("模型与 API", "Model & API")).font(.headline)
                         }
-                        Text(
-                            DeepSeekHarness.isConfigured
-                                ? (DeepSeekProviderStore.shared.snapshot.active?.name ?? "API") + " · " + DeepSeekHarness.activeModel
-                                : app.t("配置或导入 API Key，默认推荐 DeepSeek 1214", "Configure or import an API key (DeepSeek 1214 recommended)")
-                        ).foregroundStyle(Aizuri.secondary).lineLimit(1).truncationMode(.middle)
+                        if let profile = DeepSeekProviderStore.shared.snapshot.active {
+                            Text(verbatim: "\(profile.name) · \(profile.model)")
+                                .foregroundStyle(Aizuri.secondary).lineLimit(1).truncationMode(.middle)
+                        } else {
+                            Text(app.t("配置或导入 API Key", "Configure or import an API key"))
+                                .foregroundStyle(Aizuri.secondary)
+                        }
                     }
                     Spacer()
-                    Button(app.t("管理配置", "Manage")) { page = 5 }.buttonStyle(.bordered)
+                    Button(app.t("管理配置", "Manage")) { page = 5 }.buttonStyle(.bordered).fixedSize()
                 }.sheetInset()
             } else {
                 HStack {

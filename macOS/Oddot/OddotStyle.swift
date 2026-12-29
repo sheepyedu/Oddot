@@ -20,12 +20,15 @@ enum OddotStyle: String, CaseIterable, Identifiable, Codable, Sendable {
     static let storageKey = "oddot.interface.style.v1"
     static let didChange = Notification.Name("OddotStyle.didChange")
 
-    // AppKit may resolve a dynamic color on a drawing thread. Keep that hot
-    // path independent of UserDefaults and the SwiftUI view hierarchy.
+    // SwiftUI tracks reads even in leaf views that only use a semantic color
+    // and have no store or environment property of their own.
+    @Observable fileprivate final class Selection {
+        var value = UserDefaults.standard.string(forKey: OddotStyle.storageKey)
+            .flatMap(OddotStyle.init(rawValue:)) ?? .aizuri
+    }
+    private static let selection = Selection()
     private static let lock = NSRecursiveLock()
-    private static var value = UserDefaults.standard.string(forKey: storageKey)
-        .flatMap(OddotStyle.init(rawValue:)) ?? .aizuri
-    static var active: OddotStyle { lock.withLock { value } }
+    static var active: OddotStyle { lock.withLock { selection.value } }
 
     /// Set this from the store, and pass its published value through
     /// .environment(\.oddotStyle, visualStyle) at each SwiftUI root.
@@ -34,8 +37,8 @@ enum OddotStyle: String, CaseIterable, Identifiable, Codable, Sendable {
         get { active }
         set {
             let changed = lock.withLock {
-                let changed = value != newValue
-                value = newValue
+                let changed = selection.value != newValue
+                if changed { selection.value = newValue }
                 UserDefaults.standard.set(newValue.rawValue, forKey: storageKey)
                 return changed
             }
@@ -63,8 +66,8 @@ struct OddotStylePalette {
         case flow = "aurora_flow"
     }
 
-    /// Cache concrete sRGB colors. The dynamic provider chooses the
-    /// palette and appearance at draw time, including Increase Contrast.
+    /// Each dynamic color belongs to one palette. AppKit still resolves
+    /// its appearance and Increase Contrast at draw time.
     struct Pair {
         let light, dark, highLight, highDark: NSColor
         init(_ day: Int, _ night: Int? = nil, contrast: (Int, Int)? = nil, alpha: CGFloat = 1) {
@@ -86,6 +89,10 @@ struct OddotStylePalette {
             case .darkAqua: dark
             default: light
             }
+        }
+
+        var adaptive: Color {
+            Color(nsColor: NSColor(name: nil) { appearance in resolve(appearance) })
         }
 
         func color(dark: Bool) -> Color { Color(nsColor: dark ? self.dark : light) }

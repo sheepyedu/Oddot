@@ -31,7 +31,7 @@ if ! grep -Fq '/AVKit.framework/' <<< "$linked"; then
 fi
 resources="$app/Contents/Resources"
 test -d "$resources/Guides"
-diff -qr Resources/Styles "$resources/Styles"
+/usr/bin/python3 -B Tools/project.py --check-styles "$resources/Styles"
 test -s "$resources/$ODDOT_EDITION.json"
 [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = \
    "$(/usr/bin/plutil -extract bundleID raw "$resources/$ODDOT_EDITION.json")" ]]

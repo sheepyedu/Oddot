@@ -1,8 +1,16 @@
 import SwiftUI
+import Darwin
 
 /// One source for the Settings badges and live application icon. Call apply
 /// on launch and after changing OddotStyle.stored. No relaunch is needed.
-@MainActor enum OddotStyleIconManager {
+@MainActor final class OddotStyleIconManager: ObservableObject {
+    static let shared = OddotStyleIconManager()
+    nonisolated static let managedSystemIconKey = "oddot.managedSystemIconStyle.v1"
+    enum Notice { case unavailable, customIcon }
+    @Published private(set) var systemIconNotice: Notice?
+    private static var request = 0
+    private init() {}
+
     private static var images: [OddotStyle: NSImage] = [:]
 
     static func previewImage(for style: OddotStyle) -> NSImage {
@@ -43,34 +51,155 @@ import SwiftUI
         let icon = previewImage(for: style)
         NSApplication.shared.applicationIconImage = icon
         #if !ODDOT_SANDBOX && !ODDOT_PREVIEW && !ODDOT_MEMORY_TEST
+        guard persistSystemIcon else { return }
         let bundle = Bundle.main.bundleURL
         let environment = ProcessInfo.processInfo.environment
-        guard persistSystemIcon, bundle.path.hasSuffix(".app"),
-              !bundle.pathComponents.contains("AppTranslocation"),
-              environment["APP_SANDBOX_CONTAINER_ID"] == nil,
+        guard bundle.pathExtension == "app",
               environment["XCTestConfigurationFilePath"] == nil,
               environment["XCTestBundlePath"] == nil,
               environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1",
               NSClassFromString("XCTestCase") == nil else { return }
 
-        // Give the worker its own representation. AppKit can still be drawing
-        // the cached preview on the main thread.
-        let copy = icon.copy() as? NSImage
+        request &+= 1
+        let ticket = request
         systemQueue.async {
-            let files = FileManager.default
-            guard let copy, files.isWritableFile(atPath: bundle.path),
-                  let volume = try? bundle.resourceValues(forKeys: [.volumeIsReadOnlyKey]),
-                  volume.volumeIsReadOnly == false else { return }
-            let directory = style.palette.iconDirectory
-            let bundled = Bundle.main.url(forResource: "Oddot", withExtension: "icns")
-            let asset = Bundle.main.url(forResource: "Oddot", withExtension: "icns", subdirectory: directory)
-            let embedded = bundled.flatMap { base in
-                asset.map { files.contentsEqual(atPath: base.path, andPath: $0.path) }
-            } ?? false
-            NSWorkspace.shared.setIcon(embedded ? nil : copy, forFile: bundle.path, options: [])
+            let notice = updateSystemIcon(style, at: bundle)
+            DispatchQueue.main.async {
+                if ticket == request { shared.systemIconNotice = notice }
+            }
         }
         #endif
     }
 
     private static let systemQueue = DispatchQueue(label: "OddotStyle.systemIcon", qos: .utility)
+    private enum IconError: Error { case unavailable }
+
+    // Finder stores an ICNS resource on a zero-length, invisible file. Read
+    // just this resource, never a linked file or an arbitrary user image.
+    nonisolated static func customIconData(at bundle: URL) -> Data? {
+        let path = bundle.appendingPathComponent("Icon\r").path
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size == 0, info.st_nlink == 1 else { return nil }
+        let size = getxattr(path, "com.apple.ResourceFork", nil, 0, 0, XATTR_NOFOLLOW)
+        guard size >= 32, size <= 8 * 1024 * 1024 else { return nil }
+        var fork = Data(count: size)
+        let read = fork.withUnsafeMutableBytes {
+            getxattr(path, "com.apple.ResourceFork", $0.baseAddress, size, 0, XATTR_NOFOLLOW)
+        }
+        guard read == size else { return nil }
+        func integer(_ offset: Int) -> Int {
+            fork[offset..<(offset + 4)].reduce(0) { ($0 << 8) | Int($1) }
+        }
+        let offset = integer(0), length = integer(8)
+        guard offset >= 16, length >= 12, offset + length <= size,
+              integer(offset) == length - 4, integer(offset + 4) == 0x69636e73,
+              integer(offset + 8) == length - 4 else { return nil }
+        return fork.subdata(in: (offset + 4)..<(offset + length))
+    }
+
+    private nonisolated static func asset(_ style: OddotStyle) -> URL? {
+        Bundle.main.url(forResource: "Oddot", withExtension: "icns", subdirectory: style.palette.iconDirectory)
+    }
+
+    // Finder may reorder representations and omit iconutil's "info"
+    // metadata. Match the complete set of image chunks, including old
+    // installations that predate the managed-style preference.
+    private nonisolated static func representations(_ bytes: Data) -> [UInt32: Data]? {
+        func integer(_ offset: Int) -> UInt32 {
+            bytes[offset..<(offset + 4)].reduce(0) { ($0 << 8) | UInt32($1) }
+        }
+        guard bytes.count >= 8, integer(0) == 0x69636e73, integer(4) == bytes.count else { return nil }
+        var start = 8
+        var icons = [UInt32: Data]()
+        while start < bytes.count {
+            guard bytes.count - start >= 8 else { return nil }
+            let type = integer(start), length = Int(integer(start + 4))
+            guard length > 8, length <= bytes.count - start, icons.count < 64, icons[type] == nil else { return nil }
+            if type != 0x696e666f { icons[type] = bytes[(start + 8)..<(start + length)] }
+            start += length
+        }
+        return icons.isEmpty ? nil : icons
+    }
+
+    private nonisolated static func managedStyle(of bytes: Data, at bundle: URL) -> OddotStyle? {
+        guard let images = representations(bytes) else { return nil }
+        return OddotStyle.allCases.first { style in
+            // After RENAME_SWAP the old artwork travels with the backup,
+            // even if the successor ships a different version of the icon.
+            let local = bundle.appendingPathComponent("Contents/Resources")
+                .appendingPathComponent(style.palette.iconDirectory).appendingPathComponent("Oddot.icns")
+            let source = FileManager.default.fileExists(atPath: local.path) ? local : asset(style)
+            guard let source, source.resolvingSymlinksInPath().path == source.standardizedFileURL.path,
+                  let icon = try? Data(contentsOf: source, options: .mappedIfSafe) else { return false }
+            return representations(icon) == images
+        }
+    }
+
+    private nonisolated static func managedStyle(at bundle: URL) -> OddotStyle? {
+        customIconData(at: bundle).flatMap { managedStyle(of: $0, at: bundle) }
+    }
+
+    nonisolated static func hasManagedCustomIcon(at bundleURL: URL) -> Bool {
+        managedStyle(at: bundleURL) != nil
+    }
+
+    // Called from the serial writer and the isolated style harness. A stale
+    // preference alone is never permission to replace a hand-picked icon.
+    nonisolated static func updateSystemIcon(_ style: OddotStyle, at bundle: URL) -> Notice? {
+        let files = FileManager.default
+        let defaults = UserDefaults.standard
+        let custom = bundle.appendingPathComponent("Icon\r")
+        let embedded = bundle.appendingPathComponent("Contents/Resources/Oddot.icns")
+        guard let url = asset(style) else { return .unavailable }
+        let useEmbedded = files.contentsEqual(atPath: embedded.path, andPath: url.path)
+        let existing = managedStyle(at: bundle)
+        var info = stat()
+        if lstat(custom.path, &info) == 0 && existing == nil { return .customIcon }
+        let desired = useEmbedded ? nil : style
+        if existing != desired {
+            guard !bundle.pathComponents.contains("AppTranslocation"),
+                  ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil,
+                  files.isWritableFile(atPath: bundle.path),
+                  (try? bundle.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == false,
+                  let image = NSImage(contentsOf: url),
+                  NSWorkspace.shared.setIcon(useEmbedded ? nil : image, forFile: bundle.path, options: []),
+                  useEmbedded ? !files.fileExists(atPath: custom.path) :
+                    managedStyle(at: bundle) == style
+            else { return .unavailable }
+        }
+        if defaults.string(forKey: managedSystemIconKey) != style.rawValue {
+            defaults.set(style.rawValue, forKey: managedSystemIconKey)
+        }
+        return nil
+    }
+
+    // Only ever used for an installed bundle or its rollback copy. Unknown
+    // files stay in place so strict verification still rejects them.
+    nonisolated static func temporarilyStripCustomIcon(at bundleURL: URL) throws -> Data? {
+        guard let data = customIconData(at: bundleURL), managedStyle(of: data, at: bundleURL) != nil else { return nil }
+        guard NSWorkspace.shared.setIcon(nil, forFile: bundleURL.path, options: []) else {
+            try restoreCustomIcon(data, at: bundleURL)
+            throw IconError.unavailable
+        }
+        return data
+    }
+
+    nonisolated static func restoreCustomIcon(_ data: Data?, at bundleURL: URL) throws {
+        guard let data else { return }
+        if customIconData(at: bundleURL) == data { return }
+        guard !FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("Icon\r").path),
+              let icon = NSImage(data: data),
+              NSWorkspace.shared.setIcon(icon, forFile: bundleURL.path, options: []),
+              customIconData(at: bundleURL) == data else { throw IconError.unavailable }
+    }
+
+    // Restore before returning (even for cancellation and signature errors).
+    // The subsequent atomic swap carries the original icon with the backup.
+    nonisolated static func withCustomIconStripped<T>(at bundle: URL, verify: () throws -> T) throws -> T {
+        let saved = try temporarilyStripCustomIcon(at: bundle)
+        let result = Result { try verify() }
+        try restoreCustomIcon(saved, at: bundle)
+        return try result.get()
+    }
 }

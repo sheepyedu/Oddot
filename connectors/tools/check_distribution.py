@@ -46,6 +46,38 @@ EXTRAS = set(("apple-notes apple-reminders apple-weather google-workspace "
 EDITION_IDS = {"codex": "local.oddot.desktop", "deepseek": "local.oddot.desktop.deepseek"}
 
 
+STYLE_FILES = {
+    "Aizuri/Oddot.icns", "Flow/Oddot.icns", "Flow/Oddot-512.png",
+    "Flow/Oddot-256.png", "Flow/prism-dark.png", "Flow/prism-light.png",
+}
+STYLE_SOURCE = Path(__file__).resolve().parents[2] / "macOS/Resources/Styles"
+
+
+def audit_styles(styles, source=STYLE_SOURCE):
+    """Validate both inventories, including hidden entries and empty folders."""
+    def inventory(root):
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError(f"Missing or linked Styles directory: {root}")
+        expected = STYLE_FILES | {str(Path(name).parent) for name in STYLE_FILES}
+        actual = set()
+        for path in root.rglob("*"):
+            name = path.relative_to(root).as_posix()
+            if (path.is_symlink() or name not in expected or
+                    (name in STYLE_FILES and (not path.is_file() or not path.stat().st_size)) or
+                    (name not in STYLE_FILES and not path.is_dir())):
+                raise ValueError(f"Unexpected style asset: {path}")
+            actual.add(name)
+        if missing := expected - actual:
+            raise ValueError("Missing style assets: " + ", ".join(sorted(missing)))
+
+    inventory(source)
+    if styles != source:
+        inventory(styles)
+        for name in sorted(STYLE_FILES):
+            if (source / name).read_bytes() != (styles / name).read_bytes():
+                raise ValueError(f"Bundled style asset differs from source: {name}")
+
+
 def audit_edition(info, resources):
     """Bind the signed identity to exactly one reviewed, byte-identical catalog."""
     if any(info.get(key) != "Oddot" for key in ("CFBundleExecutable", "CFBundleName", "CFBundleDisplayName")):
@@ -57,7 +89,8 @@ def audit_edition(info, resources):
     edition = names[0]
     path = resources / f"{edition}.json"
     expected = Path(__file__).resolve().parents[2] / "editions" / path.name
-    if path.is_symlink() or not path.is_file() or path.read_bytes() != expected.read_bytes():
+    if (expected.is_symlink() or not expected.is_file() or path.is_symlink() or
+            not path.is_file() or path.read_bytes() != expected.read_bytes()):
         raise ValueError("Unexpected edition manifest")
     manifest = json.loads(expected.read_bytes())
     if manifest.get("id") != edition or manifest.get("bundleID") != EDITION_IDS[edition]:
@@ -67,6 +100,8 @@ def audit_edition(info, resources):
 
 def audit_resources(root):
     """Prevent a validly signed build shipping a menu without a reader or walkthrough."""
+    audit_styles(root / "Styles")
+    print("PASS exact six style assets, matching source and bundle")
     required = {"OddotID/" + name + ".py" for name in ("connector_sources", "runtime", "worker")}
     required.update("OddotRelay/" + name for name in (
         "deploy-ssh.sh", "install-linux.sh", "Dockerfile", "docker-compose.yml", "Caddyfile",

@@ -58,6 +58,8 @@ struct HomeTranscriptHost: NSViewRepresentable {
         let locale: Locale
         let phase: ScenePhase
         let activity: ControlActiveState
+        var style: OddotStyle = .active
+        var tone: Tone = .system
     }
     let traits: Traits
     let content: AnyView
@@ -95,6 +97,12 @@ struct HomeTranscriptHost: NSViewRepresentable {
                 }
             }
         }
+        // The AppKit host starts a new environment. Rebind these traits on
+        // both a visible refresh and a return from the transcript pool.
+        var traits = self.traits
+        traits.style = app.visualStyle
+        traits.tone = app.tone
+        let content = AnyView(self.content.environment(\.oddotStyle, traits.style).tint(traits.tone.color))
         guard frame.id != chat || frame.pool !== pool else {
             if frame.host?.traits != traits { frame.host?.traits = traits; frame.host?.rootView = content }
             return

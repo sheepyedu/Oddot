@@ -5,11 +5,14 @@ import hashlib
 import json
 import os
 import re
+import sys
 
 root=Path(__file__).resolve().parents[1]
 os.chdir(root)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--isolated', action='store_true', help='Generate in the per-build staging directory')
+parser.add_argument('--check-styles', type=Path, metavar="BUNDLE_STYLES",
+                    help="Compare a built Styles directory with the reviewed source")
 args = parser.parse_args()
 edition = os.environ.get('ODDOT_EDITION', 'codex')
 if edition not in ('codex', 'deepseek'):
@@ -32,6 +35,19 @@ for field in ('builtInConnectorIDs', 'extraSourceIDs'):
             or any(not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9-]*', key) for key in ids)
             or len(set(ids)) != len(ids)):
         raise SystemExit(f'Invalid or duplicate {field} in {manifest}')
+
+# ./check stages a partial source tree. Use the original repository for
+# both the distribution rules and the byte-for-byte comparison.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(manifest_dir.parent / "connectors/tools"))
+from check_distribution import audit_styles
+
+try:
+    audit_styles(args.check_styles or root / "Resources/Styles")
+except ValueError as exc:
+    raise SystemExit(str(exc)) from exc
+if args.check_styles:
+    raise SystemExit(0)
 
 stage = Path('.build') / edition if args.isolated else Path('.')
 target = stage / 'Oddot.xcodeproj'
@@ -81,11 +97,6 @@ if upstream.is_dir():
         raise SystemExit('Bundled relay differs from relay/server: ' + ', '.join(stale))
 # Preserve Styles/<style>/... as a folder reference. Its icons must not replace
 # the top-level application icon or collide with another style's resources.
-styles = Path('Resources/Styles')
-if (not styles.is_dir() or styles.is_symlink() or any(
-        p.is_symlink() or p.name.startswith('.') or (not p.is_dir() and p.suffix not in ('.icns', '.png'))
-        for p in styles.rglob('*'))):
-    raise SystemExit('Unexpected or missing files in Resources/Styles')
 resource_files = [(p, 'folder' if p.is_dir() else 'image.icns' if p.suffix == '.icns' else 'text')
                   for p in sorted(Path('Resources').iterdir()) if not p.name.startswith('.') and p.name != 'OddotID']
 resource_files += [(Path('../connectors/oddot_connectors/wechat_local.py'), 'text.script.python'),

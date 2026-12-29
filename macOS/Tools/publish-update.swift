@@ -33,7 +33,7 @@ enum ReleasePublisher {
                     guard let key = Data(base64Encoded: String(decoding:bytes,as:UTF8.self)
                         .trimmingCharacters(in:.whitespacesAndNewlines)) else { throw Failure.keyMismatch }
                     let app = URL(fileURLWithPath:args[3]).resolvingSymlinksInPath()
-                    let result = try inspect(app, resources:resource.deletingLastPathComponent(), key:key)
+                    let result = try inspectRelease(app, resources:resource.deletingLastPathComponent(), key:key)
                     print("PASS offline release check", result.version, result.build)
                     return
                 }
@@ -121,6 +121,26 @@ enum ReleasePublisher {
             guard p.terminationReason == .exit, p.terminationStatus == 0 else { throw Failure.packageFailed }
         }
 
+        static let styleFiles: Set<String> = [
+            "Styles/Aizuri/Oddot.icns", "Styles/Flow/Oddot.icns",
+            "Styles/Flow/Oddot-512.png", "Styles/Flow/Oddot-256.png",
+            "Styles/Flow/prism-dark.png", "Styles/Flow/prism-light.png",
+        ]
+        static let catalog = OddotEdition.current.rawValue + ".json"
+
+        // The feed protocol harness also inspects minimal synthetic signed
+        // bundles. Every real check, publish and post-copy check additionally
+        // requires the complete desktop distribution before enumeration.
+        static func inspectRelease(_ app: URL, resources: URL, key: Data) throws -> (build: Int, version: String) {
+            let root = app.appendingPathComponent("Contents/Resources")
+            for name in styleFiles.union([catalog]) {
+                let file = root.appendingPathComponent(name)
+                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+                else { throw Failure.invalidApp }
+            }
+            return try inspect(app, resources: resources, key: key)
+        }
+
         /// Reject unexpected resources instead of copying the working folder or user data.
         static func inspect(_ app: URL, resources: URL, key: Data) throws -> (build: Int, version: String) {
             guard app.lastPathComponent == "Oddot.app", app.path == app.resolvingSymlinksInPath().path,
@@ -163,10 +183,13 @@ enum ReleasePublisher {
             })
             let directories = Set([
                 "Contents", "Contents/MacOS", "Contents/_CodeSignature", "Contents/Resources",
-                "Contents/Resources/Guides",
+                "Contents/Resources/Guides", "Contents/Resources/Styles",
+                "Contents/Resources/Styles/Aizuri", "Contents/Resources/Styles/Flow",
                 "Contents/Resources/SourceGuides", "Contents/Resources/GuideImages", "Contents/Resources/Terminal",
                 "Contents/Resources/en.lproj", "Contents/Resources/zh-Hans.lproj",
             ]).union(components.keys.map { "Contents/Resources/" + $0 })
+            let styles = Set(styleFiles.map { "Contents/Resources/" + $0 })
+            let runtime = OddotEdition.isDeepSeek ? ".build/deepseek/.build/Connector" : ".build/Connector"
             var total = 0
             let prefix = app.resolvingSymlinksInPath().path + "/"
             for case let url as URL in listing {
@@ -192,13 +215,16 @@ enum ReleasePublisher {
                 total += size
                 if fixed.contains(relative) { continue }
                 let original: URL
-                if relative.hasPrefix("Contents/Resources/Connector/") {
-                    original = resources.deletingLastPathComponent().appendingPathComponent(".build/Connector")
+                if relative == "Contents/Resources/" + catalog {
+                    original = resources.deletingLastPathComponent().deletingLastPathComponent()
+                        .appendingPathComponent("editions/" + catalog)
+                } else if relative.hasPrefix("Contents/Resources/Connector/") {
+                    original = resources.deletingLastPathComponent().appendingPathComponent(runtime)
                         .appendingPathComponent(String(relative.dropFirst("Contents/Resources/Connector/".count)))
                 } else if relative == "Contents/Resources/wechat_local.py" {
                     original = resources.deletingLastPathComponent().deletingLastPathComponent()
                         .appendingPathComponent("connectors/oddot_connectors/wechat_local.py")
-                } else if relative == "Contents/Resources/Oddot.icns"
+                } else if relative == "Contents/Resources/Oddot.icns" || styles.contains(relative)
                     || allowedComponents.contains(relative)
                     || relative.wholeMatch(of: #/Contents\/Resources\/SourceGuides\/[a-z0-9-]+\/(?:en|zh-Hans)-human\.md/#) != nil
                     || relative.wholeMatch(of: #/Contents\/Resources\/GuideImages\/[a-z0-9-]+\/(?:[a-z0-9-]+\.png|(?:en|zh-Hans)\.svg)/#) != nil
@@ -233,11 +259,20 @@ enum ReleasePublisher {
             }
             let key = signing.publicKey.rawRepresentation
             let resources = resource.deletingLastPathComponent()
-            let identity = try inspect(app, resources: resources, key: key)
-            let installed = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Oddot.app")
-            if fm.fileExists(atPath:installed.path) {
-                if try !ReleaseFeed.checkContinuity(current:installed,candidate:app) {
-                    print("The installed build uses a hash-bound local signature. macOS may request permissions again.")
+            let identity = try inspectRelease(app, resources: resources, key: key)
+            // Side-by-side installations can be renamed. Only our signed
+            // bundle identity and public key belong to this release channel.
+            for base in [fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
+                         URL(fileURLWithPath: "/Applications")] {
+                guard fm.fileExists(atPath: base.path) else { continue }
+                for installed in try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil,
+                                                            options: .skipsHiddenFiles)
+                where installed.pathExtension == "app" && Bundle(url: installed)?.bundleIdentifier == ReleaseFeed.bundleID {
+                    let prior = try ReleaseFeed.identity(installed)
+                    guard prior.key == key else { throw Failure.keyMismatch }
+                    if try !ReleaseFeed.checkContinuity(current: installed, candidate: app) {
+                        print("The installed build uses a hash-bound local signature. macOS may request permissions again.")
+                    }
                 }
             }
             if ProcessInfo.processInfo.environment["ODDOT_REQUIRE_STABLE_IDENTITY"] == "1" {
@@ -258,7 +293,7 @@ enum ReleasePublisher {
                 guard staging.hasPrefix("/"), !staging.contains("/../") else { throw Failure.location }
                 let base = URL(fileURLWithPath: staging, isDirectory: true)
                 try directory(base, create: false)
-                manifest = base.appendingPathComponent("stable/manifest.json")
+                manifest = base.appendingPathComponent(ReleaseFeed.publishedDirectory + "/manifest.json")
             }
             let stable = manifest.deletingLastPathComponent()
             try directory(stable.deletingLastPathComponent(), create: true)
@@ -276,13 +311,13 @@ enum ReleasePublisher {
             guard mkdir(temp.path, 0o700) == 0 else { throw Failure.location }
             defer { try? fm.removeItem(at: temp) }
             let staging = temp.appendingPathComponent("Oddot.app")
-            let name = "Oddot-\(identity.build).zip"
+            let name = ReleaseFeed.archiveName(identity.build)
             let package = temp.appendingPathComponent(name)
             let target = stable.appendingPathComponent(name)
             guard !fm.fileExists(atPath: target.path) else { throw Failure.buildAlreadyPublished }
             let options = ["--norsrc", "--noextattr", "--noacl"]
             try command("/usr/bin/ditto", options + [app.path, staging.path])
-            let staged = try inspect(staging, resources: resources, key: key)
+            let staged = try inspectRelease(staging, resources: resources, key: key)
             guard staged == identity else { throw Failure.invalidApp }
             try command("/usr/bin/ditto", ["-c", "-k", "--keepParent"] + options + [staging.path, package.path])
             let hashed = try ReleaseFeed.digest(package)

@@ -2,6 +2,84 @@ import MetalKit
 import os
 import SwiftUI
 
+#if ODDOT_LIVE_STYLE_PROBE
+@MainActor private final class ProbeStore: ObservableObject {
+    @Published var visualStyle = OddotStyle.stored {
+        didSet {
+            OddotStyle.stored = visualStyle
+            for window in NSApp.windows {
+                window.viewsNeedDisplay = true
+                window.contentView?.needsDisplay = true
+                window.displayIfNeeded()
+            }
+        }
+    }
+}
+
+private struct RailProbe: View {
+    @EnvironmentObject var app: ProbeStore
+    var body: some View {
+        let _ = app.visualStyle
+        Color.clear.background { Aizuri.rail }
+    }
+}
+
+private struct ButtonProbe: View {
+    var body: some View {
+        Button(action: {}) { Color.clear.frame(width: 20, height: 12) }.buttonStyle(SheetPrimary())
+    }
+}
+
+private struct PaintProbe: View {
+    @ObservedObject var app: ProbeStore
+    var body: some View {
+        HStack(spacing: 0) {
+            DeskBackground().frame(width: 50)
+            RailProbe().frame(width: 50)
+            ButtonProbe().frame(width: 50)
+            Rectangle().fill(Tone.blue.color).frame(width: 50)
+        }
+        .frame(width: 200, height: 50)
+        .environmentObject(app).environment(\.oddotStyle, app.visualStyle).environment(\.colorScheme, .light)
+    }
+}
+
+@main @MainActor struct LiveStyleProbe {
+    static func main() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        OddotStyle.stored = .aizuri
+        let store = ProbeStore()
+        let host = NSHostingView(rootView: PaintProbe(app: store))
+        let window = NSWindow(contentRect: NSRect(x: -8000, y: -8000, width: 200, height: 50),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        func sample() -> [String] {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            host.layoutSubtreeIfNeeded()
+            let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+            host.cacheDisplay(in: host.bounds, to: rep)
+            return (0..<4).map { index in
+                let color = rep.colorAt(x: rep.pixelsWide * (index * 2 + 1) / 8, y: rep.pixelsHigh / 2)!
+                    .usingColorSpace(.sRGB)!
+                precondition(color.alphaComponent > 0.99)
+                return [color.redComponent, color.greenComponent, color.blueComponent]
+                    .map { String(format: "%02x", Int(($0 * 255).rounded())) }.joined()
+            }
+        }
+        let original = sample()
+        store.visualStyle = .flow
+        let flow = sample()
+        store.visualStyle = .aizuri
+        let restored = sample()
+        precondition(zip(original, flow).allSatisfy { $0 != $1 } && restored == original,
+                     "Stale live pixels: \(original) -> \(flow) -> \(restored)")
+        print("PASS single-window desk, rail, button and Tone.blue RGB:", original, "->", flow, "->", restored)
+    }
+}
+#else
 @main @MainActor struct StyleChecks {
     static func main() throws {
         _ = NSApplication.shared
@@ -11,6 +89,8 @@ import SwiftUI
         try icons(output, standalone: standalone)
         if standalone { return }
         try palette()
+        try liveRepaint()
+        try signedIcon()
         try selection()
         try shaders(output)
         for style in OddotStyle.allCases {
@@ -71,7 +151,7 @@ import SwiftUI
     static func palette() throws {
         UserDefaults.standard.set("unknown-style", forKey: OddotStyle.storageKey)
         precondition(OddotStyle.active == .aizuri)
-        let roles: [(Color, KeyPath<OddotStylePalette, OddotStylePalette.Pair>)] = [
+        var roles: [(Color, KeyPath<OddotStylePalette, OddotStylePalette.Pair>)] { [
             (Aizuri.paper, \.paper), (Aizuri.field, \.field), (Aizuri.surface, \.surface), (Aizuri.rail, \.rail),
             (Aizuri.well, \.well), (Aizuri.selected, \.selected), (Aizuri.gutter, \.gutter), (Aizuri.rule, \.rule),
             (Aizuri.outline, \.outline), (Aizuri.ink, \.ink), (Aizuri.secondary, \.secondary), (Aizuri.caption, \.caption),
@@ -80,9 +160,8 @@ import SwiftUI
             (Aizuri.onAction, \.onAction), (Aizuri.night, \.night), (Aizuri.daylight, \.daylight),
             (Aizuri.washi, \.washi), (Aizuri.pale, \.pale), (Aizuri.celadon, \.celadon),
             (Aizuri.azurite, \.azurite), (Aizuri.indigo, \.indigo), (Aizuri.seal, \.seal)
-        ]
-        // Retain AppKit colors across transitions, as an editor or sidebar does.
-        let retained = roles.map { NSColor($0.0) }
+        ] }
+        let original = roles.map(\.0)
         let changes = OSAllocatedUnfairLock(initialState: [OddotStyle]())
         let observer = NotificationCenter.default.addObserver(forName: OddotStyle.didChange, object: nil, queue: nil) { note in
             if let style = note.object as? OddotStyle { changes.withLock { $0.append(style) } }
@@ -103,11 +182,15 @@ import SwiftUI
             precondition(OddotStyle.stored == style && OddotStyle.active == style)
             precondition(UserDefaults.standard.string(forKey: OddotStyle.storageKey) == style.rawValue)
             let palette = style.palette
+            let active = roles
+            precondition(active.map(\.0) == roles.map(\.0))
+            precondition(zip(original, active).allSatisfy { ($0 == $1.0) == (style == .aizuri) })
+            let retained = active.map { NSColor($0.0) }
             precondition(components(palette.paper.light) != components(palette.paper.dark))
             for name: NSAppearance.Name in [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua] {
                 let appearance = NSAppearance(named: name)!
                 appearance.performAsCurrentDrawingAppearance {
-                    for (index, role) in roles.enumerated() {
+                    for (index, role) in active.enumerated() {
                         let expected = palette[keyPath: role.1].resolve(appearance)
                         precondition(components(retained[index]) == components(expected), "Wrong color for \(style) \(role.1) \(name)")
                     }
@@ -117,7 +200,7 @@ import SwiftUI
                     for dark in [false, true] {
                         for (i, value) in [1, 20, 50, 100].enumerated() {
                             let color = Aizuri.heat(value, peak: 100, dark: dark)
-                            precondition(components(NSColor(color)) == components(dark ? palette.heat[i].dark : palette.heat[i].light))
+                            precondition(components(NSColor(color)) == components(palette.heat[i].resolve(appearance)))
                         }
                         precondition(components(NSColor(Aizuri.heat(0, peak: 0, dark: dark))) == components(NSColor(Aizuri.well)))
                     }
@@ -125,7 +208,104 @@ import SwiftUI
             }
         }
         precondition(changes.withLock { $0 } == Array(styles.dropFirst()) + [.aizuri])
-        print("Style persistence, change notifications, \(roles.count) retained tokens, system accent and heat ramps passed")
+        print("Style persistence, change notifications, \(roles.count) style-specific tokens, system accent and heat ramps passed")
+    }
+
+    // check-styles.sh's isolated module only extracts Appearance and
+    // MemoryCategory. Compile the small live test with the real Tone enum
+    // rather than duplicating the store's accent mapping in the test.
+    static func liveRepaint() throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let process = Process()
+        process.environment = ProcessInfo.processInfo.environment.merging(["TMPDIR": scratch.path + "/"]) { _, new in new }
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-ec", #"""
+        export DEVELOPER_DIR="$(bash Tools/developer-dir.sh)"
+        { echo 'import SwiftUI'; sed -n '/^enum Tone:/,/^}/p' Oddot/OddotStore.swift; } > "$TMPDIR/Tone.swift"
+        xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
+            -warnings-as-errors -D ODDOT_LIVE_STYLE_PROBE Oddot/{OddotStyle,Orb,SheetDesign}.swift \
+            Tools/StyleChecks.swift "$TMPDIR/Tone.swift" -o "$TMPDIR/LiveStyleProbe"
+        "$TMPDIR/LiveStyleProbe"
+        """#]
+        try process.run()
+        process.waitUntilExit()
+        precondition(process.terminationStatus == 0, "Single-window repaint test failed")
+    }
+
+    static func signedIcon() throws {
+        let fm = FileManager.default
+        let app = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString + ".app")
+        let contents = app.appendingPathComponent("Contents")
+        let binary = contents.appendingPathComponent("MacOS/StyleProbe")
+        try fm.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: app) }
+        try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: binary)
+        let info = ["CFBundleIdentifier": "local.oddot.style-probe", "CFBundleExecutable": "StyleProbe",
+                    "CFBundlePackageType": "APPL", "CFBundleVersion": "1"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        let resources = contents.appendingPathComponent("Resources")
+        try fm.createDirectory(at: resources, withIntermediateDirectories: false)
+        let embedded = Bundle.main.url(forResource: "Oddot", withExtension: "icns", subdirectory: "Styles/Aizuri")!
+        try fm.copyItem(at: embedded, to: resources.appendingPathComponent("Oddot.icns"))
+        try fm.copyItem(at: embedded.deletingLastPathComponent().deletingLastPathComponent(),
+                        to: resources.appendingPathComponent("Styles"))
+        func codesign(_ arguments: [String]) throws -> (Int32, String) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            process.arguments = arguments + [app.path]
+            let errors = Pipe()
+            process.standardError = errors
+            try process.run()
+            let data = errors.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        }
+        let strict = ["--verify", "--deep", "--strict"]
+        let sign = try codesign(["--force", "--sign", "-"])
+        let before = try codesign(strict)
+        precondition(sign.0 == 0 && before.0 == 0, sign.1 + before.1)
+        typealias Manager = OddotStyleIconManager
+        let readOnly = fm.temporaryDirectory.appendingPathComponent("AppTranslocation").appendingPathComponent(app.lastPathComponent)
+        precondition(Manager.updateSystemIcon(.flow, at: readOnly) == .unavailable)
+        precondition(Manager.updateSystemIcon(.flow, at: app) == nil)
+        precondition(UserDefaults.standard.string(forKey: Manager.managedSystemIconKey) == OddotStyle.flow.rawValue)
+        precondition(Manager.hasManagedCustomIcon(at: app))
+        // Resource-map bookkeeping changes on each Finder write. Compare
+        // the entire embedded ICNS payload, including every representation.
+        let original = Manager.customIconData(at: app)!
+        let raw = try codesign(strict)
+        precondition(raw.0 != 0 && raw.1.contains("resource fork"), raw.1)
+        let verified = try Manager.withCustomIconStripped(at: app) { try codesign(strict) }
+        precondition(verified.0 == 0, verified.1)
+        let restored = Manager.customIconData(at: app)
+        precondition(restored == original && Manager.hasManagedCustomIcon(at: app))
+        do {
+            try Manager.withCustomIconStripped(at: app) { throw CancellationError() }
+            preconditionFailure("Expected cancellation")
+        } catch is CancellationError {}
+        let cancelled = Manager.customIconData(at: app)
+        precondition(cancelled == original)
+        precondition(Manager.updateSystemIcon(.aizuri, at: app) == nil)
+        let cleared = try codesign(strict)
+        precondition(cleared.0 == 0 && !Manager.hasManagedCustomIcon(at: app))
+        precondition(Manager.updateSystemIcon(.flow, at: app) == nil)
+        precondition(NSWorkspace.shared.setIcon(nil, forFile: app.path, options: []))
+        precondition(Manager.updateSystemIcon(.flow, at: app) == nil && Manager.hasManagedCustomIcon(at: app))
+        let unexpected = resources.appendingPathComponent("unexpected.txt")
+        try Data("fixture".utf8).write(to: unexpected)
+        let tampered = try Manager.withCustomIconStripped(at: app) { try codesign(strict) }
+        precondition(tampered.0 != 0 && Manager.customIconData(at: app) == original)
+        try fm.removeItem(at: unexpected)
+        let userIcon = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)!
+        precondition(NSWorkspace.shared.setIcon(userIcon, forFile: app.path, options: []))
+        let userData = Manager.customIconData(at: app)
+        precondition(!Manager.hasManagedCustomIcon(at: app))
+        precondition(Manager.updateSystemIcon(.flow, at: app) == .customIcon)
+        precondition(Manager.customIconData(at: app) == userData)
+        print("PASS signed Finder icon: raw strict rejected, guarded strict passed, Flow restored on success/cancel/failure, Aizuri cleared, launch repaired, manual icon preserved")
     }
 
     /// Exercise the buttons in a private hosting view, with no global events
@@ -249,3 +429,4 @@ import SwiftUI
         try save(image, at: dir.appendingPathComponent("art-\(dark ? "dark" : "light").png"))
     }
 }
+#endif

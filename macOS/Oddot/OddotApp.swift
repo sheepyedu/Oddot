@@ -74,7 +74,9 @@ private struct DesktopUI: App {
                 .defaultAppStorage(UserDefaults.standard)
                 #endif
                 .onAppear {
-                    OddotStyleIconManager.apply(app.visualStyle, persistSystemIcon: false)
+                    // A replacement must acknowledge startup before touching its sealed bundle.
+                    let resuming = CommandLine.arguments.dropFirst().first == "--oddot-update-resume"
+                    OddotStyleIconManager.apply(app.visualStyle, persistSystemIcon: !resuming)
                     app.assistantLibrary = memories
                     app.bindTaskSync(memories)
                     HookMemoryObservation.shared.bind(memories)
@@ -155,14 +157,6 @@ private struct DesktopUI: App {
                 }
             }
         }
-    }
-}
-
-struct DeskBackground: View {
-    @Environment(\.oddotStyle) private var style
-    var body: some View {
-        let _ = style
-        Aizuri.paper.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -275,8 +269,8 @@ struct DeskSurface: View {
         }
         .onChange(of: app.homeAccess) { _,_ in transcripts.clear() }
         .onChange(of: app.chatID) { _,id in if id == nil { transcripts.clear() } }
-        .foregroundStyle(Aizuri.ink)
-        .backgroundStyle(Aizuri.field)
+        .foregroundStyle(Aizuri.colors(for: app.visualStyle).ink)
+        .backgroundStyle(Aizuri.colors(for: app.visualStyle).field)
         .tint(app.accent)
         .modifier(TourLayer(app, space:app.tourSpace, ready:app.firstDream != nil))
         .ignoresSafeArea(.container, edges: .top)
@@ -293,6 +287,7 @@ struct RootDesk: View {
 
     var body: some View {
         DeskSurface()
+        .environment(\.oddotStyle, app.visualStyle)
         .overlay(alignment: .bottom) {
             if let msg = app.notify {
                 Text(msg).font(.callout.weight(.medium)).padding(.horizontal, 18).padding(.vertical, 10)
@@ -553,6 +548,7 @@ struct TopBar: View {
                     .animation(reduceMotion ? nil : .snappy(duration: 0.23, extraBounce: 0.025), value: app.mode)
             }
         }.padding(.horizontal, 28).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.oddotStyle, app.visualStyle)
     }
 }
 

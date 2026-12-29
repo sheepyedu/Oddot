@@ -10,13 +10,14 @@ struct StyleSettingsView: View {
     let english: Bool
     var onSelect: ((OddotStyle) -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var icons = OddotStyleIconManager.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(english ? "Interface Style" : "界面风格")
                     .font(.headline).accessibilityAddTraits(.isHeader)
-                Text(english ? "The interface and app icon change together." : "切换风格时，界面和应用图标会一起更新。")
+                Text(english ? "The Dock icon follows your style." : "切换风格时，程序坞图标会同步更新。")
                     .font(.callout).foregroundStyle(Aizuri.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -36,6 +37,19 @@ struct StyleSettingsView: View {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("interfaceStyle.\(style.rawValue)")
                 }
+            }
+            if let notice = icons.systemIconNotice {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(notice == .customIcon
+                         ? (english ? "Finder is keeping your custom icon. Remove it to use the style icon."
+                                    : "已保留你在访达中设置的图标。移除自定义图标后可同步风格。")
+                         : (english ? "Finder couldn’t update the icon. Move the app to a writable Applications folder and reopen it."
+                                    : "访达暂时无法更新图标。请将应用移至可写的「应用程序」文件夹后重新打开。"))
+                        .foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(english ? "Retry" : "重试") { OddotStyleIconManager.apply(selection) }
+                        .fixedSize().accessibilityIdentifier("interfaceStyle.retryIcon")
+                }.font(.callout)
             }
         }
         .sheetInset()

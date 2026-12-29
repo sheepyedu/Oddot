@@ -1,8 +1,18 @@
 import SwiftUI
 
 extension MemoryCategory {
-    var illustrationTint: Color {
-        OddotStyle.active.palette.artwork == .ribbon ? ribbonTint : color
+    var illustrationTint: Color { illustrationTint(for: .active) }
+
+    func illustrationTint(for style: OddotStyle) -> Color {
+        if style.palette.artwork == .ribbon { return ribbonTint }
+        let colors = Aizuri.colors(for: style)
+        switch self {
+        case .people: return colors.slate
+        case .projects: return colors.lake
+        case .tasks: return colors.accent
+        case .knowledge: return colors.jade
+        case .life: return colors.moss
+        }
     }
 }
 
@@ -25,10 +35,11 @@ struct MemoryMotif: View {
         Canvas { context, size in
             let side = min(size.width, size.height)
             let negative = reversed ?? (scheme == .dark)
-            let key = negative ? Aizuri.washi : Aizuri.indigo
-            let mid = negative ? Aizuri.celadon : Aizuri.azurite
-            let ground = negative ? Aizuri.indigo : Aizuri.daylight
-            let cut = negative ? Aizuri.azurite : Aizuri.pale
+            let colors = Aizuri.colors(for: style)
+            let key = negative ? colors.washi : colors.indigo
+            let mid = negative ? colors.celadon : colors.azurite
+            let ground = negative ? colors.indigo : colors.daylight
+            let cut = negative ? colors.azurite : colors.pale
             context.translateBy(x: (size.width-side)/2, y: (size.height-side)/2)
             context.scaleBy(x: side/100, y: side/100)
 
@@ -132,24 +143,25 @@ struct MemoryIllustration: View {
     }
 
     private var printArt: some View {
-        Group {
+        let colors = Aizuri.colors(for: style)
+        return Group {
             if let category {
                 ZStack {
-                    Rectangle().fill(Aizuri.pale).frame(width: 112, height: 112).offset(x: 15, y: -13)
-                    Rectangle().fill(Aizuri.celadon).frame(width: 112, height: 112).offset(x: 8, y: -6)
-                    plate(category, size: 112, dark: true, color: Aizuri.indigo)
+                    Rectangle().fill(colors.pale).frame(width: 112, height: 112).offset(x: 15, y: -13)
+                    Rectangle().fill(colors.celadon).frame(width: 112, height: 112).offset(x: 8, y: -6)
+                    plate(category, size: 112, dark: true, color: colors.indigo)
                 }
             } else {
                 HStack(spacing: 4) {
-                    plate(.life, size: 124, dark: true, color: Aizuri.indigo)
+                    plate(.life, size: 124, dark: true, color: colors.indigo)
                     VStack(spacing: 4) {
                         HStack(spacing: 4) {
-                            plate(.people, size: 60, dark: false, color: Aizuri.pale)
-                            plate(.projects, size: 60, dark: false, color: Aizuri.celadon)
+                            plate(.people, size: 60, dark: false, color: colors.pale)
+                            plate(.projects, size: 60, dark: false, color: colors.celadon)
                         }
                         HStack(spacing: 4) {
-                            plate(.knowledge, size: 60, dark: false, color: Aizuri.celadon)
-                            plate(.tasks, size: 60, dark: true, color: Aizuri.azurite)
+                            plate(.knowledge, size: 60, dark: false, color: colors.celadon)
+                            plate(.tasks, size: 60, dark: true, color: colors.azurite)
                         }
                     }
                 }

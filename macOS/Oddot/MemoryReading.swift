@@ -5,7 +5,8 @@ struct KnowledgeShelf: View {
     let rows: [MemoryRecord]
     let index: TopicIndex
     let actions: TopicActions
-    private let accent = MemoryCategory.knowledge.illustrationTint
+    @Environment(\.oddotStyle) private var style
+    private var accent: Color { MemoryCategory.knowledge.illustrationTint(for: style) }
 
     var body: some View {
         LazyVStack(spacing: 13) {
@@ -121,7 +122,8 @@ struct LifeJournal: View {
         calendar.firstWeekday = app.english ? 1 : 2
         return calendar
     }
-    private let tint = MemoryCategory.life.illustrationTint
+    @Environment(\.oddotStyle) private var style
+    private var tint: Color { MemoryCategory.life.illustrationTint(for: style) }
 
     var body: some View {
         let index = LifeDates(rows, calendar: calendar)
