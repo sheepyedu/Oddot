@@ -18,7 +18,7 @@ enum DreamRemoteCodexInputs {
         WHERE s.enabled=1 AND s.last_ok IS NOT NULL AND t.subagent=0
           AND m.role IN ('user','assistant') AND typeof(m.text)='text' AND length(m.text)>0
           AND oddot_remote_approved(m.server_id,b.epoch,b.identity,s.resolved_dir,
-              m.thread_id,m.ordinal,m.role,m.at_ms,m.text,m.content_hash)=1
+              m.thread_id,m.ordinal,m.role,m.at_ms,m.text,m.content_hash,s.codex_dir)=1
         """
     private static let session = "hex(m.server_id)||':'||hex(m.thread_id)"
     private static let fields = """
@@ -27,6 +27,28 @@ enum DreamRemoteCodexInputs {
         """
     static let projection = (file: file, sql: "SELECT \(fields) \(visible)")
 
+    // An edited desktop folder takes effect for offline reads immediately, before
+    // the next probe or the next timer has had a chance to reconcile SQLite.
+    private struct Subscription: Decodable, Equatable {
+        let id: String
+        let codexDataDir: String
+        let sshEnabled: Bool
+        let syncRemoteCodex: Bool
+
+        static func load(_ root: URL) throws -> [String: Self] {
+            let url = root.appendingPathComponent("remote/hosts-v1.json")
+            guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+            guard url.resolvingSymlinksInPath() == root.resolvingSymlinksInPath().appendingPathComponent("remote/hosts-v1.json")
+            else { throw MemoryTools.Issue.unavailable }
+            let hosts = try JSONDecoder().decode([Self].self, from: Data(contentsOf: url))
+            var result: [String: Self] = [:]
+            for host in hosts {
+                guard result.updateValue(host, forKey: host.id) == nil else { throw MemoryTools.Issue.unavailable }
+            }
+            return result
+        }
+    }
+
     // Mirrors filter_gate.encode(): one compact, sorted, UTF-8 JSON value per line.
     // Scope hashes include the binding epoch and resolved remote root as opaque strings.
     private final class Approval {
@@ -34,7 +56,25 @@ enum DreamRemoteCodexInputs {
         let policy: String
         var lookup: OpaquePointer?
 
-        init(root: URL, policy: String, decisions: OpaquePointer?) throws {
+        let hosts: [String: Subscription]
+        private var managed = Set<String>()
+
+        init(root: URL, policy: String, decisions: OpaquePointer?, store: OpaquePointer) throws {
+            hosts = try Subscription.load(root)
+            // Older databases and independently registered CLI sources predate this table.
+            if sqlite3_table_column_metadata(store, "main", "desktop_hosts", nil, nil, nil, nil, nil, nil) == SQLITE_OK {
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(store, "SELECT server_id FROM desktop_hosts", -1, &stmt, nil) == SQLITE_OK,
+                      let stmt else { throw MemoryTools.Issue.unavailable }
+                defer { sqlite3_finalize(stmt) }
+                var status = sqlite3_step(stmt)
+                while status == SQLITE_ROW {
+                    guard let id = sqlite3_column_text(stmt, 0) else { throw MemoryTools.Issue.unavailable }
+                    managed.insert(String(cString: id))
+                    status = sqlite3_step(stmt)
+                }
+                guard status == SQLITE_DONE else { throw MemoryTools.Issue.unavailable }
+            }
             self.root = root.path
             self.policy = policy
             guard let decisions else { return }
@@ -59,7 +99,6 @@ enum DreamRemoteCodexInputs {
         }
 
         func allows(_ args: UnsafeMutablePointer<OpaquePointer?>) throws -> Bool {
-            guard let lookup else { return true }
             func string(_ i: Int) throws -> String {
                 guard sqlite3_value_type(args[i]) == SQLITE_TEXT, let bytes = sqlite3_value_text(args[i]),
                     let value = String(bytes: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(args[i]))),
@@ -67,7 +106,13 @@ enum DreamRemoteCodexInputs {
                 else { throw MemoryTools.Issue.unavailable }
                 return value
             }
-            let server = try string(0), thread = try string(4), revision = try string(9)
+            let server = try string(0)
+            if let profile = hosts[server] {
+                guard profile.sshEnabled, profile.syncRemoteCodex,
+                      try string(10) == profile.codexDataDir else { return false }
+            } else if managed.contains(server) { return false }
+            guard let lookup else { return true }
+            let thread = try string(4), revision = try string(9)
             guard sqlite3_value_type(args[5]) == SQLITE_INTEGER else { return false }
             let ordinal = sqlite3_value_int64(args[5]), id = "\(thread)/\(ordinal)"
             let binding = [server, try string(1), try string(2), try string(3)]
@@ -101,13 +146,13 @@ enum DreamRemoteCodexInputs {
         let base = String(cString: resolved)
         let config = try ConnectorFilterConfig.load(root: root)
         func read(_ decisions: OpaquePointer?) throws -> T {
-            let check = try Approval(root: root, policy: config.policyVersion, decisions: decisions)
             // The shared opener requires SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW,
             // PRAGMA query_only=ON, trusted_schema=OFF and temp_store=MEMORY.
             return try MemoryTools.withReadOnlyDatabase(path: base + "/" + file + ".sqlite3") { db in
+                let check = try Approval(root: root, policy: config.policyVersion, decisions: decisions, store: db)
                 let flags = SQLITE_UTF8 | SQLITE_DIRECTONLY
                 let registered = sqlite3_create_function_v2(
-                    db, "oddot_remote_approved", 10, flags, Unmanaged.passRetained(check).toOpaque(),
+                    db, "oddot_remote_approved", 11, flags, Unmanaged.passRetained(check).toOpaque(),
                     { context, _, args in
                         guard let args, let pointer = sqlite3_user_data(context) else {
                             sqlite3_result_error(context, "unavailable", -1)
@@ -122,7 +167,7 @@ enum DreamRemoteCodexInputs {
                     })
                 guard registered == SQLITE_OK else { throw MemoryTools.Issue.unavailable }
                 let result = try body(db)
-                guard try ConnectorFilterConfig.load(root: root) == config else { throw MemoryTools.Issue.unavailable }
+                guard try Subscription.load(root) == check.hosts, try ConnectorFilterConfig.load(root: root) == config else { throw MemoryTools.Issue.unavailable }
                 return result
             }
         }

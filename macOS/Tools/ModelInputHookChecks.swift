@@ -119,6 +119,7 @@ import Foundation
             _ = try await ModelInputHooks(.remoteWork, .codex, timeout: .milliseconds(10))!.apply("synthetic")
             preconditionFailure("timeout allowed the original prompt")
         } catch is ModelInputHooks.Blocked {}
+        try await steering(root)
         registry.setTesting([])
         precondition(ModelInputHooks(.home, .codex) == nil)
         await registry.unregister(point: .modelInput, id: "input-test")
@@ -128,5 +129,129 @@ import Foundation
         print("PASS four local hook denials preserve all Dreaming attempts, then resume once after switch-off")
         registry.clearCounts()
         print("PASS model hooks, opt-in, attachment expansion, tool reply, goals, rejection, size and deadline")
+    }
+
+    @MainActor private final class Probe {
+        var receipts = [Bool?]()
+        var outcomes = [WorkRPC.GuidanceResult]()
+        var allowed = true
+        func record(_ receipt: Bool?) { receipts.append(receipt) }
+    }
+
+    private static func wait(_ ready: () -> Bool) async throws {
+        for _ in 0..<400 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw WorkIssue.timeout
+    }
+
+    private static func steering(_ root: URL) async throws {
+        let registry = OddotHookRegistry.shared
+        for agent in [WorkAgent.codex, .claude] {
+            await registry.register(point: .modelInput, id: "input-test") { payload in
+                precondition(payload.source == "home" && payload.scope == agent.rawValue && payload.metadata["field"] == "prompt")
+                let text = String(decoding: payload.body, as: UTF8.self)
+                if text == "GUIDANCE_DENIED" { throw WorkIssue.authorization }
+                if text == "GUIDANCE_TIMEOUT" { try await Task.sleep(for: .seconds(15)) }
+                if text == "GUIDANCE_EXPANDED" {
+                    var result = payload
+                    result.body = Data(repeating: 65, count: 32_001)
+                    return result
+                }
+                precondition(text.contains("GUIDANCE_RAW"))
+                var result = payload
+                result.body = Data(text.replacingOccurrences(of: "GUIDANCE_RAW", with: "GUIDANCE_FILTERED").utf8)
+                return result
+            }
+            let app = OddotStore(dataFolder: root.appendingPathComponent("guide-" + agent.rawValue + "/desktop"))
+            defer { app.cancel() }
+            app.homeAccess = .selected
+            app.chatInput.agent = agent
+            app.chatInput.options = .standard(agent)
+            app.draft = "GUIDANCE_RAW"
+            app.send(records: [])
+            try await wait { app.canSteerCurrentTurn }
+            let driver = app.guideDriver!
+            precondition(driver.agent == agent && driver.inputHooks != nil)
+            // A settings change must not turn off filtering for a turn already in flight.
+            await registry.unregister(point: .modelInput, id: "input-test")
+            let probe = Probe()
+            let receipt: WorkRPC.SteeringReceipt = { result in Task { @MainActor in probe.record(result) } }
+            precondition(app.guideCurrentTurn("GUIDANCE_RAW", validate: { probe.allowed }, receipt: receipt))
+            precondition(!app.guideCurrentTurn("GUIDANCE_RAW", receipt: receipt))
+            probe.allowed = false
+            try await wait { probe.receipts.count == 1 }
+            precondition(probe.receipts[0] == false && driver.acceptedGuidance.isEmpty)
+            precondition(driver.guideWithResult("GUIDANCE_DENIED", validate: { true }) { outcome in
+                Task { @MainActor in probe.outcomes.append(outcome) }
+            })
+            try await wait { !probe.outcomes.isEmpty }
+            precondition(probe.outcomes == [.blocked] && driver.acceptedGuidance.isEmpty)
+            let rejected = agent == .codex ? ["GUIDANCE_DENIED", "GUIDANCE_EXPANDED", "GUIDANCE_TIMEOUT"] : ["GUIDANCE_DENIED"]
+            for text in rejected {
+                app.draft = text
+                precondition(app.enqueueHome())
+                let card = app.upNext.last!
+                app.guide(card)
+                try await wait { app.upNext.last?.declined == true }
+                precondition(app.upNext.last?.id == card.id && driver.acceptedGuidance.isEmpty)
+            }
+            // The mobile endpoint waits for this same driver receipt before recording a user entry.
+            precondition(app.guideCurrentTurn("GUIDANCE_RAW", receipt: receipt))
+            try await wait { probe.receipts.count == 2 }
+            precondition(probe.receipts[1] == true && driver.acceptedGuidance == ["GUIDANCE_FILTERED"])
+            app.draft = "GUIDANCE_RAW"
+            precondition(app.enqueueHome())
+            app.draft = "unsent draft"
+            app.guide(app.upNext.last!)
+            try await wait { app.pending == nil }
+            app.drainHome(app.chatID!)
+            precondition(app.pending == nil && app.failed == nil && app.draft == "unsent draft")
+            precondition(app.upNext.map(\.text) == rejected && driver.acceptedGuidance == ["GUIDANCE_FILTERED", "GUIDANCE_FILTERED"])
+            precondition(app.activeChat?.entries.map(\.text) == ["GUIDANCE_RAW", "GUIDANCE_RAW", "GUIDANCE_OK"])
+            print("PASS", agent.rawValue, "Home, mobile steering entry, immutable input hook, denial and retained drafts")
+        }
+
+        await registry.register(point: .modelInput, id: "input-test") { payload in
+            var out = payload
+            out.body = Data("filtered member message".utf8)
+            return out
+        }
+        let rpc = WorkRPC(folder: root, prompt: "fixture")
+        rpc.inputHooks = ModelInputHooks(.work, .codex)
+        rpc.remoteOpen(replay: false, continuation: "thread")
+        _ = rpc.nextPacket()
+        func start(_ id: String) {
+            rpc.accept(["method": "turn/started", "params": ["threadId": "thread", "turn": ["id": id]] as WorkRPC.Obj])
+        }
+        start("first")
+        let probe = Probe()
+        precondition(rpc.guide("stale") { value in Task { @MainActor in probe.record(value) } })
+        start("second")
+        try await wait { probe.receipts.count == 1 }
+        precondition(probe.receipts[0] == false && rpc.nextPacket() == nil)
+        // The native driver declines a redacted steer. The raw utterance must
+        // never be retried as an unfiltered new turn by the voice client.
+        precondition(rpc.guideWithResult("raw member message", validate: { true }) { outcome in
+            Task { @MainActor in probe.outcomes.append(outcome) }
+        })
+        var packetID: Int?
+        try await wait {
+            packetID = rpc.nextPacket()?["id"] as? Int
+            return packetID != nil
+        }
+        precondition(packetID != nil)
+        rpc.accept(["id": packetID!, "error": ["code": -32000] as WorkRPC.Obj])
+        try await wait { !probe.outcomes.isEmpty }
+        precondition(probe.outcomes == [.blocked])
+        print("PASS denied and transformed steering cannot trigger an automatic unfiltered voice retry")
+        let stale = await rpc.control("thread", turn: "first", body: "stale")
+        let sent = await rpc.control("thread", turn: "second", body: "raw member message")
+        let packet = rpc.nextPacket()?["params"] as? WorkRPC.Obj
+        precondition(!stale && sent && packet?["expectedTurnId"] as? String == "second")
+        precondition((packet?["input"] as? [WorkRPC.Obj])?.first?["text"] as? String == "filtered member message")
+        precondition(rpc.nextPacket() == nil)
+        print("PASS steering rejected across native turn rollover, member input filtered before transport")
     }
 }

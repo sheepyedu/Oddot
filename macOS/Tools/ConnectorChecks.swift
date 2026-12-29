@@ -99,7 +99,7 @@ import SQLite3
         try await finish(hub)
         let nativeIDs=Set(ExtraSource.native.map(\.id))
         let baseIDs=ConnectorInfo.managedSources.union(nativeIDs)
-        precondition(nativeIDs==["apple-notes","apple-reminders","apple-weather","wecom"])
+        precondition(nativeIDs==["apple-notes","apple-reminders","apple-weather","dida365","tencent-docs","wecom","weread"])
         precondition(hub.items.contains { $0.id == "wecom" && $0.matches("企业微信") && !$0.connected })
         precondition(hub.items.contains { $0.id == "oddot-pulse" && $0.matches("Oddot Pulse") && $0.matches("Apple Watch") && !$0.connected })
         precondition(Set(hub.items.map(\.id))==baseIDs && hub.items.count==baseIDs.count && hub.members.count==21)

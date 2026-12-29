@@ -227,8 +227,8 @@ struct DreamDesk: View {
     private var workspaceHeader: some View {
         HStack(spacing: 10) {
             Image(systemName: "moon.stars.fill").symbolRenderingMode(.hierarchical)
-                .foregroundStyle(Aizuri.accent).font(.system(size: 20))
-            Text("Dreaming").font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(app.visualStyle == .flow ? Color.indigo : Aizuri.accent).font(.system(size: 20))
+            Text("Dreaming").font(.system(size: 22, weight: .semibold, design: app.visualStyle == .flow ? .rounded : .default))
             if runtime.running != nil {
                 ProgressView().controlSize(.small)
             } else if !runtime.paused && (runtime.issue != nil || !app.homeProviderReady || app.homeAccess != .full) {
@@ -311,7 +311,10 @@ struct DreamDesk: View {
                     }
                     .disabled(Calendar.current.isDateInToday(day)).accessibilityLabel(t("后一天", "Next day"))
                 }.buttonStyle(.plain).padding(.horizontal, 8).frame(height: 31)
-                    .background(Aizuri.selected, in: .rect(cornerRadius: 6))
+                    .background {
+                        if app.visualStyle == .flow { Capsule().fill(.quaternary.opacity(0.5)) }
+                        else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.selected) }
+                    }
                 Button(action: openReview) { Label(t("复盘", "Review"), systemImage: "doc.text") }
                     .buttonStyle(QuietPill(compact: true))
             } else if page == 2 {
@@ -357,7 +360,7 @@ struct DreamDesk: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14).printSurface(Aizuri.field)
+                    .padding(14).dreamPanel(.quaternary.opacity(0.45), radius: 14)
                 }
                 DreamOverview(
                     snapshot: DreamDaySummary(history: h, day: day), openTimeline: { page = 1 },
@@ -419,7 +422,7 @@ struct DreamDesk: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 7)
                 }
             }
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).printSurface(Aizuri.field)
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).dreamPanel(Color.primary.opacity(0.038), radius: 16)
     }
     private var inbox: some View {
         ScrollView {
@@ -459,7 +462,7 @@ struct DreamDesk: View {
                         } else {
                             Text(msg.response ?? t("已阅", "Read")).font(.callout).foregroundStyle(Aizuri.secondary)
                         }
-                    }.padding(18).printSurface(Aizuri.field)
+                    }.padding(18).dreamPanel(Color.primary.opacity(0.043), radius: 16)
                 }
             }
         }
@@ -606,9 +609,18 @@ struct DreamDesk: View {
                             Spacer()
                             Text("\(r.count)").monospacedDigit()
                         }
-                    }.padding(14).printSurface(Aizuri.field)
+                    }.padding(14).dreamPanel(.quaternary.opacity(0.45), radius: 14)
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    func dreamPanel(_ fill: some ShapeStyle, radius: CGFloat) -> some View {
+        background {
+            if OddotStyle.active == .flow { RoundedRectangle(cornerRadius: radius).fill(fill) }
+            else { Color.clear.printSurface(Aizuri.field) }
         }
     }
 }

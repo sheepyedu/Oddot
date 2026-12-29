@@ -256,6 +256,14 @@ function errorText(e: any, t: T) {
       '当前账号与已绑定账号不一致，请切回原账号或单独添加。',
       'Switch back to the linked account or add another one.',
     ),
+    root_changed: t(
+      '已绑定的目录与实际位置不符。请核对原目录，或单独添加新目录。',
+      'The linked directory resolved to a different location. Check the original path or add a separate directory.',
+    ),
+    host_changed: t(
+      '远端主机、用户或原目录身份已变化，已停止读取。请核对服务器配置。',
+      'The host, user or directory identity changed. Check the server settings before retrying.',
+    ),
     duplicate: t('该账号或连接器已经存在。', 'That account or connector is already linked.'),
     busy: t('同步尚未结束，请稍后再试。', 'A sync is in progress. Try again shortly.'),
     paused: t('请先开启「用于奇异点」。', 'Enable “Use in Oddot” first.'),
@@ -678,7 +686,7 @@ function Records({ a, t, en }: any) {
     </>
   )
 }
-function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
+function RemoteCodexPanel({ accounts, t, en, send, onFill, editingId, draft, commit, loading }: any) {
   const { boot, overlay } = useApp()
   const savedHosts: any[] = boot?.settings?.hosts || []
   const remoteAccounts = (accounts || []).filter((acc: any) => acc.source === 'codex-remote')
@@ -757,6 +765,13 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
     ...(item.serverId ? { serverId: item.serverId } : {}),
   })
 
+  const editing = (item: any) =>
+    editingId
+      ? item.account?.id === editingId
+      : !item.account && draft.serverId && draft.serverId === item.serverId && draft.host === item.host
+  const target = (item: any) => (editing(item) ? draft : buildConfig(item))
+  const probeKey = (item: any) => JSON.stringify([item.key, target(item)])
+
   async function runProbe(item: any) {
     if (busyKey) return
     setBusyKey('probe:' + item.key)
@@ -764,9 +779,9 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
       const res = await rpc('probe', {
         id: item.account?.id,
         source: 'codex-remote',
-        config: buildConfig(item),
+        config: target(item),
       })
-      setProbes((prev) => ({ ...prev, [item.key]: { ok: true, ...res, error: '' } }))
+      setProbes((prev) => ({ ...prev, [probeKey(item)]: { ...res, ok: true } }))
       toast(
         t(
           `探测成功：${res.threads} 个线程，${res.files} 个附件引用`,
@@ -775,7 +790,7 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
       )
     } catch (e) {
       const msg = errorText(e, t)
-      setProbes((prev) => ({ ...prev, [item.key]: { ok: false, error: msg } }))
+      setProbes((prev) => ({ ...prev, [probeKey(item)]: { ok: false, error: msg } }))
       toast(msg)
     } finally {
       setBusyKey(null)
@@ -784,6 +799,7 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
 
   async function runSync(item: any) {
     if (busyKey) return
+    if (editing(item)) return commit()
     setBusyKey('sync:' + item.key)
     try {
       const res = await send('sync', {
@@ -793,20 +809,9 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
         config: buildConfig(item),
         interval: item.account?.interval ?? 20,
       })
-      setProbes((prev) => ({
-        ...prev,
-        [item.key]: {
-          ...(prev[item.key] || {}),
-          ok: true,
-          lastOk: res.lastOk || res.lastSync,
-          resolvedDir: res.resolvedDir,
-          error: '',
-        },
-      }))
       toast(t('同步完成，读取 ' + res.count + ' 条记录。', 'Synced ' + res.count + ' records.'))
     } catch (e) {
       const msg = errorText(e, t)
-      setProbes((prev) => ({ ...prev, [item.key]: { ...(prev[item.key] || {}), ok: false, error: msg } }))
       toast(msg)
     } finally {
       setBusyKey(null)
@@ -864,10 +869,11 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
       ) : (
         <div className="cp-remote-list">
           {servers.map((item) => {
-            const pState = probes[item.key]
-            const lastOk = pState?.lastOk || item.lastOk
-            const dirShown = pState?.resolvedDir || item.resolvedDir || item.remote
-            const errMsg = pState?.error || (item.error ? errorText(item.error, t) : '')
+            const pState = probes[probeKey(item)]
+            const changed = editing(item) && draft.remote?.trim() !== item.remote
+            const lastOk = !changed && item.lastOk
+            const dirShown = pState?.resolvedDir || (changed ? draft.remote : item.resolvedDir || item.remote)
+            const errMsg = !changed && item.error ? errorText(item.error, t) : ''
             const endpoint =
               (item.user ? `${item.user}@` : '') +
               item.host +
@@ -884,6 +890,19 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
                   <code className="cp-remote-endpoint">
                     {endpoint} · {dirShown}
                   </code>
+                  {changed && item.account && (
+                    <small>
+                      {t('同步成功后会暂停原目录，保留原记录。', 'A successful sync pauses the old directory and keeps its records.')}
+                    </small>
+                  )}
+                  {pState && (
+                    <small className={pState.ok ? '' : 'cw-alert'}>
+                      {pState.ok
+                        ? t(`探测通过 · ${pState.threads} 个线程 · ${pState.files} 个附件引用`,
+                            `Probe succeeded · ${pState.threads} threads · ${pState.files} file references`)
+                        : t('探测失败', 'Probe failed') + ' · ' + pState.error}
+                    </small>
+                  )}
                   <small className={errMsg ? 'cw-alert' : ''}>
                     {errMsg ? (
                       <>
@@ -892,14 +911,12 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
                     ) : lastOk ? (
                       <span title={String(lastOk)}>
                         {t('最近成功同步', 'Last successful sync')} {fmt(lastOk, en)}
-                        {pState?.ok && typeof pState.threads === 'number'
-                          ? ` · ${pState.threads} ${t('线程', 'threads')} · ${pState.files} ${t('附件', 'files')}`
-                          : ''}
                       </span>
                     ) : (
                       t('尚未同步', 'Not synced yet')
                     )}
                   </small>
+                  {item.account?.enabled === false && <small>{t('已暂停', 'Paused')}</small>}
                 </div>
                 <div className="cw-row cp-remote-actions">
                   {itemBusy ? (
@@ -908,7 +925,7 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
                     <>
                       <button
                         type="button"
-                        disabled={!!busyKey}
+                        disabled={!!busyKey || loading}
                         onClick={() => runProbe(item)}
                       >
                         {t('探测', 'Probe')}
@@ -916,7 +933,7 @@ function RemoteCodexPanel({ accounts, t, en, send, onFill }: any) {
                       <button
                         type="button"
                         className="cw-primary"
-                        disabled={!!busyKey || item.account?.enabled === false}
+                        disabled={!!busyKey || loading || item.account?.enabled === false}
                         onClick={() => runSync(item)}
                       >
                         {t('同步', 'Sync')}
@@ -1159,6 +1176,10 @@ function Setup({ d, a, accounts, close, t, en, sandbox, send, select, jobs }: an
             {d.id === 'codex-remote' && mode === 'setup' && (
               <RemoteCodexPanel
                 accounts={accounts}
+                editingId={a?.id}
+                draft={config}
+                commit={commit}
+                loading={loading}
                 t={t}
                 en={en}
                 send={send}

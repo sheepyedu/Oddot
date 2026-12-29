@@ -1,5 +1,21 @@
 import SwiftUI
 
+private enum VoiceAurora {
+    static func colors(_ scheme: ColorScheme) -> [Color] {
+        scheme == .dark
+            ? [Color(red: 13/255, green: 50/255, blue: 1), Color(red: 6/255, green: 219/255, blue: 1),
+               Color(red: 116/255, green: 23/255, blue: 1), Color(red: 227/255, green: 47/255, blue: 1)]
+            : [Color(red: 79/255, green: 161/255, blue: 204/255),
+               Color(red: 94/255, green: 133/255, blue: 191/255),
+               Color(red: 126/255, green: 182/255, blue: 217/255)]
+    }
+
+    static func gradient(_ scheme: ColorScheme) -> LinearGradient {
+        LinearGradient(colors: colors(scheme), startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+
 /// Four impressions of the same waveform, from the quiet edge to the signal.
 private enum VoiceInk {
     static func ramp(_ scheme: ColorScheme) -> [Color] {
@@ -10,6 +26,8 @@ private enum VoiceInk {
 }
 
 struct VoiceLandingEmblem: View {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var voice: HomeVoiceController
     @Environment(\.accessibilityReduceMotion) private var reduce
 
@@ -25,18 +43,34 @@ struct VoiceLandingEmblem: View {
     }
 
     var body: some View {
-        let live = voice.active && !voice.muted
-        Image(systemName: symbol)
-            .resizable().scaledToFit().padding(8)
-            .foregroundStyle(live ? Aizuri.seal : Aizuri.secondary)
-            .scaleEffect(1 + 0.14 * energy)
-            .animation(reduce ? nil : .smooth(duration: 0.15), value: energy)
-            .accessibilityHidden(true)
+        if style == .flow {
+            let dark = scheme == .dark
+            let colors = VoiceAurora.colors(scheme)
+            Image(systemName: symbol)
+                .resizable().scaledToFit().padding(8)
+                .foregroundStyle(LinearGradient(colors: dark ? [colors[1], .white, colors[3]] : colors,
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                .shadow(color: colors[1].opacity(dark ? 0.60 : 0.32), radius: 7)
+                .background(Circle().fill(VoiceAurora.gradient(scheme)).opacity(dark ? 0.32 : 0.15).blur(radius: 15))
+                .scaleEffect(1 + 0.24 * energy)
+                .animation(reduce ? nil : .smooth(duration: 0.15), value: energy)
+                .accessibilityHidden(true)
+        } else {
+            let live = voice.active && !voice.muted
+            Image(systemName: symbol)
+                .resizable().scaledToFit().padding(8)
+                .foregroundStyle(live ? Aizuri.seal : Aizuri.secondary)
+                .scaleEffect(1 + 0.14 * energy)
+                .animation(reduce ? nil : .smooth(duration: 0.15), value: energy)
+                .accessibilityHidden(true)
+        }
     }
 }
 
 /// Replaces only the send slot. The existing queue and stop controls remain in Conversation.
 struct VoiceComposerActionButton: View {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     let ready: Bool
     let routing: Bool
     let busy: Bool
@@ -60,6 +94,11 @@ struct VoiceComposerActionButton: View {
     }
 
     var body: some View {
+        let dark = scheme == .dark
+        let darkInk = Color(red: 0.085, green: 0.10, blue: 0.145)
+        let halo = voice && (active || hovering)
+        let flowFill = voice ? (dark ? Color.white : darkInk) : Color.primary.opacity(ready ? 0.94 : 0.09)
+        let sendColor = ready ? Color(white: dark ? 0.14 : 1) : Color.primary.opacity(0.45)
         let live = voice && active
         let fill = live ? Aizuri.seal : (voice || ready) ? Aizuri.action : Aizuri.well
         let ink = live ? Aizuri.daylight : (voice || ready) ? Aizuri.onAction : Aizuri.caption
@@ -67,15 +106,26 @@ struct VoiceComposerActionButton: View {
             Image(systemName: symbol)
                 .font(.system(size: voice && active ? 14 : 17, weight: .semibold))
                 .contentTransition(reduce ? .identity : .symbolEffect(.replace))
-                .foregroundStyle(ink)
+                .foregroundStyle(style == .flow ? (voice ? (dark ? darkInk : Color.white) : sendColor) : ink)
                 .frame(width: 34, height: 34)
-                .background(fill, in: .rect(cornerRadius: 8))
+                .background(style == .flow ? flowFill : fill, in: .rect(cornerRadius: style == .flow ? 17 : 8))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(Aizuri.celadon, lineWidth: 1.5)
-                        .opacity(hovering ? 1 : 0)
+                    if style == .flow {
+                        Circle().strokeBorder(VoiceAurora.gradient(scheme), lineWidth: active ? 2.2 : 1)
+                            .opacity(halo ? 1 : 0)
+                    } else {
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(Aizuri.celadon, lineWidth: 1.5)
+                            .opacity(hovering ? 1 : 0)
+                    }
+                }
+                .background {
+                    if style == .flow && halo {
+                        Circle().fill(VoiceAurora.gradient(scheme)).blur(radius: 6)
+                            .opacity(dark ? 0.75 : 0.46)
+                    }
                 }
                 .contentShape(Rectangle())
-                .scaleEffect(!reduce && voice && hovering ? 1.04 : 1)
+                .scaleEffect(!reduce && voice && hovering ? (style == .flow ? 1.06 : 1.04) : 1)
         }
         .buttonStyle(.plain).disabled(!ready && !voice)
         .accessibilityLabel(title).help(title)
@@ -109,7 +159,7 @@ struct VoiceLiveUserBubble: View {
                 TranscriptUserText(text: text).font(.system(size: 15))
             }
             .padding(.vertical, 11).padding(.horizontal, 16)
-            .foregroundStyle(Aizuri.ink).lineSpacing(3).printSurface(Aizuri.well)
+            .foregroundStyle(Aizuri.ink).lineSpacing(3).messageBubble()
             .frame(maxWidth: 580, alignment: .trailing)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -127,30 +177,58 @@ extension View {
 /// Only rendered PCM drives the expanding speaker. The mic, transcript and
 /// synthesis queue cannot light the arcs before the user actually hears audio.
 private struct VoiceSpeaker: View {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     let rms: Float
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
-        let level = VoiceWaveMotion.normalize(Double(rms))
-        let strength = reduce ? (level > 0 ? 0.72 : 0) : level
-        let ink = Aizuri.accent
-        ZStack {
-            RoundedRectangle(cornerRadius: 6).fill(Aizuri.selected.opacity(0.56 + 0.40 * strength))
-            Image(systemName: "speaker.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Aizuri.ink)
-                .offset(x: -4)
-            ForEach(0..<3, id: \.self) { i in
-                let wave = min(1, max(0, strength * 2.7 - Double(i) * 0.76))
-                SpeakerArc(radius: 4 + CGFloat(i) * 3)
-                    .stroke(ink, style: StrokeStyle(lineWidth: 1.45, lineCap: .round))
-                    .opacity(0.13 + 0.87 * wave)
-                    .scaleEffect(reduce ? 1 : 0.93 + 0.12 * wave)
+        if style == .flow {
+            let level = VoiceWaveMotion.normalize(Double(rms))
+            let strength = reduce ? (level > 0 ? 0.72 : 0) : level
+            let colors = VoiceAurora.colors(scheme)
+            let ink = scheme == .dark ? colors[1] : colors[0]
+            ZStack {
+                Circle().fill(VoiceAurora.gradient(scheme).opacity(0.12 + 0.12 * strength))
+                Circle().strokeBorder(VoiceAurora.gradient(scheme).opacity(0.45 + 0.42 * strength), lineWidth: 1)
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(scheme == .dark ? Color.white : Color.primary)
+                    .offset(x: -4)
+                ForEach(0..<3, id: \.self) { i in
+                    let wave = min(1, max(0, strength * 2.7 - Double(i) * 0.76))
+                    SpeakerArc(radius: 4 + CGFloat(i) * 3)
+                        .stroke(ink, style: StrokeStyle(lineWidth: 1.45, lineCap: .round))
+                        .opacity(0.13 + 0.87 * wave)
+                        .scaleEffect(reduce ? 1 : 0.93 + 0.12 * wave)
+                }
             }
+            .frame(width: 28, height: 28)
+            .shadow(color: ink.opacity(0.08 + 0.38 * strength), radius: 3 + strength * 3)
+            .animation(reduce ? nil : .smooth(duration: strength > 0.15 ? 0.085 : 0.16), value: strength)
+            .accessibilityHidden(true)
+        } else {
+            let level = VoiceWaveMotion.normalize(Double(rms))
+            let strength = reduce ? (level > 0 ? 0.72 : 0) : level
+            let ink = Aizuri.accent
+            ZStack {
+                RoundedRectangle(cornerRadius: 6).fill(Aizuri.selected.opacity(0.56 + 0.40 * strength))
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Aizuri.ink)
+                    .offset(x: -4)
+                ForEach(0..<3, id: \.self) { i in
+                    let wave = min(1, max(0, strength * 2.7 - Double(i) * 0.76))
+                    SpeakerArc(radius: 4 + CGFloat(i) * 3)
+                        .stroke(ink, style: StrokeStyle(lineWidth: 1.45, lineCap: .round))
+                        .opacity(0.13 + 0.87 * wave)
+                        .scaleEffect(reduce ? 1 : 0.93 + 0.12 * wave)
+                }
+            }
+            .frame(width: 28, height: 28)
+            .animation(reduce ? nil : .smooth(duration: strength > 0.15 ? 0.085 : 0.16), value: strength)
+            .accessibilityHidden(true)
         }
-        .frame(width: 28, height: 28)
-        .animation(reduce ? nil : .smooth(duration: strength > 0.15 ? 0.085 : 0.16), value: strength)
-        .accessibilityHidden(true)
     }
     private struct SpeakerArc: Shape {
         let radius: CGFloat
@@ -164,6 +242,8 @@ private struct VoiceSpeaker: View {
 }
 
 struct VoiceRibbonBar: View {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var voice: HomeVoiceController
     var onClose: (() -> Void)? = nil
     var onRetry: (() -> Void)? = nil
@@ -211,15 +291,19 @@ struct VoiceRibbonBar: View {
 
     @ViewBuilder private var indicator: some View {
         let warning = failed || voice.muted
+        let colors: [Color] = warning ? [.orange, .red] : VoiceAurora.colors(scheme)
         if voice.phase == .speaking {
             VoiceSpeaker(rms: voice.aiLevel)
         } else {
             let icon = failed ? "exclamationmark.triangle.fill" : voice.muted ? "mic.slash.fill"
                 : voice.phase == .thinking || voice.phase == .connecting ? "ellipsis" : "waveform"
             Image(systemName: icon).font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(warning ? Aizuri.warning : Aizuri.accent)
+                .foregroundStyle(style == .flow ? colors[1] : (warning ? Aizuri.warning : Aizuri.accent))
                 .frame(width: 28, height: 28)
-                .background(Aizuri.selected, in: .rect(cornerRadius: 6))
+                .background {
+                    if style == .flow { Circle().fill(LinearGradient(colors: colors,startPoint: .topLeading,endPoint: .bottomTrailing).opacity(0.14)) }
+                    else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.selected) }
+                }
                 .accessibilityHidden(true)
         }
     }
@@ -243,7 +327,10 @@ struct VoiceRibbonBar: View {
             if failed, let onRetry {
                 Button(action: onRetry) {
                     Image(systemName: "arrow.clockwise").frame(width: 30, height: 30)
-                        .background(Aizuri.well, in: .rect(cornerRadius: 6))
+                        .background {
+                            if style == .flow { Circle().fill(Color.primary.opacity(0.06)) }
+                            else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.well) }
+                        }
                 }.help(app.t("重试", "Retry")).accessibilityLabel(app.t("重试", "Retry"))
             } else {
                 Button(action: { voice.toggleMute() }) {
@@ -251,14 +338,20 @@ struct VoiceRibbonBar: View {
                         .contentTransition(reduce ? .identity : .symbolEffect(.replace))
                         .foregroundStyle(voice.muted ? Aizuri.warning : Aizuri.ink)
                         .frame(width: 30, height: 30)
-                        .background(Aizuri.well, in: .rect(cornerRadius: 6))
+                        .background {
+                            if style == .flow { Circle().fill(Color.primary.opacity(0.045)).glassEffect(.regular.interactive(), in: Circle()) }
+                            else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.well) }
+                        }
                 }
                 .accessibilityLabel(mute).help(mute).disabled(failed)
             }
             if voice.phase == .speaking {
                 Button(action: { voice.bargeIn() }) {
                     Image(systemName: "hand.raised.fill").frame(width: 36, height: 30)
-                        .background(Aizuri.well, in: .rect(cornerRadius: 6))
+                        .background {
+                            if style == .flow { Capsule().fill(Color.primary.opacity(0.045)).glassEffect(.regular.interactive(), in: Capsule()) }
+                            else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.well) }
+                        }
                 }
                 .accessibilityLabel(interrupt).help(interrupt)
                 .transition(reduce ? .identity : .scale.combined(with: .opacity))
@@ -266,7 +359,10 @@ struct VoiceRibbonBar: View {
             Button(action: close) {
                 Image(systemName: failed ? "xmark" : "phone.down.fill").foregroundStyle(Aizuri.danger)
                     .frame(width: 40, height: 30)
-                    .background(Aizuri.danger.opacity(0.10), in: .rect(cornerRadius: 6))
+                    .background {
+                            if style == .flow { Capsule().fill(Color.red.opacity(0.14)).glassEffect(.regular.interactive(), in: Capsule()) }
+                            else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.danger.opacity(0.10)) }
+                        }
             }.accessibilityLabel(end).help(end)
         }
         .buttonStyle(.plain).font(.system(size: 14, weight: .semibold)).fixedSize()
@@ -274,6 +370,8 @@ struct VoiceRibbonBar: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let dark = scheme == .dark
         HStack(spacing: 12) {
             readout
             VoiceWaves(level: level, breathing: voice.phase == .connecting || voice.phase == .thinking,
@@ -286,11 +384,20 @@ struct VoiceRibbonBar: View {
         }
         .padding(.leading, 16).padding(.trailing, 12).frame(height: 58)
         .foregroundStyle(Aizuri.ink)
-        .printSurface(Aizuri.field, radius: Aizuri.radius, edge: Aizuri.outline)
+        .background {
+            if style == .flow {
+                shape.fill(dark ? Color(white: 0.17).opacity(0.87) : Color.white.opacity(0.84))
+                    .glassEffect(.regular, in: shape)
+                    .overlay(shape.strokeBorder(VoiceAurora.gradient(scheme).opacity(dark ? 0.48 : 0.40), lineWidth: 1))
+                    .shadow(color: VoiceAurora.colors(scheme)[0].opacity(dark ? 0.14 : 0.08), radius: 10, y: 3)
+            } else { Color.clear.printSurface(Aizuri.field, radius: Aizuri.radius, edge: Aizuri.outline) }
+        }
     }
 }
 
 private struct VoiceRibbonReveal: ViewModifier, Animatable {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     var progress: Double
     var animatableData: Double {
         get { progress }
@@ -300,8 +407,8 @@ private struct VoiceRibbonReveal: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         let x = 1.6 * progress - 0.3
         content.overlay {
-            RoundedRectangle(cornerRadius: Aizuri.radius, style: .continuous)
-                .strokeBorder(LinearGradient(colors: [.clear, Aizuri.accent, Aizuri.celadon, .clear],
+            RoundedRectangle(cornerRadius: style == .flow ? 20 : Aizuri.radius, style: .continuous)
+                .strokeBorder(LinearGradient(colors: style == .flow ? [.clear, VoiceAurora.colors(scheme)[1], .white, .clear] : [.clear, Aizuri.accent, Aizuri.celadon, .clear],
                                              startPoint: .init(x: x - 0.26, y: 0.5),
                                              endPoint: .init(x: x + 0.18, y: 0.5)), lineWidth: 1.6)
                 .opacity(max(0, sin(.pi * progress)))
@@ -344,6 +451,7 @@ private struct VoiceWaveMotion {
 }
 
 private struct VoiceWaves: View {
+    @Environment(\.oddotStyle) private var style
     let level: Double
     let breathing: Bool
     let paused: Bool
@@ -367,6 +475,10 @@ private struct VoiceWaves: View {
     }
 
     private func draw(in context: inout GraphicsContext, size: CGSize, phase: Double, energy: Double) {
+        if style == .flow {
+            drawRibbon(in: &context, size: size, phase: phase, energy: energy)
+            return
+        }
         guard size.width > 1, size.height > 1 else { return }
         let inks = VoiceInk.ramp(scheme)
         let amplitude = size.height * (0.031 + 0.356 * energy)
@@ -388,6 +500,50 @@ private struct VoiceWaves: View {
             }
             if i == 3 { context.stroke(wave, with: .color(Aizuri.field), lineWidth: 3.8) }
             context.stroke(wave, with: .color(inks[i]), lineWidth: (i == 0 ? 3 : 1.2) + energy * 0.6)
+        }
+    }
+
+    private func drawRibbon(in context: inout GraphicsContext, size: CGSize, phase: Double, energy: Double) {
+        guard size.width > 1, size.height > 1 else { return }
+        let paint = GraphicsContext.Shading.linearGradient(
+            Gradient(colors: VoiceAurora.colors(scheme)), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
+        // Leave space for the stroke, its reflection and bloom at loud peaks.
+        let amplitude = size.height * (0.028 + energy * 0.335)
+        let steps = max(36, Int(size.width / 2))
+        let dark = scheme == .dark
+        for strand in 0..<3 {
+            let offset = Double(strand) * 2 * .pi / 3
+            var edge = Path()
+            var fold = [CGPoint]()
+            fold.reserveCapacity(steps + 1)
+            for i in 0...steps {
+                let u = Double(i) / Double(steps)
+                let taper = sin(.pi * u)
+                let a = 3.6 * .pi * u - phase + offset
+                let b = 5.4 * .pi * u + 0.64 * phase + offset * 0.8
+                let wave = 0.72 * sin(a + 0.42 * cos(b)) + 0.28 * sin(b)
+                let x = u * size.width
+                let y = size.height / 2 + amplitude * taper * wave
+                let width = taper * (0.7 + 0.36 * amplitude) * sin(a * 0.66 + 0.7 * phase + offset)
+                let point = CGPoint(x: x, y: y)
+                if i == 0 { edge.move(to: point) } else { edge.addLine(to: point) }
+                fold.append(CGPoint(x: x, y: y + width))
+            }
+            var veil = edge
+            for point in fold.reversed() { veil.addLine(to: point) }
+            veil.closeSubpath()
+            context.drawLayer { bloom in
+                bloom.addFilter(.blur(radius: 1.8 + 2.8 * energy))
+                bloom.opacity = (dark ? 0.30 : 0.16) + 0.42 * energy
+                bloom.stroke(edge, with: paint, lineWidth: 1.8 + 4.2 * energy)
+            }
+            context.opacity = 0.14 + 0.28 * energy
+            context.fill(veil, with: paint)
+            context.opacity = 0.88 + 0.12 * energy
+            context.stroke(edge, with: paint, lineWidth: 1.1 + 0.6 * energy)
+            context.opacity = dark ? (0.32 + 0.30 * energy) : (0.16 + 0.16 * energy)
+            context.stroke(edge, with: .color(.white), lineWidth: 0.45)
+            context.opacity = 1
         }
     }
 }

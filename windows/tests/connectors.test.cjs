@@ -56,6 +56,69 @@ function fixture(t, overrides = {}) {
     options,
   }
 }
+test('Remote Codex changes roots only after SSH and prior binding checks, keeping paused data isolated', async (t) => {
+  const { api, restart } = fixture(t, { sandbox: false })
+  const requests = []
+  let proof = 'old-account'
+  const stamp = '2026-12-28T12:00:00.000000+00:00'
+  t.mock.method(require('../desktop/connectors-process.cjs'), 'run', async (_, request) => {
+    requests.push(structuredClone(request))
+    const remote = request.config.remote
+    return {
+      identity: remote === '/old' ? 'old-account' : 'new-account',
+      previous_identity: proof,
+      resolved_dir: remote,
+      threads: 1,
+      files: 0,
+      last_ok: request.probe ? '2026-12-29T12:00:00.000000+00:00' : stamp,
+      sync_state: { resolved_dir: remote, binding: remote + '-binding', known: { shared: {} } },
+      records: request.probe ? [] : [{ ...event(), body: remote, meta: { cacheKey: 'shared/0' } }],
+    }
+  })
+  const config = { host: 'test.invalid', user: 'alice', port: 22, serverId: 'test-server', remote: '/old' }
+  const { id } = await api('connect', { source: 'codex-remote', config, interval: 15 })
+  const accounts = async () => (await api('list')).accounts.filter((a) => a.source === 'codex-remote')
+  const before = await accounts()
+  const update = { id, config: { ...config, remote: '/new' } }
+  for (const [field, value] of Object.entries({
+    host: 'other.invalid', user: 'bob', port: 2222, serverId: 'elsewhere',
+    identityFile: '~/.ssh/other', proxyJump: 'jump.invalid',
+  })) {
+    for (const action of ['sync', 'probe'])
+      await assert.rejects(api(action, { id, config: { ...update.config, [field]: value } }), /account_changed/)
+  }
+  await assert.rejects(api('sync', { ...update, background: true }), /account_changed/)
+  assert.equal(requests.length, 1)
+  for (proof of ['wrong-account', undefined]) {
+    for (const action of ['sync', 'probe']) await assert.rejects(api(action, update), /account_changed/)
+  }
+  assert.deepEqual(await accounts(), before)
+  proof = 'old-account'
+  const preview = await api('probe', update)
+  assert.equal(preview.resolvedDir, '/new')
+  assert.deepEqual(await accounts(), before)
+  const changed = await api('sync', update)
+  assert.notEqual(changed.id, id)
+  const fresh = requests.at(-1)
+  assert.deepEqual(fresh.cached, [])
+  assert.equal(fresh.sync_state, undefined)
+  assert.equal(fresh.previous_root.codex_dir, '/old')
+  assert.equal(fresh.config.resolvedDir, undefined)
+  assert.equal(fresh.config.lastOk, undefined)
+  restart()
+  const rows = await accounts()
+  assert.equal(rows.length, 2)
+  assert.equal(rows.find((a) => a.id === id).enabled, false)
+  assert.equal(rows.find((a) => a.id === changed.id).interval, 15)
+  assert.deepEqual((await api('records', { account: changed.id })).records.map((r) => r.body), ['/new'])
+  await api('sync', { id: changed.id })
+  assert.equal(requests.at(-1).sync_state.binding, '/new-binding')
+  await api('update', { id, enabled: true })
+  assert.deepEqual((await api('records', { account: id })).records.map((r) => r.body), ['/old'])
+  await api('sync', { id })
+  assert.equal(requests.at(-1).sync_state.binding, '/old-binding')
+})
+
 test('catalog complete, unique and bilingual', () => {
   assert.equal(providers.length, 31)
   assert.equal(new Set(providers.map((p) => p.id)).size, providers.length)

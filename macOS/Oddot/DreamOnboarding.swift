@@ -86,7 +86,7 @@ struct DreamWelcomeCard: View {
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(Aizuri.ink)
         .printSurface(Aizuri.field, radius: Aizuri.paneRadius, edge: Aizuri.outline)
-        .tint(app.accent)
+        .tint(app.visualStyle.nativeTint(app.accent))
     }
 
     private var later: some View {

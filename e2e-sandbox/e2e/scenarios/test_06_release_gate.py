@@ -2,6 +2,7 @@
 
 import ast
 import hashlib
+import json
 import plistlib
 import re
 import subprocess
@@ -14,6 +15,7 @@ SCENARIO_ID = "06"
 SCENARIO_NAME = "Release security boundary"
 WORLD_PRESET = None
 SYMBOL = "ODDOT_SANDBOX"
+EDITION_IDS = {"codex": "local.oddot.desktop", "deepseek": "local.oddot.desktop.deepseek"}
 SEAM = re.compile(
     r"\b(?:SandboxRuntime|SandboxHUD|SandboxPermissionToggle|ODDOT_SANDBOX|OddotSandbox)\w*\b|local\.oddot\.sandbox|/v1/sandbox/"
 )
@@ -104,6 +106,39 @@ def swift_violations(source):
     return bad
 
 
+def release_edition(app, info):
+    """Match a single reviewed catalog to the signed identity and distribution label."""
+    resources = "Contents/Resources"
+    catalogs = {}
+    if app.suffix == ".zip":
+        with zipfile.ZipFile(app) as archive:
+            for name in EDITION_IDS:
+                path = f"Oddot.app/{resources}/{name}.json"
+                if path in archive.namelist():
+                    catalogs[name] = archive.read(path)
+    else:
+        for name in EDITION_IDS:
+            path = app / resources / (name + ".json")
+            if path.is_symlink():
+                return None
+            if path.is_file():
+                catalogs[name] = path.read_bytes()
+    if len(catalogs) != 1 or info.get("CFBundleExecutable") != "Oddot":
+        return None
+    name, data = next(iter(catalogs.items()))
+    label = re.search(r"-(codex|deepseek)-macOS-", app.name)
+    if (app.parent.name in EDITION_IDS and app.parent.name != name) or (label and label[1] != name):
+        return None
+    source = REPO / "editions" / (name + ".json")
+    if source.is_symlink() or not source.is_file() or data != source.read_bytes():
+        return None
+    manifest = json.loads(data)
+    if (manifest.get("id") == name
+            and manifest.get("bundleID") == EDITION_IDS[name] == info.get("CFBundleIdentifier")):
+        return name
+    return None
+
+
 def run(ctx) -> dict:
     mac = REPO / "macOS"
     issues = project_violations((mac / "Tools/project.py").read_text(encoding="utf-8"))
@@ -171,10 +206,12 @@ def run(ctx) -> dict:
             info = plistlib.loads(data)
             ctx.metrics["release_version"] = info.get("CFBundleShortVersionString")
             ctx.metrics["release_build"] = info.get("CFBundleVersion")
+            edition = release_edition(app, info)
+            ctx.metrics["release_edition"] = edition
+            ctx.metrics["release_bundle_id"] = info.get("CFBundleIdentifier")
             ctx.check(
-                "Production bundle and executable identity",
-                info["CFBundleIdentifier"] == "local.oddot.desktop"
-                and info["CFBundleExecutable"] == "Oddot",
+                "Production bundle, executable and reviewed edition catalog match",
+                edition is not None,
             )
             data += plistlib.dumps(info)
         for mark in FORBIDDEN:

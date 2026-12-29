@@ -108,7 +108,7 @@ struct DailyReview: View {
     private var dateBar: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(dayLabel).font(.system(size: 23, weight: .semibold)).lineLimit(1)
+                Text(dayLabel).font(.system(size: 23, weight: .semibold, design: app.visualStyle == .flow ? .rounded : .default)).lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Text(app.t("本地时间 · 仅汇总已启用的来源", "Local time · Enabled sources only"))
                     .font(.callout).foregroundStyle(Aizuri.secondary)
@@ -130,13 +130,14 @@ struct DailyReview: View {
                 ToolGlyph("chevron.right", app.t("后一天", "Next day")) {
                     date = min(Date(), calendar.date(byAdding: .day, value: 1, to: date) ?? date)
                 }.disabled(calendar.isDateInToday(date))
-            }.padding(3).background(Aizuri.well, in: .rect(cornerRadius: 7))
+            }.padding(3).background(app.visualStyle == .flow ? Color.primary.opacity(0.048) : Aizuri.well,
+                                    in: .rect(cornerRadius: app.visualStyle == .flow ? 20 : 7))
             DatePicker(app.t("选择日期", "Choose date"), selection: $date, in: ...Date(), displayedComponents: .date)
                 .labelsHidden().datePickerStyle(.compact)
         }
         .padding(.horizontal, 20)
         .frame(height: 88)
-        .clipShape(RoundedRectangle(cornerRadius: Aizuri.radius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: app.visualStyle == .flow ? 22 : Aizuri.radius, style: .continuous))
         .modifier(BriefingSurface())
         .padding(.horizontal, 4)
     }
@@ -144,10 +145,10 @@ struct DailyReview: View {
     private var progress: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
-                BriefingGlyph(symbol: "checkmark.circle", color: Aizuri.jade)
+                BriefingGlyph(symbol: "checkmark.circle", color: app.visualStyle == .flow ? .teal : Aizuri.jade)
                 Text(app.t("完成的待办", "Completed")).font(.headline)
                 Spacer()
-                Text("\(done.count)").font(.system(size: 19, weight: .medium))
+                Text("\(done.count)").font(.system(size: 19, weight: .medium, design: app.visualStyle == .flow ? .rounded : .default))
             }
             if done.isEmpty {
                 Text(app.t("这一天还没有完成记录", "No completed tasks on this date")).foregroundStyle(Aizuri.secondary)
@@ -164,7 +165,7 @@ struct DailyReview: View {
                 Label(app.t("更新记忆", "Memories updated"), systemImage: "square.stack.3d.up").foregroundStyle(
                     .secondary)
                 Spacer()
-                Text("\(newCount)").font(.system(size: 15, weight: .medium))
+                Text("\(newCount)").font(.system(size: 15, weight: .medium, design: app.visualStyle == .flow ? .rounded : .default))
             }
         }.padding(18).frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
             .modifier(BriefingSurface())
@@ -173,7 +174,7 @@ struct DailyReview: View {
     private var journal: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
-                BriefingGlyph(symbol: "pencil.line", color: Aizuri.slate)
+                BriefingGlyph(symbol: "pencil.line", color: app.visualStyle == .flow ? .purple : Aizuri.slate)
                 Text(app.t("今日手记", "Daily notes")).font(.headline)
                 Spacer()
                 if !notes.wrappedValue.isEmpty {
@@ -204,6 +205,7 @@ struct DailyRhythm: View {
     let unavailable: [String]
     let reload: () -> Void
     @State private var hoverHour: Int?
+    private static let palette: [Color] = [.blue, .teal, .green, .purple, .indigo, .orange, .pink, .cyan]
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var emptyLabel: String {
@@ -259,6 +261,8 @@ struct DailyRhythm: View {
     private func rowView(_ row: DaySignal) -> some View {
         let peak = max(1, row.hours.max() ?? 0)
         let crest = row.hours.firstIndex(of: peak)
+        let flow = app.visualStyle == .flow
+        let tint = Self.palette[(ReviewActivitySelection.ids.firstIndex(of: row.id) ?? 0) % Self.palette.count]
         return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 ConnectorLogo(id: row.id, size: 17)
@@ -267,17 +271,20 @@ struct DailyRhythm: View {
             HStack(spacing: 3) {
                 ForEach(row.hours.indices, id: \.self) { h in
                     let count = row.hours[h]
-                    let tile = RoundedRectangle(cornerRadius: 2)
-                    tile.fill(Aizuri.heat(count, peak: peak, dark: scheme == .dark))
+                    let tile = RoundedRectangle(cornerRadius: flow ? 4 : 2)
+                    let shade = count == 0 ? Color.primary.opacity(scheme == .dark ? 0.065 : 0.045)
+                                           : tint.opacity(0.21 + 0.79 * sqrt(Double(count) / Double(peak)))
+                    tile.fill(flow ? shade : Aizuri.heat(count, peak: peak, dark: scheme == .dark))
                         .frame(height: 20)
                         .overlay {
-                            if h == crest {
+                            if h == crest && (!flow || contrast == .increased) {
                                 Circle().fill(Aizuri.seal).frame(width: 6, height: 6)
                                     .background(Circle().fill(Aizuri.daylight).padding(-1.5))
                                     .accessibilityHidden(true)
                             }
                             if hoverHour == h || contrast == .increased {
-                                tile.strokeBorder(Aizuri.ink, lineWidth: hoverHour == h ? 2 : 0.75)
+                                tile.strokeBorder(flow && contrast != .increased ? tint.opacity(0.85) : Aizuri.ink,
+                                                  lineWidth: hoverHour == h ? (flow ? 1 : 2) : 0.75)
                             }
                         }
                         .onHover { over in hoverHour = over ? h : nil }
@@ -286,7 +293,7 @@ struct DailyRhythm: View {
                 }
             }
             Text(String(hoverHour.map { row.hours[$0] } ?? row.count)).font(
-                .system(size: 13, weight: .medium)
+                .system(size: 13, weight: .medium, design: app.visualStyle == .flow ? .rounded : .default)
             )
             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75).frame(width: 44, alignment: .trailing)
         }

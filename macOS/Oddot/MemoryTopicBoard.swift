@@ -227,13 +227,14 @@ struct TopicChatButton: View {
 }
 
 struct TopicSurface: ViewModifier {
+    @Environment(\.oddotStyle) private var style
     let color: Color
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     func body(content: Content) -> some View {
         content
-            .modifier(MemoryPanel(radius: 10, selected: hovered, color: color))
+            .modifier(MemoryPanel(radius: style == .flow ? 17 : 10, selected: hovered, color: style == .flow ? color.opacity(0.56) : color))
             .onHover { hovered = $0 }
             .animation(reduced ? nil : .easeOut(duration: 0.14), value: hovered)
     }

@@ -11,11 +11,8 @@ struct SyncConflictSheet: View {
                 ScrollPage {
                     HStack(spacing: 12) {
                         BriefingGlyph(symbol: "arrow.triangle.branch", color: .blue)
-                        Text(
-                            app.t(
-                                "两台设备都改了同一个字段。请选择想保留的版本。",
-                                "Both devices edited the same field. Choose which version to keep.")
-                        )
+                        Text(app.t("电脑上的内容或可见性已更改。请选择要保留的版本。",
+                                   "Content or visibility changed on the computer. Choose which version to keep."))
                         .font(.subheadline).foregroundStyle(.secondary)
                     }.padding(.vertical, 12)
                     ForEach(conflict.conflictingFields, id: \.self) { field in
@@ -154,7 +151,7 @@ struct HeldActionSheet: View {
                         Text(item.queuedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
                         if !item.isPrivate {
                             if let text = item.body["prompt"]?.string ?? item.body["text"]?.string {
-                                Text(text)
+                                Text(text).textSelection(.enabled)
                             } else if let choice = item.body["choice"]?.string {
                                 Text(GateChoice(choice).label(choice, english: app.english))
                             }
@@ -163,12 +160,24 @@ struct HeldActionSheet: View {
                                     .secondary)
                             }
                         }
+                        if !app.queue.canConfirm(item) {
+                            Text(app.t("原回合已结束或无法核对。这条操作不会转给新回合，请回到会话重新操作。",
+                                       "The original turn ended or cannot be verified. Open the conversation to act on the current turn."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else if item.holdReason == "unconfirmed" {
+                            Text(app.t("未收到模型回执。请先核对对话，避免重复发送。",
+                                       "No model acknowledgement. Check the conversation before resending."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else if item.holdReason == "declined" {
+                            Text(app.t("本轮未接受引导，草稿已保留。", "Guidance declined. Your draft was kept."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         ActionRow {
                             Button {
                                 confirm(item)
                             } label: {
                                 Label(app.t("确认发送", "Send now"), systemImage: "paperplane")
-                            }.actionStyle(.approve).accessibilityIdentifier("held.send." + item.id)
+                            }.actionStyle(.approve).disabled(!app.queue.canConfirm(item)).accessibilityIdentifier("held.send." + item.id)
                             Button(role: .destructive) {
                                 deleting = item
                             } label: {

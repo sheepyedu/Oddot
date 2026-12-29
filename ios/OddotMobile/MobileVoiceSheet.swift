@@ -103,8 +103,16 @@ struct MobileVoiceSheet: View {
                 Spacer()
             }
         }.task {
-            guard let link = app.transport else { return }
-            let voice = VoiceController(app: app, link: link, engine: VoiceEngine(rawValue: engine) ?? .codex)
+            let queue = app.queue
+            guard let link = app.transport, let selected = try? await queue.voiceEngine(preferred: engine),
+                  queue === app.queue, !Task.isCancelled else {
+                if queue === app.queue && !Task.isCancelled {
+                    dismiss()
+                    app.notify(app.t("请连接电脑并完成同步后再通话。", "Connect and sync before starting a call."))
+                }
+                return
+            }
+            let voice = VoiceController(app: app, link: link, engine: selected)
             call = voice
             app.voice = voice
             await voice.start()

@@ -181,7 +181,7 @@ private struct TodoWorkspace: View {
     private func metric(_ count: Int, _ label: String, symbol: String, tint: Color) -> some View {
         HStack(spacing: 8) {
             Image(systemName: symbol).font(.system(size: 15, weight: .medium))
-                .foregroundStyle(tint).frame(width: 32, height: 32).background(Aizuri.selected, in: .rect(cornerRadius: 7))
+                .foregroundStyle(tint).frame(width: 32, height: 32).background(app.visualStyle == .flow ? tint.opacity(0.105) : Aizuri.selected, in: .rect(cornerRadius: app.visualStyle == .flow ? 16 : 7))
             VStack(alignment: .leading, spacing: 2) {
                 Text(String(count)).font(.system(size: 20, weight: .semibold))
                     .monospacedDigit().contentTransition(reduce ? .identity : .numericText())
@@ -280,7 +280,10 @@ private struct TodoWorkspace: View {
             TodoSourceButton(inspection: info) { inspect(.sources) }
             TodoRowSummary(inspection: info, inspect: inspect)
             Button { inspect(.work) } label: {
-                DispatchPlane()
+                if app.visualStyle == .flow {
+                    Image(systemName: "paperplane.fill").font(.system(size: 14)).foregroundStyle(.blue)
+                        .frame(width: 29, height: 29).background(.blue.opacity(0.10), in: Circle())
+                } else { DispatchPlane() }
             }.buttonStyle(.plain)
                 #if ODDOT_TODO_WINDOW_TEST
                 .windowTarget("workPreview")
@@ -319,8 +322,14 @@ private struct TodoWorkspace: View {
                 .help(selected ? app.t("收起待办", "Collapse to-do") : expand)
         }.padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 11)
             .background { Color.clear.contentShape(Rectangle()).onTapGesture { inspect(.overview) } }
-            .printSurface(selected ? Aizuri.selected : item.priority && item.finished == nil ? Aizuri.well : Aizuri.field,
-                          radius: 8, focused: selected)
+            .background {
+                if app.visualStyle == .flow {
+                    Color.clear.modifier(MemoryPanel(radius: 12, selected: selected, color: app.accent))
+                } else {
+                    Color.clear.printSurface(selected ? Aizuri.selected : item.priority && item.finished == nil ? Aizuri.well : Aizuri.field,
+                                             radius: 8, focused: selected)
+                }
+            }
             .accessibilityAddTraits(selected ? .isSelected : [])
             .overlay(alignment: .leading) {
                 if item.priority && item.finished == nil {

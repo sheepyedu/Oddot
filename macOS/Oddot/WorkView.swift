@@ -764,7 +764,8 @@ final class WorkSession: ObservableObject {
             defer { if runID == uuid { active = false; current = nil; live = nil; liveText = ""; WorkHistory.shared.remember(self) } }
             do {
                 let reply = try await remoteTurn(prompt:last.text,key:last.id,operation:operation,resume:true,
-                                                 selection:options,destination:.init(kind:.work,id:address))
+                                                 selection:options,destination:.init(kind:.work,id:address),
+                                                 hooks:ModelInputHooks(.remoteWork, agent))
                 guard uuid == runID else { return }
                 let line = WorkLine(mine:false,text:reply)
                 remoteHistory.sequences[line.id] = remoteCursor.sequence
@@ -994,7 +995,7 @@ final class WorkSession: ObservableObject {
                     }
                 } else if remoteServerID != nil {
                     reply = try await remoteTurn(prompt:prompt, key:key, operation:uuid.uuidString, resume:false, attachments:attachments,
-                                                 selection:selection, destination:replyDestination)
+                                                 selection:selection, destination:replyDestination, hooks:hooks)
                 } else if let execute {
                     reply = try await execute(prompt, agent, folder, access) { [weak self] line in
                         Task { @MainActor in self?.event(line, id: uuid) }
@@ -1286,8 +1287,14 @@ private struct WorkTabLabel: View {
              .accessibilityLabel(OddotLanguage.text("关闭对话","Close conversation"))
         }.padding(.horizontal, 10).frame(height: 31)
             .foregroundStyle(tabs.current === tab ? Aizuri.ink : Aizuri.secondary)
-            .printSurface(tabs.current === tab ? Aizuri.selected : Aizuri.field, radius: 6,
-                          edge: tabs.current === tab ? Aizuri.accent : Aizuri.rule)
+            .background {
+                if OddotStyle.active == .flow {
+                    RoundedRectangle(cornerRadius: 10).fill(tabs.current === tab ? Color.indigo.opacity(0.12) : Color.primary.opacity(0.04))
+                } else {
+                    Color.clear.printSurface(tabs.current === tab ? Aizuri.selected : Aizuri.field, radius: 6,
+                                             edge: tabs.current === tab ? Aizuri.accent : Aizuri.rule)
+                }
+            }
     }
 }
 
@@ -1541,7 +1548,8 @@ struct WorkStage: View {
     }
 
     private var intro: some View {
-        VStack(spacing: 18) {
+        let flow = app.visualStyle == .flow
+        return VStack(spacing: 18) {
             Spacer(minLength: 8)
             HStack(spacing: 10) {
                 ForEach(work.remoteServerID == nil ? WorkAgent.allCases : WorkAgent.remoteCases) { agent in
@@ -1550,20 +1558,29 @@ struct WorkStage: View {
                         select(agent)
                     } label: {
                         VStack(spacing: 9) {
-                            WorkBadge(agent: agent, size: 40)
+                            WorkBadge(agent: agent, size: flow ? 48 : 40)
                             Text(agent.label(app.english)).font(
                                 .system(size: 12, weight: current ? .semibold : .regular)
                             )
                             .foregroundStyle(current ? Aizuri.ink : Aizuri.secondary)
-                        }.frame(width: 110, height: 96).contentShape(Rectangle())
-                            .printSurface(current ? Aizuri.well : Aizuri.field, focused: current)
+                        }.frame(width: 110, height: flow ? 100 : 96).contentShape(Rectangle())
+                            .background {
+                                if flow {
+                                    if current {
+                                        RoundedRectangle(cornerRadius: 23).fill(.clear)
+                                            .glassEffect(.regular, in: .rect(cornerRadius: 23))
+                                    }
+                                } else {
+                                    Color.clear.printSurface(current ? Aizuri.well : Aizuri.field, focused: current)
+                                }
+                            }
                             .overlay(alignment: .bottom) {
-                                if current {
+                                if !flow && current {
                                     Rectangle().fill(Aizuri.accent).frame(width: 26, height: 3)
                                         .accessibilityHidden(true).allowsHitTesting(false)
                                 }
                             }
-                    }.buttonStyle(.plain).disabled(work.active)
+                    }.buttonStyle(.plain).scaleEffect(flow && !current ? 0.93 : 1).disabled(work.active)
                 }
             }
             Text(t("今天要完成什么？", "What shall we build?")).font(.system(size: 27, weight: .semibold)).tracking(-0.45)
@@ -1741,7 +1758,7 @@ struct WorkStage: View {
                     }
                 } else { toolbar(false) }
             }.padding(.horizontal, 16).padding(.vertical, 12)
-                .printSurface(Aizuri.surface, radius: split ? 8 : Aizuri.paneRadius, edge: Aizuri.outline, focused: focus)
+                .oddotComposer(focused: focus, work: true, split: split)
             if !split { HStack(spacing: 15) {
                 WorkHostPicker(work:work)
                 folder.layoutPriority(2)
@@ -1861,7 +1878,8 @@ struct WorkStage: View {
                 } label: {
                     Image(systemName: "stop.fill").frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain).foregroundStyle(Aizuri.secondary).background(Aizuri.well, in: .rect(cornerRadius: 7))
+                .buttonStyle(.plain).foregroundStyle(Aizuri.secondary)
+                .background(app.visualStyle == .flow ? Color.primary.opacity(0.07) : Aizuri.well, in: .rect(cornerRadius: app.visualStyle == .flow ? 14 : 7))
                 .help(t("停止并暂停队列", "Stop and pause queue"))
             }
             if work.canSteer && work.files.isEmpty && hasPrompt {
@@ -1873,8 +1891,12 @@ struct WorkStage: View {
                     Image(systemName: waiting ? "text.append" : "arrow.up").font(.system(size: 15, weight: .bold))
                         .frame(width: 32, height: 32)
                 }.buttonStyle(.plain)
-                    .foregroundStyle(hasPrompt ? Aizuri.onAction : Aizuri.caption)
-                    .background(hasPrompt ? Aizuri.action : Aizuri.well, in: .rect(cornerRadius: 7))
+                    .foregroundStyle(app.visualStyle == .flow ? (scheme == .dark ? Color.black : .white) : hasPrompt ? Aizuri.onAction : Aizuri.caption)
+                    .background {
+                        if app.visualStyle == .flow { Circle().fill(scheme == .dark ? Color.white : .black) }
+                        else { RoundedRectangle(cornerRadius: 7).fill(hasPrompt ? Aizuri.action : Aizuri.well) }
+                    }
+                    .opacity(app.visualStyle == .flow ? (hasPrompt ? 0.9 : 0.26) : 1)
                     .disabled(!hasPrompt || work.pendingTransfers > 0).help(label).accessibilityLabel(label)
             }
         }

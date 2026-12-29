@@ -5,7 +5,9 @@ import Foundation
 struct ChatHost: Sendable {
     typealias Object = WorkBridge.Dict
     let isolated: Bool
+    let root: URL
     let tools: MemoryTools?
+    let liveSources: Set<String>
     var observesHomeTools = false
     var provider: String
     let heading: String
@@ -22,13 +24,20 @@ struct ChatHost: Sendable {
         provider = ConnectorAI.enabled ? "oddot_api" : (client.useEnvironment ? "oddot_work" : "openai")
         heading = client.memoryOnly ? "Oddot Memory" : "Oddot Home"
         if client.access == .selected {
+            #if ODDOT_MEMORY_TEST
+                root = client.fixture ?? OddotEdition.appSupportURL
+            #else
+                root = OddotEdition.appSupportURL
+            #endif
             tools = nil
+            liveSources = []
             return
         }
         #if ODDOT_MEMORY_TEST
-            guard let root = client.fixture else { throw WorkIssue.launch }
+            guard let resolvedRoot = client.fixture else { throw WorkIssue.launch }
+            root = resolvedRoot
         #else
-            let root = OddotEdition.appSupportURL
+            root = OddotEdition.appSupportURL
         #endif
         let flags = try client.memoryArguments()
         let sources =
@@ -42,6 +51,7 @@ struct ChatHost: Sendable {
         server.statusOnly = client.workClosed
         if server.callbackOnly && server.channel == nil { throw WorkIssue.authorization }
         tools = server
+        liveSources = isolated ? [] : Set(sources).intersection(LiveMCP.providerIDs)
     }
     func thread(_ options: WorkOptions, directory: URL, inherited: Object) -> Object {
         var thread: Object = [
@@ -61,6 +71,12 @@ struct ChatHost: Sendable {
             definitions.append(HomeSchedule.tool)
             thread["dynamicTools"]=definitions
             thread["developerInstructions"]=(thread["developerInstructions"] as? String ?? "")+" For user-requested reminders and scheduled tasks in Oddot, use oddot_schedule only. Do not use external automations, OS schedulers or genui. Clarify missing details. Wait for the user's save confirmation and report only the receipt. Never retry after a refusal."
+        }
+        if !liveSources.isEmpty && !isolated {
+            var definitions = thread["dynamicTools"] as? [Object] ?? []
+            definitions.append(contentsOf: OddotMCP.publish(LiveMCP.definitions, as: .dynamic))
+            thread["dynamicTools"] = definitions
+            thread["developerInstructions"] = (thread["developerInstructions"] as? String ?? "") + " For enabled live connectors, call oddot_live_discover first to inspect verified tool schemas, then call oddot_live_call. Mutating or order actions require explicit user confirmation; never retry after a refusal."
         }
         if teamEnabled && !isolated {
             var definitions = thread["dynamicTools"] as? [Object] ?? []
@@ -109,5 +125,18 @@ struct ChatHost: Sendable {
         }
         success = response["error"] == nil
         return (String(decoding: data, as: UTF8.self), success)
+    }
+    func invokeAsync(_ name: String, _ args: Object, confirmed: Bool = false) async -> (String, Bool) {
+        if LiveMCP.toolNames.contains(name) {
+            guard !isolated, !liveSources.isEmpty else { return ("Tool unavailable", false) }
+            return await LiveMCP.invoke(
+                name: name,
+                root: root,
+                allowedSources: liveSources,
+                args: args,
+                confirmed: confirmed
+            )
+        }
+        return invoke(name, args)
     }
 }

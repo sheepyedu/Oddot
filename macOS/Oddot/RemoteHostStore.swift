@@ -140,7 +140,15 @@ struct RemoteServerProfile: Identifiable, Codable, Hashable, Sendable {
             && (username.isEmpty || matches(username, #"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"#))
             && !proxyJump.contains(",-") && (proxyJump.isEmpty || matches(proxyJump, #"^[A-Za-z0-9_\[][A-Za-z0-9_:.\[\]@,-]*$"#))
             && [identityFile, defaultWorkDir, codexDataDir].allSatisfy { $0.rangeOfCharacter(from:.controlCharacters) == nil }
-            && Self.validPath(defaultWorkDir) && Self.validPath(codexDataDir)
+            && Self.validPath(defaultWorkDir) && (Self.validPath(codexDataDir) || Self.codexVariable(codexDataDir))
+    }
+    static func codexVariable(_ value: String) -> Bool {
+        value == "$CODEX_HOME" || value == "${CODEX_HOME}"
+    }
+    var validSyncDirectory: Bool {
+        if Self.codexVariable(codexDataDir) { return true }
+        return Self.validPath(codexDataDir) && codexDataDir != "~" && codexDataDir != "/"
+            && !codexDataDir.split(separator: "/").contains("..")
     }
     static func validPath(_ value: String) -> Bool {
         (value == "~" || value.hasPrefix("~/") || value.hasPrefix("/")) &&

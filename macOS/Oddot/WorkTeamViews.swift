@@ -101,6 +101,7 @@ struct WorkRunPanel: View {
     let driver: WorkRPC?
     @State private var selection: String?
     @State private var draft = ""
+    @State private var sending = false
     @State private var notice = ""
     @Environment(\.dismiss) private var dismiss
     var body: some View {
@@ -215,12 +216,12 @@ struct WorkRunPanel: View {
                     }
                 }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 10)
             }
-            if item.phase == .running, item.turn != nil, let driver {
+            if item.phase == .running, let turn = item.turn, let driver {
                 HStack {
                     TextField(en ? "Message this agent" : "向此智能体补充信息", text: $draft).insetField().chatReturn(enabled:!draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) {send(item,driver)}
-                    Button(en ? "Send" : "发送") { send(item, driver) }.disabled(draft.isEmpty)
+                    Button(en ? "Send" : "发送") { send(item, driver) }.disabled(draft.isEmpty || sending)
                     Button(en ? "Stop" : "停止", role: .destructive) {
-                        if !driver.control(item.id, body: "", stop: true) { notice = en ? "Turn ended" : "当前轮已结束" }
+                        if !driver.interrupt(item.id, turn: turn) { notice = en ? "Turn ended" : "当前轮已结束" }
                     }
                 }
                 if !notice.isEmpty { Text(notice).foregroundStyle(Aizuri.secondary).font(.caption) }
@@ -228,12 +229,19 @@ struct WorkRunPanel: View {
         }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
     private func send(_ item: WorkJournal.Member, _ driver: WorkRPC) {
-        guard !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
-        if driver.control(item.id, body: draft) {
-            draft = ""
-            notice = en ? "Submitted, see receipt above" : "已提交，请查看上方回执"
-        } else {
-            notice = en ? "Turn ended" : "当前轮已结束"
+        guard !sending, let turn = item.turn, !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+        let text = draft
+        sending = true
+        Task { @MainActor in
+            defer { sending = false }
+            let submitted = await driver.control(item.id, turn: turn, body: text)
+            guard journal.memberID(selection ?? initial) == item.id else { return }
+            if submitted {
+                if draft == text { draft = "" }
+                notice = en ? "Submitted, see receipt above" : "已提交，请查看上方回执"
+            } else {
+                notice = en ? "Message not submitted. Draft retained." : "消息未提交，草稿已保留。"
+            }
         }
     }
 }

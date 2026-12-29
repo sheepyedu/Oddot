@@ -46,10 +46,144 @@ final class SyncTests: XCTestCase {
         return engine
     }
 
+    private func running(_ turn: String?) -> SyncSnapshot {
+        .init(syncCursor: 1, chats: [.init(id: "chat", running: true, turnID: turn)],
+              workSessions: [.init(id: "job", agent: .codex, live: true, turnID: turn)], capabilities: ["turn_id"])
+    }
+
+    func testStopAndSteerRejectMissingAndChangedTurns() async throws {
+        for origin in [nil, "A"] {
+            let url = file()
+            let link = LoopbackTransport()
+            try await link.connect()
+            let queue = try SyncOutboxEngine(fileURL: url, snapshot: running(origin), transport: link)
+            for op in ["chat.stop", "chat.steer", "work.stop", "work.steer"] {
+                var body: MobileBody = op.hasPrefix("chat.") ? ["chat_id": "chat"] : ["session_id": "job"]
+                if op.hasSuffix(".steer") { body["text"] = "draft" }
+                try queue.enqueue(op: op, body: body)
+            }
+            let restored = try SyncOutboxEngine(fileURL: url, snapshot: running("B"), transport: link)
+            try await restored.drain()
+            let requests = await link.requests
+            XCTAssertTrue(requests.isEmpty)
+            XCTAssertTrue(restored.snapshot.chats.first?.running == true)
+            XCTAssertTrue(restored.snapshot.chats.first?.entries.isEmpty == true)
+            XCTAssertEqual(restored.pending.count, 4)
+            for item in restored.pending {
+                XCTAssertTrue(item.targetsTurn)
+                if item.status == .needsConfirmation {
+                    XCTAssertFalse(restored.canConfirm(item))
+                    XCTAssertThrowsError(try restored.confirm(id: item.id))
+                }
+            }
+            XCTAssertEqual(restored.pending.filter { $0.holdReason == "stale_turn" }.count, 4)
+        }
+    }
+
+    func testLegacyMacCannotReceiveUnboundControls() async throws {
+        let link = LoopbackTransport { $0.response(body: ["ok": true]) }
+        try await link.connect()
+        var legacy = running(nil)
+        legacy.capabilities = ["chat", "work", "voice"]
+        let engine = SyncOutboxEngine(snapshot: legacy, transport: link)
+        try engine.enqueue(op: "chat.stop", body: ["chat_id": "chat"])
+        try engine.enqueue(op: "work.steer", body: ["session_id": "job", "text": "draft"])
+        try engine.enqueue(op: "todo.create", body: ["text": "safe"])
+        try await engine.drain()
+        let requests = await link.requests
+        XCTAssertEqual(requests.map(\.op), ["todo.create"])
+        XCTAssertEqual(engine.pending.map(\.status), [.needsConfirmation, .needsConfirmation])
+        try engine.install(running("B"))
+        try engine.enqueue(op: "work.stop", body: ["session_id": "job"])
+        try await engine.drain()
+        let last = await link.requests.last
+        XCTAssertEqual(last?.body["turn_id"], "B")
+        XCTAssertEqual(engine.pending.count, 2)
+    }
+
+    func testStaleStopRequiresSameTurnConfirmationAfterReconnect() async throws {
+        let link = LoopbackTransport { req in
+            req.response(body: req.op == "sync.delta" ? ["sync_cursor": 1, "events": []] : ["accepted": true])
+        }
+        let engine = SyncOutboxEngine(snapshot: running("A"), transport: link)
+        let id = try engine.enqueue(op: "chat.stop", body: ["chat_id": "chat"], now: now.addingTimeInterval(-3600))
+        try await engine.reconnect(now: now)
+        var requests = await link.requests
+        XCTAssertEqual(requests.map(\.op), ["sync.delta", "sync.ack"])
+        XCTAssertEqual(engine.pending.first?.status, .needsConfirmation)
+        try engine.confirm(id: id, now: now)
+        try await engine.drain(now: now)
+        requests = await link.requests
+        XCTAssertEqual(requests.last?.body["turn_id"], "A")
+        XCTAssertEqual(engine.snapshot.chats.first?.running, false)
+    }
+
+    func testLostStopReceiptCannotProjectOntoNewTurn() async throws {
+        let link = LoopbackTransport { $0.response(body: ["accepted": true, "turn_id": "A"]) }
+        try await link.connect()
+        await link.dropNextReplies(1)
+        let engine = SyncOutboxEngine(snapshot: running("A"), transport: link)
+        try engine.enqueue(op: "chat.stop", body: ["chat_id": "chat"])
+        do { try await engine.drain(); XCTFail("Expected a dropped receipt") }
+        catch { XCTAssertEqual(error as? MobileTransportError, .timeout) }
+        try engine.install(running("B"))
+        try await engine.drain()
+        let executions = await link.executions
+        XCTAssertEqual(executions.count, 1)
+        XCTAssertTrue(engine.pending.isEmpty)
+        XCTAssertTrue(engine.snapshot.chats.first?.running == true)
+        XCTAssertEqual(engine.snapshot.chats.first?.turnID, "B")
+    }
+
+    func testUnconfirmedGuidanceRetainsDraftWithoutAutomaticRetry() async throws {
+        let link = LoopbackTransport { $0.response(body: ["accepted": false, "status": "unconfirmed", "needs_confirm": true]) }
+        try await link.connect()
+        let engine = SyncOutboxEngine(snapshot: running("A"), transport: link)
+        let id = try engine.enqueue(op: "chat.steer", body: ["chat_id": "chat", "text": "draft"])
+        try await engine.drain()
+        try await engine.drain()
+        let requests = await link.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(engine.pending.first?.body["text"], "draft")
+        XCTAssertEqual(engine.pending.first?.holdReason, "unconfirmed")
+        XCTAssertTrue(engine.snapshot.chats.first?.entries.isEmpty == true)
+        try engine.confirm(id: id)
+        XCTAssertNotEqual(engine.pending.first?.id, id)
+        XCTAssertEqual(engine.pending.first?.body["turn_id"], "A")
+    }
+
+    func testVisibilityChangesConflictAcrossFields() throws {
+        for key in ["is_private", "frozen"] {
+            let engine = store()
+            try engine.enqueue(op: "memory.update", body: ["memory_id": "m", "patch": ["body": "phone", "title": "edited"]])
+            var row = memory
+            row.rev += 2
+            row.fieldRevs[key] = row.rev
+            try engine.apply(.init(seq: 11, op: "memory.update", body: MobileJSON.body(row)))
+            let conflict = try XCTUnwrap(engine.conflicts.first)
+            XCTAssertEqual(conflict.conflictingFields, ["body", "title"])
+            try engine.resolveConflict(id: conflict.id, choice: .useMac)
+            XCTAssertTrue(engine.pending.isEmpty)
+            XCTAssertEqual(engine.snapshot.memories.first?.body, "public")
+        }
+    }
+
+    func testFirstVoiceCallUsesHostCapabilities() async throws {
+        let link = LoopbackTransport { $0.response(body: ["sync_cursor": 1, "capabilities": ["voice", "voice.local"]]) }
+        try await link.connect()
+        let engine = SyncOutboxEngine(transport: link)
+        let first = try await engine.voiceEngine(preferred: "codex")
+        XCTAssertEqual(first, .local)
+        let dual = SyncSnapshot(capabilities: ["voice", "voice.codex", "voice.local"])
+        XCTAssertEqual(dual.voiceEngine(preferred: "local"), .local)
+        XCTAssertEqual(dual.voiceEngine(preferred: "codex"), .codex)
+        XCTAssertEqual(SyncSnapshot().voiceEngine(preferred: "local"), .local)
+    }
+
     func testHeldChatBlocksOnlyItsDependentsAcrossRelaunch() async throws {
         let url = file()
         let link = LoopbackTransport { request in
-            request.response(body: request.op == "chat.send" ? ["chat_id": "assigned"] : ["ok": true])
+            request.response(body: request.op == "chat.send" ? ["chat_id": "assigned", "turn_id": "turn"] : ["accepted": true])
         }
         try await link.connect()
         let engine = try SyncOutboxEngine(fileURL: url, snapshot: initial, transport: link)
@@ -68,6 +202,7 @@ final class SyncTests: XCTestCase {
         let requests = await link.requests
         XCTAssertEqual(requests.map(\.op), ["todo.create", "chat.send", "chat.steer"])
         XCTAssertEqual(requests.last?.body["chat_id"], "assigned")
+        XCTAssertEqual(requests.last?.body["turn_id"], "turn")
         XCTAssertTrue(restored.pending.isEmpty)
     }
 

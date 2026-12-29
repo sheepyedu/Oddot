@@ -17,6 +17,8 @@ struct MobileSyncDelta {
     var lines: [String: [MobileJSON]] = [:]
     var dream = DreamHistory()
     var triggers = [String]()
+    var chatTurns = [UUID: UUID]()
+    var guide: ((String, @escaping WorkRPC.SteeringReceipt) -> Bool)?
 }
 
 @MainActor final class MobileSyncCoordinator {
@@ -31,6 +33,9 @@ struct MobileSyncDelta {
         let created: Date
         var used: Date
         var result: Data?
+        var fingerprint: String?
+        var access: Int?
+        var requiresPrivate: Bool?
     }
     private struct Checkpoint: Codable {
         var cursor: Int64 = 0
@@ -68,6 +73,7 @@ struct MobileSyncDelta {
         let count: Int
         let title: String
         let archived: Bool
+        let turn: UUID?
         let tools: [String]?
     }
     private var previousChats = [UUID: ChatRevision]()
@@ -95,6 +101,8 @@ struct MobileSyncDelta {
     var syncCursor: Int64 { checkpoint.cursor }
     var onEvent: ((MobileSyncDelta) -> Void)?
     var sendPush: ((String) async throws -> MobileJSON)?
+    var authorizePeer: ((MobilePairedDevice, String) -> Bool)?
+    var validateHomePolicy: (MobileJSON) throws -> Void = MobileVoiceBridge.validateHomePolicy
     var voiceStart: ((MobileJSON, MobilePairedDevice, String) throws -> MobileJSON)?
 
     init(root: URL = ConnectorBridge.home, backend: MobileTestBackend? = nil) {
@@ -128,7 +136,23 @@ struct MobileSyncDelta {
             self?.reviewNextCheck = .distantPast
         }.store(in: &subscriptions)
         app.$desk.dropFirst().sink { [weak self] _ in self?.dirty = true }.store(in: &subscriptions)
-        memories.$memoryIndex.dropFirst().sink { [weak self] _ in self?.dirty = true }.store(in: &subscriptions)
+        memories.$memoryIndex.dropFirst().sink { [weak self] index in
+            guard let self else { return }
+            self.dirty = true
+            // A hide and restore can both happen between gateway ticks. Record
+            // the transition at publication so an old edit cannot slip through.
+            do {
+                var changed = false
+                for row in index.allRecords {
+                    let visible = !row.isPrivate && !row.isFrozen
+                    guard let prior = self.checkpoint.revisions[self.key("memory", row.id)],
+                          prior.visible != visible else { continue }
+                    try self.observe("memory", row.id, self.memoryFields(row), visible: visible)
+                    changed = true
+                }
+                if changed { try self.flush() }
+            } catch { self.storageError = true }
+        }.store(in: &subscriptions)
         for publisher in [app.$tone.map { _ in () }.eraseToAnyPublisher(), app.$theme.map { _ in () }.eraseToAnyPublisher(),
                           app.$english.map { _ in () }.eraseToAnyPublisher()] {
             publisher.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] in
@@ -279,7 +303,45 @@ struct MobileSyncDelta {
         return result
     }
     private func todoRow(_ row: JournalTodo) -> MobileJSON { entity("todo", row.id, todoFields(row)) }
-    private func memoryRow(_ row: MemoryRecord) -> MobileJSON { entity("memory", row.id, memoryFields(row)) }
+    private func memoryRow(_ row: MemoryRecord) -> MobileJSON {
+        entity("memory", row.id, memoryFields(row))
+    }
+
+    // Use the same bounded projection for snapshots, live events, lists and
+    // conflicts. Revision fingerprints always refer to the complete record.
+    private func memoryPreview(_ row: MobileJSON) -> MobileJSON {
+        if let size = try? row.mobileData().count, size < 260_000 { return row }
+        return truncatedMemory(row)
+    }
+
+    private func truncatedMemory(_ row: MobileJSON) -> MobileJSON {
+        var summary = row
+        summary["truncated"] = true
+        summary["fields"] = nil
+        for (key, limit) in [("title", 256), ("body", 2048), ("source", 128)] {
+            if let text = row.mobileString(key) { summary[key] = String(text.unicodeScalars.prefix(limit)) }
+        }
+        return summary
+    }
+
+    // Page the canonical bytes so even one enormous field or grapheme can be
+    // read without splitting text or letting pages straddle a revision.
+    private func memoryDetail(_ body: MobileJSON, unlocked: Bool) throws -> MobileJSON {
+        let id = try uuid(body, "memory_id")
+        guard let row = records.first(where: { $0.id == id && !$0.isFrozen }) else { throw MobileError.not_found }
+        guard !row.isPrivate || (unlocked && body.mobileBool("include_private") == true) else { throw MobileError.private_locked }
+        guard let rev = body.mobileInt("rev"), rev == checkpoint.revisions[key("memory", id)]?.rev else {
+            throw MobileError.invalid_revision
+        }
+        let data = try entity("memory", id, memoryFields(row)).mobileData()
+        let start = Int(body.mobileInt("offset") ?? 0)
+        guard data.indices.contains(start) else { throw MobileError.invalid_revision }
+        let end = min(data.count, start + 240_000)
+        var result: MobileJSON = ["memory_id": id.uuidString, "rev": rev, "offset": start,
+                                  "chunk": data[start..<end].base64EncodedString(), "never_cache": true]
+        if end < data.count { result["next_offset"] = end }
+        return result
+    }
 
     /// Persist field fingerprints only. A private transition also compacts any
     /// earlier public version still present in the in-memory delta history.
@@ -311,7 +373,8 @@ struct MobileSyncDelta {
             events.removeAll()
             emit(kind + ".delete", ["id": id.uuidString, kind + "_id": id.uuidString])
         } else if started && visible {
-            emit(kind + (wasVisible ? ".update" : ".create"), entity(kind, id, fields))
+            let row = entity(kind, id, fields)
+            emit(kind + (wasVisible ? ".update" : ".create"), kind == "memory" ? memoryPreview(row) : row)
         }
     }
 
@@ -401,7 +464,7 @@ struct MobileSyncDelta {
             }
             let chats = desk.chats
             let current = Dictionary(chats.map {
-                ($0.id, ChatRevision(count: $0.entries.count, title: $0.title, archived: $0.archived, tools: $0.entries.last?.tools))
+                ($0.id, ChatRevision(count: $0.entries.count, title: $0.title, archived: $0.archived, turn: chatTurn($0.id), tools: $0.entries.last?.tools))
             }, uniquingKeysWith: { _, last in last })
             if started {
                 for chat in chats where current[chat.id] != previousChats[chat.id] { emit("chat.update", chatRow(chat)) }
@@ -426,7 +489,9 @@ struct MobileSyncDelta {
             if text != lastLive || tools != lastLiveTools {
                 let append = text.hasPrefix(lastLive)
                 let fragment = append ? String(text.dropFirst(lastLive.count)) : text
-                emit("chat.delta", ["chat_id": active.uuidString, "text": fragment, "reset": !append, "tools": tools])
+                var packet: MobileJSON = ["chat_id": active.uuidString, "text": fragment, "reset": !append, "tools": tools]
+                packet["turn_id"] = chatTurn(active)?.uuidString
+                emit("chat.delta", packet)
                 lastLive = text
                 lastLiveTools = tools
             }
@@ -468,13 +533,23 @@ struct MobileSyncDelta {
         let opID = request.mobileString("op_id") ?? body.mobileString("op_id")
         let mutation = Self.mutations.contains(op) || (["work.stop", "chat.stop"].contains(op) && opID != nil)
         let base = request.mobileInt("base_rev") ?? body.mobileInt("base_rev")
+        let unlocked = device.allowPrivateMemory && (leases[session] ?? .distantPast) > now
         var receiptKey: String?
         if mutation {
             guard let opID, let uuid = UUID(uuidString: opID) else { throw MobileError.invalid_op_id }
             let k = device.id + "/" + uuid.uuidString
+            // Transport IDs, send times and the confirmation flag can change
+            // across retries. The authenticated device and actual intent cannot.
+            var identity: MobileJSON = ["body": body.filter { $0.key != "confirmed" }]
+            identity["base_rev"] = base
+            let fingerprint = MobileCrypto.digest(try device.clientIK + identity.mobileData())
             prune(now)
             if var prior = receipts[k] {
-                guard prior.op == op else { throw MobileError.invalid_op_id }
+                guard prior.op == op, prior.fingerprint == nil || prior.fingerprint == fingerprint else {
+                    throw MobileError.invalid_op_id
+                }
+                guard (prior.access ?? 0) <= device.maxAccess.rank else { throw MobileError.invalid_access }
+                guard prior.requiresPrivate != true || unlocked else { throw MobileError.private_locked }
                 guard let raw = prior.result else { throw MobileError.busy }
                 prior.used = now
                 receipts[k] = prior
@@ -483,20 +558,26 @@ struct MobileSyncDelta {
                 result["deduped"] = true
                 return result
             }
-            if op == "work.launch" || op == "chat.send" {
+            if ["work.launch", "chat.send", "chat.stop", "chat.steer", "work.stop", "work.steer"].contains(op) {
                 let ts = request.mobileInt("ts") ?? body.mobileInt("queued_at_ms")
                 if let ts, now.timeIntervalSince1970 - Double(ts) / 1000 > 300, body.mobileBool("confirmed") != true {
                     return ["needs_confirm": true, "status": "needs_confirm"]
                 }
             }
             prune(now, to: 9999)
-            receipts[k] = Receipt(op: op, created: now, used: now, result: nil)
+            let privateScope = op == "chat.send" && body.mobileString("scope") == "full"
+            let required = op == "work.launch" ? MobileAccess(wire: body.mobileString("access") ?? "readOnly")?.rank
+                : privateScope ? MobileAccess.full.rank : nil
+            receipts[k] = Receipt(op: op, created: now, used: now, result: nil,
+                                  fingerprint: fingerprint, access: required, requiresPrivate: privateScope)
             try saveLedger()
             receiptKey = k
         }
         var result: MobileJSON
         do {
-            let unlocked = device.allowPrivateMemory && (leases[session] ?? .distantPast) > now
+            // The current model route only controls new execution. A successful
+            // historical receipt remains valid even after the route goes away.
+            if ["chat.send", "voice.start"].contains(op) { try validateHomePolicy(body) }
             switch op {
             case "sync.snapshot":
                 result = try snapshot(device, body: body)
@@ -509,6 +590,8 @@ struct MobileSyncDelta {
                 result = ["cursor": cursor]
             case "memory.unlock_private":
                 result = try unlock(body, device: device, sid: sid, now: now)
+            case "memory.get":
+                result = try memoryDetail(body, unlocked: unlocked)
             case "memory.list":
                 let include = body.mobileBool("include_private") == true
                 guard !include || unlocked else { throw MobileError.private_locked }
@@ -527,9 +610,9 @@ struct MobileSyncDelta {
                 guard app?.memoryReadOnly != true else { throw MobileError.busy }
                 result = try editTodo(op, body, base: base)
             case "chat.list", "chat.get", "chat.send", "chat.stop", "chat.steer":
-                result = try chat(op, body, device: device, unlocked: unlocked)
+                result = try await chat(op, body, device: device, sid: sid, unlocked: unlocked)
             case "work.list", "work.stream", "work.launch", "work.stop", "work.steer", "work.answer_gate":
-                result = try await workRPC(op, body, device: device)
+                result = try await workRPC(op, body, device: device, sid: sid)
             case "dream.status", "dream.action", "dream.trigger":
                 result = try dream(op, body, now: now)
             case "review.get":
@@ -556,6 +639,12 @@ struct MobileSyncDelta {
                 receipts.removeValue(forKey: receiptKey)
             } else {
                 receipts[receiptKey]?.result = try result.mobileData()
+                if result.mobileBool("never_cache") == true || result.mobileBool("requires_private") == true {
+                    receipts[receiptKey]?.requiresPrivate = true
+                }
+                if let level = result.mobileInt("required_access") { receipts[receiptKey]?.access = Int(level) }
+            }
+            if result.mobileBool("conflict") != true && result.mobileBool("accepted") != false {
                 let point: OddotHookPoint = op.hasPrefix("memory.") ? .memoryChanged :
                     op.hasPrefix("chat.") ? .chatStarted : .homeToolFinished
                 OddotHookRegistry.shared.notify(point: point, payload: .init(source: "mobile", metadata: ["op": op]))
@@ -574,7 +663,8 @@ struct MobileSyncDelta {
         state["dream_digest"] = dreamStatus()
         state["daily_review"] = try review([:], cached: true)
         state["sync_cursor"] = syncCursor
-        let capabilities = ["chat", "todo", "memory", "work", "dream", "review", "voice"] +
+        let capabilities = ["chat", "todo", "memory", "work", "dream", "review", "voice", "turn_id", "voice.local"] +
+            (OddotEdition.isDeepSeek ? [] : ["voice.codex"]) +
             (device.allowPrivateMemory ? ["private_memory"] : [])
         state["capabilities"] = capabilities
         state["max_mobile_access"] = device.maxAccess.wire
@@ -590,10 +680,15 @@ struct MobileSyncDelta {
         var result = MobileJSON()
         for name in sections.keys.sorted() {
             var page = [MobileJSON]()
-            for item in sections[name] ?? [] {
+            for var item in sections[name] ?? [] {
+                if more { break }
                 if index < offset { index += 1; continue }
-                let size = try item.mobileData().count + 1
-                if more || bytes + size > budget {
+                var size = try item.mobileData().count + 1
+                if name == "memories" && size > min(budget, 260_000) {
+                    item = truncatedMemory(item)
+                    size = try item.mobileData().count + 1
+                }
+                if bytes + size > budget {
                     guard bytes > 0 else { throw MobileError.oversized }
                     more = true
                     break
@@ -628,7 +723,11 @@ struct MobileSyncDelta {
         guard let rev = checkpoint.revisions[key(kind, id)], let base, base >= 0, base <= rev.rev else {
             throw MobileError.invalid_revision
         }
-        let fields = rev.fieldRevs.filter { (deletion || patch[$0.key] != nil) && $0.value > base }.keys.sorted()
+        let visibilityChanged = kind == "memory" && ["is_private", "frozen"].contains { (rev.fieldRevs[$0] ?? 0) > base }
+        // Hold the entire patch. Choosing the Mac version must discard every
+        // field edited under the previous visibility, including unchanged ones.
+        let fields = visibilityChanged ? patch.keys.sorted()
+            : rev.fieldRevs.filter { (deletion || patch[$0.key] != nil) && $0.value > base }.keys.sorted()
         guard !fields.isEmpty else { return nil }
         return ["conflict": true, "entity": kind, "entity_id": id.uuidString, "server_version": server,
                 "client_patch": patch, "conflicting_fields": fields]
@@ -762,7 +861,7 @@ struct MobileSyncDelta {
         }
         let patch = try changes(body, allowed: ["title", "body", "category", "people_group", "is_private", "state", "fields", "pinned"])
         guard unlocked || (!row.isPrivate && patch.mobileBool("is_private") != true) else { throw MobileError.private_locked }
-        if !creating, let conflict = try conflict("memory", id: id, server: memoryRow(row), patch: patch, base: base) {
+        if !creating, let conflict = try conflict("memory", id: id, server: memoryPreview(memoryRow(row)), patch: patch, base: base) {
             var result = conflict
             if row.isPrivate { result["never_cache"] = true }
             return result
@@ -812,9 +911,16 @@ struct MobileSyncDelta {
                 "never_cache": row.isPrivate]
     }
 
+    private func chatTurn(_ id: UUID) -> UUID? {
+        if let test { return test.chatTurns[id] }
+        return app?.pending == id ? app?.currentRequest : nil
+    }
+
     private func chatRow(_ chat: ChatLog) -> MobileJSON {
         var row: MobileJSON = ["chat_id": chat.id.uuidString, "id": chat.id.uuidString, "title": chat.title,
                                "entry_count": chat.entries.count, "running": app?.isChatPending(chat.id) == true]
+        row["turn_id"] = chatTurn(chat.id)?.uuidString
+        if row["turn_id"] != nil { row["running"] = true }
         row["updated"] = chat.entries.last?.time.formatted(.iso8601)
         row["preview"] = chat.entries.last.map { String($0.text.prefix(160)) }
         row["tools"] = chat.entries.last?.tools
@@ -823,11 +929,45 @@ struct MobileSyncDelta {
         return row
     }
 
-    private func chat(_ op: String, _ body: MobileJSON, device: MobilePairedDevice, unlocked: Bool) throws -> MobileJSON {
+    private static let staleTurn: MobileJSON = ["accepted": false, "needs_confirm": true, "status": "stale_turn"]
+
+    // A driver may decline synchronously or report a decision later. Only an
+    // affirmative acknowledgement is a success. Timeout/decline receipts are
+    // durable too, so a dropped reply never replays ambiguous guidance.
+    @MainActor private final class GuidanceReply {
+        var continuation: CheckedContinuation<Bool?, Never>?
+        var timer: Task<Void, Never>?
+        func finish(_ value: Bool?) {
+            timer?.cancel()
+            timer = nil
+            continuation?.resume(returning: value)
+            continuation = nil
+        }
+    }
+
+    private func guidance(_ start: (@escaping WorkRPC.SteeringReceipt) -> Bool) async -> MobileJSON {
+        let decision: Bool? = await withCheckedContinuation { continuation in
+            let reply = GuidanceReply()
+            reply.continuation = continuation
+            reply.timer = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(35)) } catch { return }
+                reply.finish(nil)
+            }
+            if !start({ accepted in Task { @MainActor in reply.finish(accepted) } }) { reply.finish(false) }
+        }
+        if decision == true { return ["accepted": true, "status": "accepted"] }
+        return ["accepted": false, "status": decision == false ? "declined" : "unconfirmed", "needs_confirm": true]
+    }
+
+    private func chat(_ op: String, _ body: MobileJSON, device: MobilePairedDevice, sid: String, unlocked: Bool) async throws -> MobileJSON {
         if op == "chat.list" { return try paged(["chats": desk.chats.map(chatRow)], body: body) }
         let newChat = op == "chat.send" && body.mobileBool("new_chat") == true
         let id = try newChat ? UUID() : uuid(body, "chat_id")
         let original = desk.chats.first { $0.id == id }
+        let target = body.mobileString("turn_id")
+        if op == "chat.stop" || op == "chat.steer" {
+            guard let turn = chatTurn(id), target == turn.uuidString else { return Self.staleTurn }
+        }
         guard newChat || original != nil else { throw MobileError.not_found }
         var log = original ?? ChatLog(id: id)
         switch op {
@@ -858,20 +998,51 @@ struct MobileSyncDelta {
             row["has_more"] = before - 1 > packets.count
             return row
         case "chat.stop":
-            if let app {
-                guard app.pending == id else { throw MobileError.not_found }
-                app.cancel()
+            if let app { app.cancel() }
+            else {
+                test?.chatTurns[id] = nil
+                emit("chat.done", ["chat_id": id.uuidString, "stopped": true])
             }
-            emit("chat.done", ["chat_id": id.uuidString, "stopped": true])
+            dirty = true
+            return ["chat_id": id.uuidString, "accepted": true]
         case "chat.steer":
+            guard let turn = chatTurn(id) else { return Self.staleTurn }
             let message = try text(body, "text")
-            if let app {
-                guard app.pending == id, app.canSteerCurrentTurn, let driver = app.guideDriver,
-                      log.entries.last(where: \.user)?.scope != "full" || (device.maxAccess == .full && unlocked),
-                      driver.guide(message, receipt: { _ in }) else { throw MobileError.busy }
-            } else if let i = test?.desk.chats.firstIndex(where: { $0.id == id }) {
-                test?.desk.chats[i].entries.append(Entry(user: true, text: message, guidance: true))
+            let question = log.entries.last { $0.user && $0.guidance != true }
+            let full = question?.scope == "full"
+            guard !full || (device.maxAccess == .full && unlocked) else { throw MobileError.invalid_access }
+            try validateHomePolicy(body)
+            let valid: @MainActor @Sendable () -> Bool = { [weak self] in
+                guard let self, self.chatTurn(id) == turn, self.authorizePeer?(device, sid) != false else { return false }
+                return !full || (self.leases[device.id + "/" + sid] ?? .distantPast) > Date()
             }
+            var result = await guidance { receipt in
+                if let app { return app.guideCurrentTurn(message, validate: valid, receipt: receipt) }
+                if let guide = test?.guide { return guide(message, receipt) }
+                receipt(true)
+                return true
+            }
+            result["chat_id"] = id.uuidString
+            result["turn_id"] = turn.uuidString
+            if full { result["requires_private"] = true; result["required_access"] = MobileAccess.full.rank }
+            if result.mobileBool("accepted") == true {
+                let entry = Entry(user: true, text: message, scope: question?.scope, provider: question?.provider,
+                                  model: question?.model, providerDestination: question?.providerDestination, guidance: true)
+                if let app, let i = app.desk.chats.firstIndex(where: { $0.id == id }), let question,
+                   let index = app.desk.chats[i].entries.lastIndex(where: { $0.id == question.id }) {
+                    // A reply can arrive after the turn ended. Keep it next to
+                    // its own question, never after the next user's message.
+                    var position = index + 1
+                    while position < app.desk.chats[i].entries.count && app.desk.chats[i].entries[position].guidance == true {
+                        position += 1
+                    }
+                    app.desk.chats[i].entries.insert(entry, at: position)
+                } else if let i = test?.desk.chats.firstIndex(where: { $0.id == id }) {
+                    test?.desk.chats[i].entries.append(entry)
+                }
+                dirty = true
+            }
+            return result
         default:
             let message = try text(body, "text", 128000)
             let scope = body.mobileString("scope") ?? "selected"
@@ -908,7 +1079,9 @@ struct MobileSyncDelta {
             }
         }
         dirty = true
-        return ["chat_id": id.uuidString]
+        var result: MobileJSON = ["chat_id": id.uuidString]
+        result["turn_id"] = chatTurn(id)?.uuidString
+        return result
     }
 
     private var sessions: [WorkSession] {
@@ -979,6 +1152,7 @@ struct MobileSyncDelta {
                 "access": MobileAccess(rawValue: item.access.rawValue)?.wire ?? "readOnly", "live": item.active,
                 "status": gates.isEmpty ? (item.active ? "running" : item.error == nil ? "idle" : "failed") : "waiting",
                 "gates": gates, "last_seq": item.lines.count, "host_name": item.hostLabel]
+            row["turn_id"] = item.active ? item.runID.uuidString : nil
             row["host_id"] = item.remoteServerID
             row["started_at"] = workStarted(item)?.formatted(.iso8601)
             row["updated"] = item.lines.last?.sentAt?.formatted(.iso8601)
@@ -1062,7 +1236,7 @@ struct MobileSyncDelta {
                 "has_more": direction == "after" ? start + page.count < lines.count : remoteOlder || oldest > floor + 1]
     }
 
-    private func workRPC(_ op: String, _ body: MobileJSON, device: MobilePairedDevice) async throws -> MobileJSON {
+    private func workRPC(_ op: String, _ body: MobileJSON, device: MobilePairedDevice, sid: String) async throws -> MobileJSON {
         if op == "work.list" { return try paged(["work_sessions": workList()], body: body) }
         if op == "work.launch" {
             guard let agent = body.mobileString("agent").flatMap(WorkAgent.init(rawValue:)),
@@ -1076,12 +1250,12 @@ struct MobileSyncDelta {
             let enabled = test != nil ? Set<String>() : Set(ConnectorHub.shared.items.filter { $0.dreamEnabled && !$0.issue }.map(\.id))
             guard let scope = WorkMemoryScope(arguments: body, enabled: enabled) else { throw MobileError.invalid_access }
             if let test {
-                let id = UUID().uuidString, started = Date().formatted(.iso8601)
+                let id = UUID().uuidString, started = Date().formatted(.iso8601), turn = UUID().uuidString
                 test.work[id] = ["id": id, "session_id": id, "agent": agent.rawValue, "cwd": cwd, "access": access.wire,
-                                 "title": String(prompt.prefix(64)), "live": true, "status": "running",
+                                 "title": String(prompt.prefix(64)), "live": true, "status": "running", "turn_id": turn,
                                  "started_at": started, "updated": started]
                 test.lines[id] = [["id": UUID().uuidString, "seq": 1, "text": prompt, "mine": true, "sent_at": started]]
-                return ["session_id": id, "started_at": started]
+                return ["session_id": id, "started_at": started, "turn_id": turn]
             }
             guard let app, let work, !app.storageProblem, WorkTabs.shared.other.count < 24,
                   let defaults = UserDefaults(suiteName: OddotEdition.launchdPrefix + ".mobile.work." + device.id)
@@ -1110,7 +1284,7 @@ struct MobileSyncDelta {
             session.options = options
             guard session.submit(prompt, english: app.english) else { throw MobileError.unavailable }
             WorkTabs.shared.other.append(session)
-            var receipt: MobileJSON = ["session_id": session.address.uuidString]
+            var receipt: MobileJSON = ["session_id": session.address.uuidString, "turn_id": session.runID.uuidString]
             receipt["started_at"] = workStarted(session)?.formatted(.iso8601)
             return receipt
         }
@@ -1119,7 +1293,15 @@ struct MobileSyncDelta {
         if let test {
             guard let row = test.work[id.uuidString], let access = MobileAccess(wire: row.mobileString("access") ?? ""),
                   access.rank <= device.maxAccess.rank else { throw MobileError.invalid_access }
-            if op == "work.stop" { test.work[id.uuidString]?["live"] = false; test.work[id.uuidString]?["status"] = "stopped" }
+            if op == "work.stop" || op == "work.steer" {
+                guard row.mobileBool("live") == true, let turn = row.mobileString("turn_id"),
+                      turn == body.mobileString("turn_id") else { return Self.staleTurn }
+            }
+            if op == "work.stop" {
+                test.work[id.uuidString]?["live"] = false
+                test.work[id.uuidString]?["status"] = "stopped"
+                test.work[id.uuidString]?["turn_id"] = nil
+            }
             else if op == "work.steer" {
                 let seq = (test.lines[id.uuidString]?.count ?? 0) + 1
                 test.lines[id.uuidString]?.append(["seq": seq, "mine": true, "text": try text(body, "text")])
@@ -1133,10 +1315,25 @@ struct MobileSyncDelta {
             guard let session = sessions.first(where: { $0.address == id }),
                   let access = MobileAccess(rawValue: session.access.rawValue), access.rank <= device.maxAccess.rank
             else { throw MobileError.invalid_access }
+            if op == "work.stop" || op == "work.steer" {
+                guard session.active, body.mobileString("turn_id") == session.runID.uuidString else { return Self.staleTurn }
+            }
             switch op {
-            case "work.stop": session.cancel()
+            case "work.stop":
+                session.cancel()
+                return ["session_id": id.uuidString, "accepted": true, "required_access": access.rank]
             case "work.steer":
-                guard session.steer(try text(body, "text")) else { throw MobileError.busy }
+                let turn = session.runID, message = try text(body, "text")
+                var result = await guidance { receipt in
+                    session.steer(message, validate: { [weak self, weak session] in
+                        guard let self, let session, session.active, session.runID == turn else { return false }
+                        return self.authorizePeer?(device, sid) != false
+                    }, receipt: receipt)
+                }
+                result["session_id"] = id.uuidString
+                result["turn_id"] = turn.uuidString
+                result["required_access"] = access.rank
+                return result
             default:
                 let gate = try text(body, "gate_id", 1024), choice = try text(body, "choice")
                 if let resolved = gates[id]?.first(where: { $0.id == gate && $0.node == session.node }) {

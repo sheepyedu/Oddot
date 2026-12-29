@@ -22,7 +22,7 @@ import SQLite3
         precondition(ExtraSource.available.map(\.id) == extras)
         precondition(Set(builtins).count == builtins.count && Set(extras).count == extras.count)
         precondition(ConnectorInfo.managedSources == Set(ConnectorInfo.allCatalog.map(\.id)))
-        precondition(ConnectorInfo.managedSources.count == 21 && ExtraSource.ids.count == 9)
+        precondition(ConnectorInfo.managedSources.count == 21 && ExtraSource.ids.count == 19)
         print("PASS \(edition): \(builtins.count) built-ins, \(extras.count) extras in manifest order, WeChat import \(manifest.supportsWeChatImport)")
 
         let fm = FileManager.default

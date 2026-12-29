@@ -271,6 +271,34 @@ class RunnerChecks(unittest.TestCase):
             release.swift_violations('let url = "http://127.0.0.1/v1/sandbox/health"')
         )
 
+    def test_edition_requires_exact_identity_and_one_matching_catalog(self):
+        for edition, bundle in release.EDITION_IDS.items():
+            other = next(name for name in release.EDITION_IDS if name != edition)
+            data = (release.REPO / "editions" / f"{edition}.json").read_bytes()
+            info = {"CFBundleExecutable": "Oddot", "CFBundleIdentifier": bundle}
+            folder = self.directory / edition
+            app = folder / "Oddot.app"
+            resources = app / "Contents/Resources"
+            resources.mkdir(parents=True)
+            catalog = resources / f"{edition}.json"
+            self.assertIsNone(release.release_edition(app, info))
+            catalog.write_bytes(data)
+            archive = folder / f"Oddot-1.03-{edition}-macOS-arm64.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.write(catalog, catalog.relative_to(folder))
+            for package in (archive, app):
+                self.assertEqual(release.release_edition(package, info), edition)
+                for invalid in ("local.oddot.sandbox", release.EDITION_IDS[other]):
+                    self.assertIsNone(release.release_edition(package, dict(info, CFBundleIdentifier=invalid)))
+                self.assertIsNone(release.release_edition(package, dict(info, CFBundleExecutable="Other")))
+            catalog.write_bytes(data + b" ")
+            self.assertIsNone(release.release_edition(app, info))
+            catalog.write_bytes(data)
+            (resources / f"{other}.json").write_bytes((release.REPO / "editions" / f"{other}.json").read_bytes())
+            self.assertIsNone(release.release_edition(app, info))
+            catalog.unlink()
+            self.assertIsNone(release.release_edition(app, dict(info, CFBundleIdentifier=release.EDITION_IDS[other])))
+
     def test_archive_paths_checked_before_extract(self):
         validate = runpy.run_path(
             str(release.REPO / "connectors/tools/check_distribution.py")

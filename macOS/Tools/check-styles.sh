@@ -16,6 +16,7 @@ fi
 # Use the production model definitions without pulling in accounts or starting services.
 {
     echo 'import SwiftUI'
+    sed -n '/^enum Tone:/,/^}/p' Oddot/OddotStore.swift
     sed -n '/^enum Appearance:/,/^}/p' Oddot/OddotStore.swift
     sed -n '/^enum MemoryCategory:/,/^}/p' Oddot/MemoryStore.swift
 } > "$area/Types.swift"

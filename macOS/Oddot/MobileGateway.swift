@@ -387,6 +387,12 @@ private final class MobileRelayPolicy: NSObject, URLSessionTaskDelegate {
             guard let self else { throw MobileError.unavailable }
             return try await self.push.test(deviceID: id)
         }
+        sync.authorizePeer = { [weak self] device, sid in
+            guard let self, let current = self.store.device(device.id),
+                  current.clientIK == device.clientIK, current.maxAccess == device.maxAccess,
+                  current.allowPrivateMemory == device.allowPrivateMemory else { return false }
+            return self.peers.values.contains { $0.handshake?.cipher.sid == sid && $0.handshake?.deviceID == device.id }
+        }
         sync.voiceStart = { [weak self] body, device, sid in
             guard let self else { throw MobileError.unavailable }
             return try self.voice.start(body, sid: sid, deviceID: device.id)
@@ -677,9 +683,6 @@ private final class MobileRelayPolicy: NSObject, URLSessionTaskDelegate {
                 defer { peer.jobs -= 1 }
                 var result: MobileJSON
                 do {
-                    if OddotEdition.isDeepSeek && ["chat.send", "chat.steer", "voice.start"].contains(op) {
-                        try MobileVoiceBridge.validateHomePolicy(body)
-                    }
                     result = try await self.sync.handle(request, device: device, sid: auth.cipher.sid)
                     if try result.mobileData().count > 390000 { throw MobileError.oversized }
                 } catch { result = ["ok": false, "error": (error as? MobileError)?.rawValue ?? "unavailable"] }

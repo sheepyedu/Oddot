@@ -34,6 +34,11 @@ def parser():
             q.add_argument("--codex-dir", default="~/.codex")
         if name in ("probe", "sync"):
             q.add_argument(
+                "--from-settings",
+                action="store_true",
+                help="Require saved desktop SSH settings",
+            )
+            q.add_argument(
                 "--app-server",
                 action="store_true",
                 help="authorize starting a remote Codex App Server",

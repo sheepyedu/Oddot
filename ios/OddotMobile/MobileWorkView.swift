@@ -181,12 +181,13 @@ struct WorkDetail: View {
                 if row.live || row.waiting {
                     HStack {
                         GlyphButton("stop.circle.fill", app.t("停止", "Stop")) {
-                            app.submit("work.stop", ["session_id": .string(row.id)], risk: true)
+                            app.submit("work.stop", ["session_id": .string(row.id)], risk: true, turnID: row.turnID)
                         }.foregroundStyle(.red)
                         TextField(app.t("补充引导", "Steer this task"), text: $steer, axis: .vertical).lineLimit(1...4)
                         GlyphButton("arrow.up.circle.fill", app.t("发送", "Send")) {
                             if app.submit(
-                                "work.steer", ["session_id": .string(row.id), "text": .string(steer.clean)], risk: true)
+                                "work.steer", ["session_id": .string(row.id), "text": .string(steer.clean)],
+                                risk: true, turnID: row.turnID)
                                 != nil
                             {
                                 steer = ""

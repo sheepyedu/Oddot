@@ -132,29 +132,10 @@ struct WorkParagraph: View, Equatable {
         }
     }
 
-    private func heading(_ level: Int) -> Font {
-        switch level {
-        case 1: return .system(size: 22, weight: .bold)
-        case 2: return .system(size: 18, weight: .semibold)
-        case 3: return .system(size: 16, weight: .semibold)
-        default: return .system(size: 14, weight: .semibold)
-        }
-    }
-
     @ViewBuilder private var bodyBlock: some View {
         switch block.content {
         case .prose(let value, let level):
-            if value.runs.contains(where:{$0[ChatImageSource.self] != nil || $0[ChatFileSource.self] != nil}) {
-                ChatRichParagraph(value:value,english:english)
-            } else if InlineMath.contains(value) {
-                FormulaParagraph(value:value,size:level > 0 ? 18 : 14)
-            } else if level > 0 {
-                Text(value).font(heading(level)).lineSpacing(3).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-            } else {
-                Text(value).font(.system(size: 14.5)).lineSpacing(4.5)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            }
+            WorkInlineText(value: value, english: english, level: level)
         case .rule: Rectangle().fill(Aizuri.rule).frame(height: 1).padding(.vertical, 5)
         case .snippet(let snippet):
             WorkCodePanel(snippet: snippet, english: english, showPreview: preview, streaming: streaming)
@@ -196,6 +177,58 @@ struct WorkParagraph: View, Equatable {
     private var topSpace: CGFloat {
         if case .prose(_, let level) = block.content, level > 0, block.id > 0 { return 7 }
         return 0
+    }
+}
+
+/// Recolor only mounted text, including the visible page of a table. The large
+/// document and incremental parser keep their original blocks across switches.
+private struct WorkInlineText: View {
+    let value: AttributedString
+    let english: Bool
+    var level: Int? = nil // Table cells inherit the row font.
+    @Environment(\.oddotStyle) private var style
+
+    private var styled: AttributedString {
+        guard value.runs.contains(where: { $0.backgroundColor != nil }) else { return value }
+        var marker = AttributeContainer()
+        marker.backgroundColor = Color.clear
+        var colors = AttributeContainer()
+        if style == .flow {
+            colors.foregroundColor = Color.primary
+            colors.backgroundColor = Color.indigo.opacity(0.08)
+        } else {
+            let palette = Aizuri.colors(for: style)
+            colors.foregroundColor = palette.ink
+            colors.backgroundColor = palette.selected.opacity(0.55)
+        }
+        var result = value
+        result.replaceAttributes(marker, with: colors)
+        return result
+    }
+
+    private func heading(_ level: Int) -> Font {
+        switch level {
+        case 1: return .system(size: 22, weight: .bold)
+        case 2: return .system(size: 18, weight: .semibold)
+        case 3: return .system(size: 16, weight: .semibold)
+        default: return .system(size: 14, weight: .semibold)
+        }
+    }
+
+    var body: some View {
+        if value.runs.contains(where: { $0[ChatImageSource.self] != nil || $0[ChatFileSource.self] != nil }) {
+            ChatRichParagraph(value: styled, english: english)
+        } else if InlineMath.contains(value) {
+            FormulaParagraph(value: value, size: level.map { $0 > 0 ? 18 : 14 } ?? 13)
+        } else if let level, level > 0 {
+            Text(styled).font(heading(level)).lineSpacing(3).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+        } else if level != nil {
+            Text(styled).font(.system(size: 14.5)).lineSpacing(4.5)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        } else {
+            Text(styled)
+        }
     }
 }
 
@@ -270,17 +303,8 @@ private struct WorkTable: View {
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(table.alignments.indices, id: \.self) { col in
                             let a = alignment(col)
-                            Group {
-                                if table.rows[row][col].runs.contains(where:{$0[ChatImageSource.self] != nil || $0[ChatFileSource.self] != nil}) {
-                                    ChatRichParagraph(value:table.rows[row][col],english:OddotLanguage.english)
-                                } else if InlineMath.contains(table.rows[row][col]) {
-                                    FormulaParagraph(value:table.rows[row][col],size:13)
-                                } else {
-                                    Text(table.rows[row][col])
-                                }
-                            }.font(
-                                .system(size: 13, weight: row == 0 ? .semibold : .regular)
-                            )
+                            WorkInlineText(value: table.rows[row][col], english: OddotLanguage.english)
+                            .font(.system(size: 13, weight: row == 0 ? .semibold : .regular))
                             .monospacedDigit().lineSpacing(3).textSelection(.enabled)
                             .multilineTextAlignment(a)
                             .fixedSize(horizontal: false, vertical: true)

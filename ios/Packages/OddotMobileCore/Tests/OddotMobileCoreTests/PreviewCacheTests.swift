@@ -34,6 +34,29 @@ final class PreviewCacheTests: XCTestCase {
               capabilities: ["SENSITIVE"])
     }
 
+    func testPublicMemoryPrivacyRevisionIsNotPrivateContent() async throws {
+        let (url, cache) = try paths()
+        let row: MobileBody = ["id": "m", "title": "public", "category": "life", "is_private": false,
+                               "field_revs": ["title": 1, "is_private": 3], "rev": 3]
+        let link = LoopbackTransport { req in
+            req.response(body: ["sync_cursor": 12, "memories": [.object(row)]])
+        }
+        try await link.connect()
+        let engine = try SyncOutboxEngine(fileURL: url, transport: link, preview: cache)
+        try await engine.rehydrate()
+        try engine.apply(.init(seq: 13, op: "memory.update", body: row))
+        await engine.flushPreview()
+        XCTAssertEqual(cache.load()?.index.memories.first?.title, "public")
+        XCTAssertTrue(OutboxMutation.sensitive(["field_revs": ["is_private": true]]))
+        XCTAssertTrue(OutboxMutation.sensitive(["field_revs": ["other": ["is_private": true]]]))
+        XCTAssertTrue(OutboxMutation.sensitive(["is_private": 1]))
+        var hidden = row
+        hidden["is_private"] = true
+        try engine.apply(.init(seq: 14, op: "memory.update", body: hidden))
+        await engine.flushPreview()
+        XCTAssertNil(cache.load())
+    }
+
     func testProtectedColdStartAllowlist() async throws {
         let (url, cache) = try paths()
         let first = try SyncOutboxEngine(fileURL: url, preview: cache)

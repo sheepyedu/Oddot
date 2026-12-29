@@ -571,6 +571,11 @@ struct PeopleSummaryInput {
         prompt = ([instructions] + notes).joined(separator: "\n\n")
     }
 
+    func summarize(using route: AssistantRoute) async throws -> String {
+        guard let prompt else { throw WorkIssue.noAnswer }
+        return try await route.withApproval { try await WorkBridge.ask(prompt: prompt) }
+    }
+
     func appended(_ summary: String, english: Bool, destination: String = "Codex") -> MemoryRecord? {
         let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
@@ -590,7 +595,7 @@ private struct PeopleSummary: View {
     @State private var response = ""
     @State private var approvedPrompt: String?
     @State private var approvedDestination = ""
-    @State private var route = DeepSeekHarness.interactiveConfig
+    @State private var route = try? AssistantRoute.current()
     @State private var running: Task<Void, Never>?
     @State private var error = ""
     private var input: PeopleSummaryInput? {
@@ -602,13 +607,15 @@ private struct PeopleSummary: View {
                 .font(.system(size: 18, weight: .semibold))
             if let model = input {
                 if approvedPrompt == nil {
-                    Text(
-                        app.t(
-                            "确认后，以下文字会发送给 \(route?.destination ?? app.homeProviderDestination)。私密记忆不会列入。",
-                            "Only after you confirm, the text below will be sent to \(route?.destination ?? app.homeProviderDestination). Private memories are excluded."
-                        )
-                    )
-                    .foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let route {
+                        Text(app.t(
+                            "确认后，以下文字会发送给 \(route.destination)。私密记忆不会列入。",
+                            "Only after you confirm, the text below will be sent to \(route.destination). Private memories are excluded."
+                        )).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(app.t("无法读取模型服务配置，请检查设置。", "Cannot read the model provider. Check settings."))
+                            .foregroundStyle(Aizuri.warning)
+                    }
                     if !model.related.isEmpty {
                         Text(app.t("选择关联记忆（可选）", "Include linked memories (optional)")).font(.headline)
                         ScrollView {
@@ -692,22 +699,21 @@ private struct PeopleSummary: View {
             .onDisappear { running?.cancel() }
     }
     private func submit() {
-        guard running == nil, let prompt = input?.prompt else { return }
+        guard running == nil, let input, let prompt = input.prompt else { return }
         error = ""
-        if OddotEdition.isDeepSeek, route?.stillSelected != true {
-            route = DeepSeekHarness.interactiveConfig
+        guard let authorized = route, authorized.stillSelected else {
+            route = try? AssistantRoute.current()
             error = app.t("模型服务已变化，请重新核对接收方。", "Provider changed. Check the destination again.")
             if route == nil { app.openHomeProviderSetup() }
             return
         }
         guard app.homeProviderReady else { app.openHomeProviderSetup(); return }
-        approvedDestination = route?.destination ?? app.homeProviderDestination
-        let authorized = route
+        approvedDestination = authorized.destination
         approvedPrompt = prompt
         running = Task { @MainActor in
             defer { running = nil }
             do {
-                let draft = try await DeepSeekHarness.$authorizedRoute.withValue(authorized) { try await WorkBridge.ask(prompt: prompt) }
+                let draft = try await input.summarize(using: authorized)
                 try Task.checkCancellation()
                 guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw CocoaError(.fileReadUnknown)
@@ -715,8 +721,13 @@ private struct PeopleSummary: View {
                 response = draft
             } catch {
                 if !Task.isCancelled {
-                    self.error = app.t(
-                        "整理失败，请检查 \(approvedDestination) 的配置和网络。", "Could not summarize. Check \(approvedDestination) and your network.")
+                    if !authorized.stillSelected {
+                        route = try? AssistantRoute.current()
+                        self.error = app.t("模型服务已变化，请重新核对接收方。", "Provider changed. Check the destination again.")
+                    } else {
+                        self.error = app.t(
+                            "整理失败，请检查 \(approvedDestination) 的配置和网络。", "Could not summarize. Check \(approvedDestination) and your network.")
+                    }
                     approvedPrompt = nil
                 }
             }

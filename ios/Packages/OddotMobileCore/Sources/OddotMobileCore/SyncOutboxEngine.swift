@@ -130,6 +130,9 @@ public final class SyncOutboxEngine {
             !["memory.unlock_private", "memory.list", "voice.audio_up", "voice.audio_down"].contains(op)
         else { throw SyncError.invalidMutation }
         var body = body
+        if ["chat.stop", "chat.steer", "work.stop", "work.steer"].contains(op), body["turn_id"] == nil {
+            body["turn_id"] = snapshot.activeTurn(for: op, body: body).map(JSONValue.string)
+        }
         // A private create must never become public merely because a caller
         // supplied the privacy flag outside the method-specific patch.
         if isPrivate && op == "memory.create" {
@@ -171,6 +174,17 @@ public final class SyncOutboxEngine {
         guard let index = pending.firstIndex(where: { $0.id == id && $0.status == .needsConfirmation }) else {
             throw SyncError.unknownItem
         }
+        if pending[index].targetsTurn {
+            let item = pending[index]
+            guard canConfirm(item) else { throw SyncError.invalidMutation }
+            // A definitive negative receipt belongs to the original operation.
+            // A deliberate retry is new intent, still bound to this same turn.
+            if item.holdReason != nil {
+                pending[index].opId = UUID().uuidString
+                pending[index].attempts = 0
+            }
+        }
+        pending[index].holdReason = nil
         pending[index].status = .queued
         pending[index].queuedAt = now
         pending[index].confirmed = true
@@ -373,10 +387,50 @@ public final class SyncOutboxEngine {
         try await task.value
     }
 
+    public func voiceEngine(preferred: String) async throws -> VoiceEngine {
+        let epoch = generation
+        if !hasSnapshot || needsSnapshot { try await rehydrate() }
+        guard generation == epoch else { throw CancellationError() }
+        return base.voiceEngine(preferred: preferred)
+    }
+
+    public func canConfirm(_ item: OutboxMutation) -> Bool {
+        guard item.targetsTurn else { return true }
+        guard let turn = item.body["turn_id"]?.string else { return false }
+        return item.holdReason != "stale_turn" && turn == snapshot.activeTurn(for: item.op, body: item.body)
+    }
+
+    /// Load a complete, revision-pinned record only into the requesting view.
+    /// The outbox, replica and offline preview retain their bounded projection.
+    public func memoryDetail(_ item: MobileMemory) async throws -> MobileMemory {
+        guard item.truncated, !item.isPrivate, let transport, !showingPreview else { throw SyncError.invalidMutation }
+        let epoch = generation
+        var bytes = Data()
+        while true {
+            try Task.checkCancellation()
+            let page = try await transport.request(op: "memory.get", body: [
+                "memory_id": .string(item.id), "rev": .int(item.rev), "offset": .int(bytes.count)
+            ]).body
+            guard generation == epoch, base.memories.contains(where: { $0.id == item.id && $0.rev == item.rev }),
+                  page["memory_id"]?.string == item.id, page["rev"]?.int == item.rev, page["offset"]?.int == bytes.count,
+                  let encoded = page["chunk"]?.string, let chunk = Data(base64Encoded: encoded),
+                  !chunk.isEmpty, chunk.count <= 240_000 else { throw SyncError.invalidReceipt }
+            bytes.append(chunk)
+            if let next = page["next_offset"] {
+                guard next.int == bytes.count else { throw SyncError.invalidReceipt }
+                continue
+            }
+            let result = try MobileJSON.decoder().decode(MobileMemory.self, from: bytes)
+            guard !result.truncated, !result.isPrivate, !result.isFrozen, result.id == item.id, result.rev == item.rev
+            else { throw SyncError.invalidReceipt }
+            return result
+        }
+    }
+
     private func holdStale(_ now: Date) throws {
         var changed = false
         for i in pending.indices
-        where pending[i].highRisk && pending[i].status == .queued
+        where (pending[i].highRisk || pending[i].targetsTurn) && pending[i].status == .queued
             && now.timeIntervalSince(pending[i].queuedAt) > highRiskHoldSeconds
         {
             pending[i].status = .needsConfirmation
@@ -401,6 +455,19 @@ public final class SyncOutboxEngine {
         try holdStale(now)
         while let index = nextIndex() {
             try Task.checkCancellation()
+            let next = pending[index]
+            if next.targetsTurn {
+                let turn = next.body["turn_id"]?.string
+                // A previously transmitted request may still retrieve its
+                // receipt from a turn-aware host. Never rebind it to a new turn.
+                let lookup = next.attempts > 0 && base.capabilities.contains("turn_id")
+                if turn == nil || (!lookup && turn != base.activeTurn(for: next.op, body: next.body)) {
+                    pending[index].status = .needsConfirmation
+                    pending[index].holdReason = "stale_turn"
+                    try update()
+                    continue
+                }
+            }
             pending[index].attempts += 1
             // A crash between dispatch and receipt leaves an uncertain operation.
             // Retry that exact ID before classifying its own delta as a conflict.
@@ -422,6 +489,8 @@ public final class SyncOutboxEngine {
         var blocked = Set<String>()
         for i in pending.indices {
             let item = pending[i]
+            // A retired turn must not block a deliberate action on a newer one.
+            if item.status == .needsConfirmation, item.targetsTurn, !canConfirm(item) { continue }
             let keys = item.referencedIDs.map { item.entity + "/" + $0 }
             if item.status == .queued && blocked.isDisjoint(with: keys) { return i }
             blocked.formUnion(keys)
@@ -444,7 +513,11 @@ public final class SyncOutboxEngine {
         if body["error"]?.string != nil || body["ok"]?.bool == false {
             throw MobileTransportError.rpc(body["error"]?.string ?? "failed")
         }
-        if body["needs_confirm"]?.bool == true || body["status"] == "needs_confirm" {
+        if body["needs_confirm"]?.bool == true || body["status"] == "needs_confirm"
+            || (item.targetsTurn && body["accepted"] == false) {
+            if item.targetsTurn && body["accepted"] == false {
+                pending[index].holdReason = body["status"]?.string ?? "unconfirmed"
+            }
             pending[index].status = .needsConfirmation
             pending[index].confirmed = false
         } else if body["conflict"]?.bool == true {
@@ -489,6 +562,10 @@ public final class SyncOutboxEngine {
                 continue
             }
             if old != assigned { pending[i].body[key] = .string(assigned) }
+            if completed.op == "chat.send", pending[i].targetsTurn, pending[i].attempts == 0,
+               pending[i].body["turn_id"]?.string == completed.opId {
+                pending[i].body["turn_id"] = receipt["turn_id"]
+            }
             if let rev = receipt["rev"]?.int, pending[i].attempts == 0 {
                 // Only advance past our own changes. A concurrent write to a
                 // different queued field must still surface as a conflict.
@@ -531,6 +608,10 @@ public final class SyncOutboxEngine {
                 let rev = item.baseRev, let version = try base.version(entity: item.entity, id: id),
                 let revisions = version["field_revs"]?.object
             else { continue }
+            if item.op == "memory.update", ["is_private", "frozen"].contains(where: { (revisions[$0]?.int ?? 0) > rev }) {
+                markConflict(i, id, version, item.patch.keys.sorted())
+                continue
+            }
             let fields = revisions.compactMap { key, value -> String? in
                 guard (value.int ?? 0) > rev else { return nil }
                 if item.op == "todo.delete" { return key }

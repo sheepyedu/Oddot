@@ -39,6 +39,40 @@ enum DreamInputChecks {
         func read(_ ids: Set<String>) throws -> DreamInputBatch {
             try DreamInputs.read(root: folder, sources: ids, start: start, end: end, project: folder)
         }
+        // A change in desktop settings precedes the next connector invocation.
+        // Older snapshots cannot remain searchable or flow into Dreaming in this gap.
+        let id = UUID().uuidString
+        try cache("codex-remote/store", """
+            CREATE TABLE servers(server_id TEXT PRIMARY KEY,enabled,last_ok,codex_dir,resolved_dir);
+            CREATE TABLE bindings(server_id TEXT PRIMARY KEY,epoch,identity);
+            CREATE TABLE threads(server_id,id,subagent);
+            CREATE TABLE messages(server_id,thread_id,ordinal,role,at_ms,text,content_hash);
+            INSERT INTO servers VALUES('\(id)',1,'ok','/old','/old');
+            INSERT INTO bindings VALUES('\(id)','one','binding');
+            INSERT INTO threads VALUES('\(id)','topic',0);
+            INSERT INTO messages VALUES('\(id)','topic',1,'user',\(ms),'Disposable test message','r1');
+            """)
+        func countRemote() throws -> Int {
+            try DreamRemoteCodexInputs.activity(root: folder, since: start, now: end).messages
+        }
+        try check(try countRemote() == 1, "legacy CLI cache unavailable")
+        let hosts = "remote/hosts-v1.json"
+        func select(_ path: String, enabled: Bool = true) throws {
+            try write(hosts, [["id": id, "codexDataDir": path, "sshEnabled": enabled, "syncRemoteCodex": true] as [String: Any]])
+        }
+        try select("/new")
+        try check(try countRemote() == 0, "stale desktop root still visible")
+        try select("/old", enabled: false)
+        try check(try countRemote() == 0, "disabled profile still visible")
+        try select("/old")
+        try check(try countRemote() == 1, "matching desktop root unavailable")
+        try cache("codex-remote/store", """
+            CREATE TABLE desktop_hosts(server_id TEXT PRIMARY KEY,account TEXT);
+            INSERT INTO desktop_hosts VALUES('\(id)','fixture');
+            """)
+        try write(hosts, [])
+        try check(try countRemote() == 0, "deleted profile still visible")
+        print("PASS remote Codex legacy, changed folder, disabled, matching and removed profile projections")
         let shared = ["gmail", "imap", "eml", "notion", "calendar", "usage", "zoom", "tencent-meeting"]
         var schema = """
             CREATE TABLE state(source TEXT PRIMARY KEY,last_ok TEXT,last_error TEXT);

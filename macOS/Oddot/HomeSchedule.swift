@@ -24,12 +24,17 @@ enum HomeSchedule {
             date=value
         } else {return nil}
         var job=TodoSchedule(prompt:prompt,date:date,frequency:repeatMode)
+        guard let route = try? AssistantRoute.current() else { return nil }
+        job.assistantRouteDigest = route.routeDigest
         if repeatMode == .weekdays,!(2...6).contains(Calendar.current.component(.weekday,from:date)),let next=job.next(after:date){job.date=next}
         return job
     }
     static func confirmation(_ job:TodoSchedule,en:Bool)->AgentQuestion {
         let when=job.date.formatted(date:.abbreviated,time:.standard)+" · "+job.frequency.title(en)
-        let title=(en ? "Save this task in Oddot?" : "将定时任务保存到奇异点？")+"\n"+when+"\n"+job.prompt
+        let route = try? AssistantRoute.current()
+        let destination = route.flatMap { $0.routeDigest == job.assistantRouteDigest ? $0.destination : nil }
+            ?? (en ? "Provider changed. Request a new schedule." : "模型服务已变化，请重新创建任务。")
+        let title=(en ? "Save this task in Oddot?" : "将定时任务保存到奇异点？")+"\n"+destination+"\n"+when+"\n"+job.prompt
         return AgentQuestion(id:"save",title:title,choices:[
             .init(label:en ? "Save":"保存",detail:en ? "Runs on this Mac while Oddot is open. May use quota." : "由本机奇异点运行，可能消耗额度。"),
             .init(label:en ? "Cancel":"取消",detail:en ? "Do not schedule":"不创建任务")

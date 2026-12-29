@@ -85,7 +85,12 @@ import SwiftUI
         let memory = MemoryStore(folder: folder.appendingPathComponent("memory"))
         app.english = false
         app.assistantLibrary = memory
-        app.account = WorkAccount(signedIn: true)
+        // WorkStage also consults discovery when mounted. The stream fixture
+        // serves turns only, so a separate login probe would replace the seeded
+        // Home account with an unknown account before Memory chat starts.
+        let login = WorkAccount(signedIn: true)
+        WorkDiscovery.shared.adopt(login, .codex)
+        app.account = login
         app.homeAccess = .selected
         app.chatInput.folder = folder
         let work = WorkSession.shared
@@ -265,8 +270,10 @@ import SwiftUI
                 try check(work.submit("帮我汇总一下本周的更新", english: false, attachments: []), "start Work")
             } else {
                 app.homeAccess = .memory
+                try check(app.homeProviderReady, "Work leaves the simulated Home account ready")
                 app.memoryChat.edit("帮我汇总一下本周的更新", access: .memory)
                 app.memoryChat.send(app: app, memory: memory)
+                try check(app.memoryChat.busy && app.memoryChat.issue == nil, "start Memory chat")
             }
             show(name)
             func text() -> String {

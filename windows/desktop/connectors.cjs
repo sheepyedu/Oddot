@@ -117,13 +117,32 @@ function configFor(provider, input = {}, previous = {}, secret = {}, fixture = f
       check(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(serverId), 'invalid_input')
       config.serverId = serverId
     }
-    if (typeof previous.lastOk === 'string' && previous.lastOk) config.lastOk = previous.lastOk
-    if (typeof previous.resolvedDir === 'string' && previous.resolvedDir)
-      config.resolvedDir = previous.resolvedDir
+    if (previous.remote === config.remote) {
+      if (typeof previous.lastOk === 'string' && previous.lastOk) config.lastOk = previous.lastOk
+      if (typeof previous.resolvedDir === 'string' && previous.resolvedDir)
+        config.resolvedDir = previous.resolvedDir
+    }
   }
   if (input.limit) config.limit = int(input.limit, 1, 1000000)
   else if (previous.limit && input.limit == null) config.limit = previous.limit
   return { config, secrets }
+}
+// Changing the Codex root is a new subscription on the same SSH account.
+// The reader verifies the old binding on the very same connection before reading the new root.
+function remoteDirectoryChange(saved, config, background = false) {
+  if (saved?.source !== 'codex-remote') return null
+  const previous = JSON.parse(saved.config)
+  for (const key of ['host', 'user', 'port', 'identityFile', 'proxyJump', 'serverId'])
+    check((previous[key] ?? '') === (config[key] ?? ''), 'account_changed')
+  if (previous.remote === config.remote) return null
+  check(!background && previous.remote && saved.identity, 'account_changed')
+  return { codex_dir: previous.remote, resolved_dir: previous.resolvedDir, identity: saved.identity }
+}
+function checkRemoteResult(saved, change, result) {
+  if (!saved) return
+  const proof = change ? result.previous_identity : result.identity
+  check(typeof proof === 'string' && hash('codex-remote\0' + proof) === saved.identity, 'account_changed')
+  if (change) check(!result.reuse?.length && result.identity && result.resolved_dir, 'mismatch')
 }
 function normalize(r, account, source) {
   check(
@@ -691,9 +710,9 @@ function createConnectors(options) {
     const diff = path.relative(fs.realpathSync(root), fs.realpathSync(file))
     return !!diff && !diff.startsWith('..') && !path.isAbsolute(diff)
   }
-  async function collect(def, config, secrets, signal, id, background) {
+  async function collect(def, config, secrets, signal, id, background, previousRoot) {
     if (sandbox && options.testAdapter)
-      return options.testAdapter({ source: def.id, config, secrets, signal, id })
+      return options.testAdapter({ source: def.id, config, secrets, signal, id, previousRoot })
     if (sandbox && config.path && fs.existsSync(config.path)) check(inSandbox(config.path), 'sandbox')
     if (def.transfer) return transfer.snapshot(config.path, def, signal)
     if (def.custom) return kits.snapshot(config.path, def)
@@ -775,9 +794,9 @@ function createConnectors(options) {
         cached,
         versions,
         background,
-        ...(def.id === 'codex-remote'
-          ? { hosts: savedHosts(), ...(remoteSyncState ? { sync_state: remoteSyncState } : {}) }
-          : {}),
+        // SSH settings were resolved and checked above. Do not load them a second time.
+        ...(remoteSyncState ? { sync_state: remoteSyncState } : {}),
+        ...(previousRoot ? { previous_root: previousRoot } : {}),
       },
       signal,
       serviceTools,
@@ -931,23 +950,23 @@ function createConnectors(options) {
   async function sync(p) {
     await ready
     check(!closed && !changing, 'busy')
-    const saved = p.id ? account(p.id) : null
-    const def = provider(saved?.source ?? p.source),
+    const existing = p.id ? account(p.id) : null
+    const def = provider(existing?.source ?? p.source),
       source = def.id
     check(source !== 'jarvis', 'source')
-    check(!saved || saved.enabled, 'paused')
-    if (!saved && !def.multi)
+    check(!existing || existing.enabled, 'paused')
+    if (!existing && !def.multi)
       check(
         !q('SELECT 1 FROM accounts WHERE source=?').get(source) &&
           ![...inFlight.values()].some((j) => j.source === source),
         'duplicate',
       )
-    const id = saved?.id || randomUUID(),
+    const jobID = existing?.id || randomUUID(),
       generation = randomUUID()
-    check(!inFlight.has(id), 'busy')
-    const old = saved ? getSecret(credential(id)) : null
+    check(!inFlight.has(jobID), 'busy')
+    const old = existing ? getSecret(credential(jobID)) : null
     const previousSecrets = old ? JSON.parse(old) : {}
-    const previousConfig = JSON.parse(saved?.config || '{}')
+    const previousConfig = JSON.parse(existing?.config || '{}')
     const rawInput =
       source === 'codex-remote' ? enrichRemoteCodex(p.config, previousConfig) : p.config
     const { config, secrets } = configFor(
@@ -959,27 +978,35 @@ function createConnectors(options) {
     )
     const selection = p.selection ? selections.get(p.selection) : null
     if (p.selection) {
-      check(selection && selection.signature === proof(source, saved?.id, config, secrets), 'stale')
+      check(selection && selection.signature === proof(source, existing?.id, config, secrets), 'stale')
       secrets.token = selection.token
     }
     const minutes =
-      source === 'x' || config.auth === 'foreground' ? 0 : int(p.interval ?? saved?.minutes ?? 20, 0, 10080)
-    config.savedMinutes = minutes || saved?.minutes || JSON.parse(saved?.config || '{}').savedMinutes || 20
+      source === 'x' || config.auth === 'foreground' ? 0 : int(p.interval ?? existing?.minutes ?? 20, 0, 10080)
+    config.savedMinutes = minutes || existing?.minutes || JSON.parse(existing?.config || '{}').savedMinutes || 20
     // A background check must never pop up an interactive sign-in flow.
     if (p.background && config.auth === 'oauth' && !secrets.token) throw Error('login_required')
-    const label = (p.label || saved?.label || '').trim()
+    const label = (p.label || existing?.label || '').trim()
     check(label.length <= 100, 'size')
+    const previousRoot = remoteDirectoryChange(existing, config, p.background)
+    // Keep the original account locked while staging a fresh, cache-isolated snapshot.
+    const id = previousRoot ? randomUUID() : jobID
+    const saved = previousRoot ? null : existing
     const abort = new AbortController()
-    const job = { id, source, abort }
+    const job = { id: jobID, source, abort }
     const revision = cfg.revision
-    inFlight.set(id, job)
+    inFlight.set(jobID, job)
     notify()
     const test = () =>
       check(!closed && !changing && !abort.signal.aborted && revision === cfg.revision, 'cancelled')
     let applied = false
     try {
-      const result = await collect(def, config, secrets, abort.signal, id, p.background === true)
+      const result = await collect(def, config, secrets, abort.signal, id, p.background === true, previousRoot)
       test()
+      if (previousRoot) {
+        if (sandbox && !options.testAdapter) result.previous_identity = 'test:' + jobID
+        checkRemoteResult(existing, previousRoot, result)
+      }
       const identity = hash(source + '\0' + result.identity)
       // These single-account sources identify a snapshot by channel or data
       // type. Only an explicit scope edit can replace that bound snapshot.
@@ -1094,6 +1121,10 @@ function createConnectors(options) {
         (saved?.synced || 0) > clock() + 60000 ? clock() : Math.max(clock(), (saved?.synced || 0) + 1)
       try {
         transaction(() => {
+          if (previousRoot) {
+            q('UPDATE accounts SET enabled=0 WHERE id=?').run(jobID)
+            renewScope(jobID)
+          }
           if (revoked) invalidate(id)
           if (authorizationChanged) renewScope(id)
           q('INSERT OR REPLACE INTO accounts VALUES(?,?,?,?,?,1,?,?,?,NULL,?,1)').run(
@@ -1151,7 +1182,7 @@ function createConnectors(options) {
       throw Error(code)
     } finally {
       if (!closed && !applied) q('DELETE FROM records WHERE account=? AND generation=?').run(id, generation)
-      inFlight.delete(id)
+      inFlight.delete(jobID)
       notify()
     }
   }
@@ -1172,6 +1203,7 @@ function createConnectors(options) {
       old ? JSON.parse(old) : {},
       sandbox,
     )
+    const previousRoot = remoteDirectoryChange(saved, config)
     const abort = new AbortController()
     inFlight.set(id, { id, source: def.id, abort })
     notify()
@@ -1185,7 +1217,9 @@ function createConnectors(options) {
             signal: abort.signal,
             id,
             probe: true,
+            previousRoot,
           })
+          checkRemoteResult(saved, previousRoot, res)
           return {
             ok: true,
             resolvedDir: res.resolved_dir || config.remote || '~/.codex',
@@ -1195,6 +1229,9 @@ function createConnectors(options) {
             serverId: res.server_id || config.serverId || config.host,
           }
         }
+        checkRemoteResult(saved, previousRoot, {
+          identity: 'test:' + id, previous_identity: 'test:' + id, resolved_dir: config.remote,
+        })
         return {
           ok: true,
           resolvedDir: config.remote || '~/.codex',
@@ -1206,15 +1243,11 @@ function createConnectors(options) {
       }
       const res = await adapters.run(
         options,
-        { source: def.id, config, secrets, probe: true, hosts: savedHosts() },
+        { source: def.id, config, secrets, probe: true, ...(previousRoot ? { previous_root: previousRoot } : {}) },
         abort.signal,
       )
-      if (saved && !closed && res.resolved_dir) {
-        const latest = account(saved.id)
-        const latestCfg = JSON.parse(latest.config)
-        latestCfg.resolvedDir = res.resolved_dir
-        q('UPDATE accounts SET config=? WHERE id=?').run(JSON.stringify(latestCfg), saved.id)
-      }
+      check(!closed && !abort.signal.aborted, 'cancelled')
+      checkRemoteResult(saved, previousRoot, res)
       return {
         ok: true,
         resolvedDir: res.resolved_dir || config.remote || '~/.codex',

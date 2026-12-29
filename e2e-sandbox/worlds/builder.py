@@ -173,7 +173,7 @@ def seed_memory(root, now):
     write(root / "memory/library-v1.json", records)
 
 
-def seed_desktop(home, now, preset):
+def seed_desktop(home, now, preset, revisions):
     root = home / SUPPORT
     write(
         home / PLIST,
@@ -331,6 +331,10 @@ def seed_desktop(home, now, preset):
         "feedback": {},
         "attentionCursor": entry["id"],
     }
+    if preset == "daily-rich":
+        # The returning user's last scan already acknowledged these exact sync receipts.
+        # Derive them with the snapshots so a restart cannot invent new imports.
+        history["importRevisions"] = revisions
     if preset == "edge-faults":
         # Future cards are ignored until their timestamp by pendingNighttimeAttention.
         history.update(
@@ -537,6 +541,8 @@ def seed_connectors(home, now):
     ) as db:
         db.execute("INSERT INTO Name2Id VALUES(?,1)", (peer,))
         db.execute(f"INSERT INTO {table} VALUES(1,701,?,1,1,'周日骑行还按原计划吗？')", (ms // 1000,))
+    # The read-only export has no DreamImports revision. Codex uses its own clocks.
+    return {name: str(swift(at)) for name in sources if name not in {"wechat", "codex", "codex-remote"}}
 
 
 def seed_team(root, chat, now):
@@ -713,6 +719,7 @@ def seed_codex(home, now, cluster):
     if cluster:
         write(root / "remote/hosts-v1.json", profiles)
         write(root / "remote-hosts.json", profiles)
+    return {name: str(swift(at)) for name in ("codex", "codex-remote")}
 
 
 def seed_filter(root):
@@ -956,10 +963,10 @@ def _template(preset):
             write(root / "memory/library-v1.json", [])
         else:
             now = datetime.fromisoformat(clock)
-            seed_desktop(home, now, preset)
+            revisions = seed_connectors(home, now)
+            revisions.update(seed_codex(home, now, preset == "remote-cluster"))
+            seed_desktop(home, now, preset, revisions)
             seed_memory(root, now)
-            seed_connectors(home, now)
-            seed_codex(home, now, preset == "remote-cluster")
             if preset == "privacy-filter":
                 seed_filter(root)
         perms = dict.fromkeys(sorted(PERMISSIONS), True)

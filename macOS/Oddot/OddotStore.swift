@@ -46,7 +46,17 @@ enum DeskMode: String, CaseIterable, Identifiable {
 enum Tone: String, CaseIterable {
     case system, blue, violet, jade, coral, graphite
     var color: Color {
-        switch self {
+        if OddotStyle.active == .flow {
+            return switch self {
+            case .system: Color(nsColor: .controlAccentColor)
+            case .blue: Color(red: 0.15, green: 0.43, blue: 0.99)
+            case .violet: Color(red: 0.49, green: 0.31, blue: 0.96)
+            case .jade: Color(red: 0.02, green: 0.62, blue: 0.52)
+            case .coral: Color(red: 0.95, green: 0.36, blue: 0.28)
+            case .graphite: Color.gray
+            }
+        }
+        return switch self {
         case .system: Aizuri.system
         case .blue: Aizuri.lake
         case .violet: Aizuri.slate
@@ -451,7 +461,7 @@ struct PersonalDesk: Codable {
         }
     }
     @Published private(set) var runningTool: HomeTool?
-    private var currentRequest: UUID?
+    private(set) var currentRequest: UUID?
     @Published var pending: UUID?
     func isChatPending(_ id: UUID) -> Bool { pending == id || voice.turnChatID == id }
     @Published var failed: UUID?
@@ -535,14 +545,25 @@ struct PersonalDesk: Codable {
     private var activeHomeTurn: UUID?
     private(set) weak var guideDriver: WorkRPC?
     private(set) var guideRouteDigest: String?
-    var canSteerCurrentTurn: Bool {
-        guard guideDriver?.canGuide == true else { return false }
+    private var guideRouteValid: Bool {
         if OddotEdition.isDeepSeek {
             guard let digest = guideRouteDigest,
                   digest == DeepSeekHarness.interactiveConfig?.routeDigest,
                   homeProviderReady else { return false }
         }
         return true
+    }
+    var canSteerCurrentTurn: Bool { guideDriver?.canGuide == true && guideRouteValid }
+
+    func guideCurrentTurn(_ text: String, validate: @escaping @MainActor @Sendable () -> Bool = { true },
+                          receipt: @escaping WorkRPC.SteeringReceipt) -> Bool {
+        guard let chat = pending, let request = currentRequest, let turn = activeHomeTurn,
+              let driver = guideDriver, canSteerCurrentTurn, validate() else { return false }
+        return driver.guide(text, validate: { [weak self, weak driver] in
+            guard let self, let driver, self.pending == chat, self.currentRequest == request,
+                  self.activeHomeTurn == turn, self.guideDriver === driver, self.guideRouteValid else { return false }
+            return validate()
+        }, receipt: receipt)
     }
     @Published private(set) var liveGoal:WorkGoal?
     @Published private(set) var liveTeam: WorkJournal?
@@ -559,6 +580,7 @@ struct PersonalDesk: Codable {
         var route: DeepSeekHarness.Config? = nil
         var guiding = false
         var uncertain = false
+        var declined = false
     }
     @Published private(set) var followUps: [FollowUp] = []
     private var pausedChats = Set<UUID>()
@@ -622,7 +644,7 @@ struct PersonalDesk: Codable {
     }
     func drainHome(_ chat: UUID) {
         guard pending == nil, !storageProblem, chatID == chat, let item = upNext.first,
-            sameContext(item), !item.guiding, !item.uncertain, chatInput.pendingTransfers == 0 else { return }
+            sameContext(item), !item.guiding, !item.uncertain, !item.declined, chatInput.pendingTransfers == 0 else { return }
         // Preserve a partially typed draft while starting the next isolated turn.
         let composing = (draft,chosen,chatInput.files)
         defer { (draft,chosen,chatInput.files) = composing }
@@ -640,12 +662,15 @@ struct PersonalDesk: Codable {
             && (!OddotEdition.isDeepSeek || item.route?.routeDigest == guideRouteDigest)
     }
     func guide(_ item: FollowUp) {
-        guard canGuide(item), let driver = guideDriver,
+        guard canGuide(item),
               let i = followUps.firstIndex(where: { $0.id == item.id && !$0.guiding && !$0.uncertain }) else { return }
         followUps[i].guiding = true
-        let sent = driver.guide(item.text) { [weak self] accepted in
+        let sent = guideCurrentTurn(item.text, validate: { [weak self] in
+            guard let self, self.sameContext(item) else { return false }
+            return self.followUps.contains { $0.id == item.id && $0.guiding && !$0.uncertain }
+        }) { [weak self] accepted in
             Task { @MainActor in
-                guard let self, let index = self.followUps.firstIndex(where: { $0.id == item.id }) else { return }
+                guard let self, let index = self.followUps.firstIndex(where: { $0.id == item.id && $0.guiding }) else { return }
                 if accepted == true {
                     self.followUps.remove(at:index)
                     if let t = self.desk.chats.firstIndex(where: { $0.id == item.chat }) {
@@ -655,14 +680,18 @@ struct PersonalDesk: Codable {
 
                 } else {
                     self.followUps[index].guiding = false
-                    self.followUps[index].uncertain = accepted == nil
+                    self.followUps[index].uncertain = accepted == nil || self.followUps[index].uncertain
+                    self.followUps[index].declined = accepted == false
                     self.flash(accepted == nil
                         ? self.t("引导未确认，已暂停自动发送。","Guidance unconfirmed. Queue paused.")
                         : self.t("当前轮未接受引导，消息已保留。","Guidance declined. Message retained."))
                 }
             }
         }
-        if !sent { followUps[i].guiding = false }
+        if !sent {
+            followUps[i].guiding = false
+            followUps[i].declined = true
+        }
     }
     private var notificationTask: Task<Void, Never>?
     private(set) lazy var projectRoot: URL = {

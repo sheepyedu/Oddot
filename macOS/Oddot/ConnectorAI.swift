@@ -1,4 +1,5 @@
 import LocalAuthentication
+import os
 import Security
 import SwiftUI
 
@@ -7,9 +8,17 @@ struct ConnectorAI: Codable, Sendable {
     var url: String
     var model: String
     var key: String
+    // Older Keychain records have no revision. Every new save, including a
+    // key rotation at the same URL, invalidates outstanding confirmations.
+    var credentialRevision: UUID?
     static let enabledKey = "oddot.assistant.useResponses.v1"
+    #if ODDOT_MEMORY_TEST && ODDOT_ASSISTANT_FIXTURE
+    static let fixture = OSAllocatedUnfairLock<ConnectorAI?>(initialState: nil)
+    #endif
     static var enabled: Bool {
-        #if ODDOT_MEMORY_TEST || ODDOT_PREVIEW || ODDOT_SANDBOX
+        #if ODDOT_MEMORY_TEST && ODDOT_ASSISTANT_FIXTURE
+            return fixture.withLock { $0 != nil }
+        #elseif ODDOT_MEMORY_TEST || ODDOT_PREVIEW || ODDOT_SANDBOX
             return false
         #else
             return UserDefaults.standard.bool(forKey: enabledKey)
@@ -52,7 +61,9 @@ struct ConnectorAI: Codable, Sendable {
         #else
         guard valid else { throw WorkIssue.authorization }
         let account = Self.account(in: .standard) ?? UUID().uuidString
-        let changes = [kSecValueData as String: try JSONEncoder().encode(self)]
+        var profile = self
+        profile.credentialRevision = UUID()
+        let changes = [kSecValueData as String: try JSONEncoder().encode(profile)]
         var status = SecItemUpdate(Self.silentQuery(account) as CFDictionary, changes as CFDictionary)
         if status == errSecItemNotFound {
             status = SecItemAdd(Self.query(account).merging(changes) { _, v in v } as CFDictionary, nil)
@@ -79,7 +90,10 @@ struct ConnectorAI: Codable, Sendable {
         #endif
     }
     static func read() throws -> Self {
-        #if ODDOT_SANDBOX
+        #if ODDOT_MEMORY_TEST && ODDOT_ASSISTANT_FIXTURE
+        guard let profile = fixture.withLock({ $0 }), profile.valid else { throw WorkIssue.authorization }
+        return profile
+        #elseif ODDOT_SANDBOX
         throw WorkIssue.authorization
         #else
         guard let account = account(in: .standard) else { throw WorkIssue.authorization }

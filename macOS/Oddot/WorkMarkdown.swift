@@ -193,8 +193,9 @@ struct WorkMarkdown {
             } else {
                 if style.contains(.code) || style.contains(.inlineHTML) {
                     part.font = Font.system(size: 13, design: .monospaced)
-                    part.foregroundColor = Aizuri.ink
-                    part.backgroundColor = Aizuri.selected.opacity(0.55)
+                    // InlineMath also uses the presence of a background to recognize code.
+                    // Keep cached blocks neutral until a visible paragraph supplies its style.
+                    part.backgroundColor = Color.clear
                 }
                 if style.contains(.strikethrough) { part.strikethroughStyle = .init(pattern: .solid) }
                 part.inlinePresentationIntent = style.intersection([.emphasized, .stronglyEmphasized])

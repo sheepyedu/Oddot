@@ -34,6 +34,13 @@ private struct MovingTourTargets: View {
     }
 }
 
+private struct StyleSwitchCheck: View {
+    @EnvironmentObject var app: OddotStore
+    var body: some View {
+        DeskSurface().environment(\.oddotStyle, app.visualStyle)
+    }
+}
+
 /// Runs offscreen in an empty home. No provider, TCC grant or real source is used.
 @main @MainActor enum FirstUseTourChecks {
     static func log(_ text: String) {
@@ -180,16 +187,23 @@ private struct MovingTourTargets: View {
         let sheet=NSWindow(contentRect:.zero,styleMask:.borderless,backing:.buffered,defer:false)
         sheet.isReleasedWhenClosed=false
         try await checkMovingTargets(in: window, desktop: desktop)
+        let compare = CommandLine.arguments.dropFirst(2).contains("--compare-styles")
         var errors=0
         let settings:[(String,Int,Int,Bool,Bool)]=[("zh",1260,798,false,true),("compact",1020,670,false,false),("en",1080,700,true,true)]
-        for (label,w,h,en,dark) in settings {
-            if CommandLine.arguments.count>2 && CommandLine.arguments[2] != label { continue }
+        let variants = compare ? OddotStyle.allCases : [OddotStyle.stored]
+        let filter = CommandLine.arguments.dropFirst(2).first { !$0.hasPrefix("--") }
+        for (variant, configuration) in variants.flatMap({ variant in settings.map { (variant, $0) } }) {
+            let (localeName, w, h, en, dark) = configuration
+            if let filter, filter != localeName { continue }
+            OddotStyle.stored = variant
+            let label = compare ? variant.rawValue + "-" + localeName : localeName
             let name = "oddot.tour.tests." + label + "." + UUID().uuidString
             let defaults=UserDefaults(suiteName:name)!
             defer { defaults.removePersistentDomain(forName:name) }
             let app=OddotStore(dataFolder:desktop,sidebarDefaults:defaults)
             app.assistantLibrary=library
             app.english=en
+            app.theme = dark ? .dark : .light
             app.account=WorkAccount(signedIn:true)
             app.firstDream=DreamSetup(stage:.deferred)
             app.homeAccess = .full
@@ -206,6 +220,7 @@ private struct MovingTourTargets: View {
                 let view=NSHostingView(rootView: content.frame(width:size.width,height:size.height)
                     .background(Color(nsColor:.windowBackgroundColor))
                     .environmentObject(app).environmentObject(library)
+                    .environment(\.oddotStyle, variant)
                     .environment(\.locale,app.locale).environment(\.colorScheme,dark ? .dark:.light)
                     .environment(\.controlActiveState,.active))
                 window.setContentSize(size)
@@ -266,6 +281,39 @@ private struct MovingTourTargets: View {
                 sheet.contentView=nil
                 host=nil
                 try await Task.sleep(for:.milliseconds(120))
+            }
+            if compare && localeName == "zh" {
+                // These snapshots run only in the isolated home, after finishing
+                // all tours. No real credentials, model, or data are accessed.
+                let pages: [(SectionID, DeskMode, String)] = [
+                    (.oddot, .chat, "home"), (.oddot, .tasks, "tasks"),
+                    (.oddot, .review, "review"), (.oddot, .dream, "dream"),
+                    (.memory, .chat, "memory"), (.connectors, .chat, "connectors"), (.work, .chat, "work")
+                ]
+                for (section, mode, key) in pages {
+                    app.section = section
+                    app.mode = mode
+                    try await captureExtra(DeskSurface(), big, "desk-" + key)
+                }
+                try await captureExtra(PreferencePane(), CGSize(width: 578, height: 712), "desk-settings")
+                app.section = .oddot
+                app.mode = .chat
+                app.draft = "未发送的草稿 · " + variant.rawValue
+                let original = app.draft
+                let chat = app.chatID
+                mount(StyleSwitchCheck(), big, in: window)
+                for choice in OddotStyle.allCases + [variant] {
+                    app.visualStyle = choice
+                    try await Task.sleep(for: .milliseconds(130))
+                    host.layoutSubtreeIfNeeded()
+                    precondition(!window.isVisible && window.contentView === host)
+                    precondition(app.section == .oddot && app.mode == .chat && app.chatID == chat)
+                    precondition(app.draft == original && OddotStyle.active == choice)
+                }
+                window.contentView = nil
+                host = nil
+                app.draft = ""
+                log("PASS \(label) retained the current page, chat and draft while switching styles")
             }
             let later=TourFlow(defaults:UserDefaults(suiteName:name)!)
             for space in TourSpace.allCases {

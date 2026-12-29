@@ -567,16 +567,25 @@ enum WorkBridge {
             driver.dshResumeModel = try await DSHHistory.validateResume(record,access:driver.access)
             try Task.checkCancellation()
         }
+        // Task locals do not cross the DispatchQueue hop. Keep the approved
+        // recipient (including explicit local login) and recheck after hooks.
+        let approved = assistantProvider ? AssistantRoute.authorized : nil
         let child = WorkChild()
         defer { driver?.closeQuestions() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { promise in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
-                        var endpoint =
-                            try providerTest ?? (assistantProvider && ConnectorAI.enabled ? ConnectorAI.read() : nil)
-                        if let userModel, WorkOptions.valid(userModel), endpoint != nil {
-                            endpoint?.model = userModel
+                        var endpoint: ConnectorAI?
+                        if let approved {
+                            guard name == "codex", case .codex(let profile) = approved, approved.stillSelected,
+                                  providerTest == nil, userModel == nil, !useEnvironment else { throw WorkIssue.authorization }
+                            endpoint = profile
+                        } else {
+                            endpoint = try providerTest ?? (assistantProvider && ConnectorAI.enabled ? ConnectorAI.read() : nil)
+                            if let userModel, WorkOptions.valid(userModel), endpoint != nil {
+                                endpoint?.model = userModel
+                            }
                         }
                         let result = try child.run(
                             binary, args, tool: name,
@@ -632,12 +641,12 @@ enum WorkBridge {
         event: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         guard !prompt.isEmpty, prompt.utf8.count <= 512_000 else { throw WorkIssue.tooLarge }
+        let route = assistant && agent == .codex ? try AssistantRoute.authorized ?? AssistantRoute.current() : nil
         let usesDeepSeek = assistant && agent == .codex && DeepSeekHarness.isActive
-        let route = usesDeepSeek ? try DeepSeekHarness.checkedRoute() : nil
         let prompt = try await ModelInputHooks(assistant ? .assistant : .work, usesDeepSeek ? .claude : agent)?.apply(prompt) ?? prompt
-        if let route {
+        if case .deepSeek(let config) = route {
             guard !web else { throw WorkIssue.failed }
-            return try await DeepSeekHarness.$authorizedRoute.withValue(route) { try await DeepSeekHarness.ask(prompt: prompt) }
+            return try await DeepSeekHarness.$authorizedRoute.withValue(config) { try await DeepSeekHarness.ask(prompt: prompt) }
         }
         var command = arguments(agent, access: access, assistant: assistant)
         if assistant && web && agent == .codex, let i=command.firstIndex(of:"web_search=\"disabled\"") {
@@ -652,9 +661,10 @@ enum WorkBridge {
                     ], at: command.count - 1)
             #endif
         }
-        let data = try await invoke(
-            agent.command, command, at: directory,
-            input: prompt + "\n", timeout: nil, event: event)
+        let data = try await AssistantRoute.$authorized.withValue(route) {
+            try await invoke(agent.command, command, at: directory,
+                             input: prompt + "\n", timeout: nil, assistantProvider: route != nil, event: event)
+        }
         try Task.checkCancellation()
         return try response(data, agent: agent, finalOnly: assistant)
     }
@@ -1492,6 +1502,7 @@ private struct RemoteHistoryDecoder {
         }
         let rpc = WorkRPC(agent:old.agent,options:old.options,access:old.access,folder:old.folder,prompt:old.prompt)
         rpc.inputDestination = destination
+        rpc.inputHooks = old.inputHooks
         rpc.teamEnabled = false
         rpc.displayTask = old.displayTask
         rpc.remoteOpen(replay:true,continuation:root)
@@ -1514,7 +1525,7 @@ private struct RemoteHistoryDecoder {
     }
 
     func remoteTurn(prompt:String, key:UUID, operation:String, resume:Bool, attachments:[URL] = [],
-                    selection:WorkOptions,destination:ReplyDestination) async throws -> String {
+                    selection:WorkOptions,destination:ReplyDestination, hooks:ModelInputHooks?) async throws -> String {
         guard let host = remoteProfile, host.allowWorkChat, host.sshEnabled,
               let path = remoteDirectory, memoryScope.mode == .off, memoryGrant == nil else { throw WorkIssue.authorization }
         let client = RemoteRuntimeClient.shared
@@ -1668,6 +1679,7 @@ private struct RemoteHistoryDecoder {
                     }
                     let rpc = WorkRPC(agent:provider,options:selection,access:access,folder:URL(fileURLWithPath:cwd,isDirectory:true),prompt:message)
                     rpc.inputDestination = destination
+                    rpc.inputHooks = hooks
                     rpc.teamEnabled = false
                     rpc.displayTask = lines.last?.text ?? ""
                     rpc.remoteOpen(replay:resume,continuation:remoteCursor.root)

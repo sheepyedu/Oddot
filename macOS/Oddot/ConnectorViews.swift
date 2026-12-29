@@ -40,6 +40,8 @@ extension ConnectorInfo {
 }
 
 struct ConnectorLogo: View {
+    @Environment(\.oddotStyle) private var style
+    private var flow: Bool { style == .flow }
     let id: String
     init(id: String, size: CGFloat = 42) {
         self.id = ConnectorAccount.provider(id)
@@ -73,12 +75,12 @@ struct ConnectorLogo: View {
     @ViewBuilder private var mark: some View {
         if id == "gmail" {
             ZStack {
-                RoundedRectangle(cornerRadius: size * 0.23).fill(Aizuri.daylight)
+                RoundedRectangle(cornerRadius: size * 0.23).fill(flow ? Color.white : Aizuri.daylight)
                 Canvas { ctx, sz in
                     for (color, a, b, c, d) in [
-                        (Aizuri.azurite, 0.18, 0.78, 0.18, 0.32), (Aizuri.celadon, 0.82, 0.78, 0.82, 0.32),
-                        (Aizuri.indigo, 0.18, 0.32, 0.5, 0.56), (Aizuri.indigo, 0.5, 0.56, 0.82, 0.32),
-                        (Aizuri.azurite, 0.82, 0.32, 0.82, 0.45),
+                        (flow ? Color.blue : Aizuri.azurite, 0.18, 0.78, 0.18, 0.32), (flow ? Color.green : Aizuri.celadon, 0.82, 0.78, 0.82, 0.32),
+                        (flow ? Color.red : Aizuri.indigo, 0.18, 0.32, 0.5, 0.56), (flow ? Color.red : Aizuri.indigo, 0.5, 0.56, 0.82, 0.32),
+                        (flow ? Color.orange : Aizuri.azurite, 0.82, 0.32, 0.82, 0.45),
                     ] {
                         var line = Path()
                         line.move(to: CGPoint(x: sz.width * a, y: sz.height * b))
@@ -93,18 +95,19 @@ struct ConnectorLogo: View {
             ZStack {
                 RoundedRectangle(cornerRadius: size * 0.23).fill(
                     LinearGradient(
-                        colors: [Aizuri.azurite, Aizuri.indigo],
+                        colors: flow ? [Color(red: 0.96, green: 0.29, blue: 0.42), Color(red: 0.42, green: 0.24, blue: 0.89)]
+                                     : [Aizuri.azurite, Aizuri.indigo],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
                 Image(systemName: "applewatch.radiowaves.left.and.right")
                     .font(.system(size: size * 0.45, weight: .semibold))
-                    .foregroundStyle(Aizuri.washi)
+                    .foregroundStyle(flow ? Color.white : Aizuri.washi)
             }
         } else if id == "x" {
-            RoundedRectangle(cornerRadius: size * 0.23).fill(Aizuri.indigo)
-                .overlay(Text("𝕏").font(.system(size: size * 0.67, weight: .medium)).foregroundStyle(Aizuri.washi))
+            RoundedRectangle(cornerRadius: size * 0.23).fill(flow ? Color.black : Aizuri.indigo)
+                .overlay(Text("𝕏").font(.system(size: size * 0.67, weight: .medium)).foregroundStyle(flow ? Color.white : Aizuri.washi))
         } else {
             let symbol =
                 [
@@ -120,15 +123,36 @@ struct ConnectorLogo: View {
                     "linear":"chart.bar.fill","slack":"number","wechat-export":"bubble.left.and.bubble.right.fill",
                     "apple-notes":"note.text","apple-reminders":"list.bullet","apple-weather":"cloud.sun.fill",
                     "wecom":"bubble.left.and.bubble.right.fill",
+                    "weread":"book.closed.fill","dida365":"checklist","tencent-docs":"doc.text.fill",
+                    "amap-maps":"map.fill","caiyun-weather":"cloud.sun.rain.fill",
+                    "mcdonalds":"takeoutbag.and.cup.and.straw.fill","variflight":"airplane",
+                    "rollinggo-hotel":"bed.double.fill","cn-bills":"creditcard.fill","rail-12306":"tram.fill",
                 ][id] ?? "square.stack.3d.up.fill"
-            let fallback: Color = switch id {
-            case "wechat", "wechat-export", "wecom", "slack", "whatsapp": Aizuri.jade
-            case "ms-teams", "eml", "linear", "github", "notion": Aizuri.slate
-            case "apple-notes", "apple-reminders": Aizuri.moss
-            default: id.hasPrefix("local-") ? Aizuri.secondary : Aizuri.lake
+            if flow {
+                let fallback:Color = switch id {
+                case "wechat","wechat-export": .green
+                case "linear": Color(red:0.18,green:0.20,blue:0.39)
+                case "slack": Color(red:0.43,green:0.14,blue:0.43)
+                case "wecom","weread","dida365","tencent-docs","amap-maps","variflight": Color(red:0.12,green:0.49,blue:0.99)
+                case "mcdonalds": Color(red:0.86,green:0.16,blue:0.12)
+                case "caiyun-weather","rollinggo-hotel","rail-12306": .teal
+                case "cn-bills": Color(red:0.16,green:0.56,blue:0.38)
+                case "ms-teams","eml": .indigo
+                case "apple-notes": .orange
+                default: id.hasPrefix("local-") ? .indigo : .blue
+                }
+                RoundedRectangle(cornerRadius: size * 0.23).fill(fallback.gradient)
+                .overlay(Image(systemName: symbol).font(.system(size: size * 0.43)).foregroundStyle(.white))
+            } else {
+                let fallback: Color = switch id {
+                case "wechat", "wechat-export", "wecom", "slack", "whatsapp", "cn-bills": Aizuri.jade
+                case "ms-teams", "eml", "linear", "github", "notion", "tencent-docs": Aizuri.slate
+                case "apple-notes", "apple-reminders", "weread", "dida365": Aizuri.moss
+                default: id.hasPrefix("local-") ? Aizuri.secondary : Aizuri.lake
+                }
+                RoundedRectangle(cornerRadius: size * 0.20).fill(fallback)
+                .overlay(Image(systemName: symbol).font(.system(size: size * 0.43)).foregroundStyle(Aizuri.onAction))
             }
-            RoundedRectangle(cornerRadius: size * 0.20).fill(fallback)
-            .overlay(Image(systemName: symbol).font(.system(size: size * 0.43)).foregroundStyle(Aizuri.onAction))
         }
     }
     var body: some View {
@@ -140,14 +164,14 @@ struct ConnectorLogo: View {
                     WorkBadge(agent: .codex, size: size)
                     Image(systemName: "server.rack")
                         .font(.system(size: size * 0.28, weight: .bold))
-                        .foregroundStyle(Aizuri.washi)
+                        .foregroundStyle(flow ? Color.white : Aizuri.washi)
                         .padding(size * 0.08)
-                        .background(Aizuri.azurite, in: .rect(cornerRadius: size * 0.07))
+                        .background(flow ? Color.blue : Aizuri.azurite, in: .rect(cornerRadius: size * (flow ? 0.4 : 0.07)))
                 }
             } else if let icon = Self.icons[id] {
-                Image(nsImage: icon).resizable().interpolation(.high).scaledToFit().saturation(0.55).scaleEffect(1.12)
+                Image(nsImage: icon).resizable().interpolation(.high).scaledToFit().saturation(flow ? 1 : 0.55).scaleEffect(flow ? 1.2 : 1.12)
             } else {
-                mark
+                mark.shadow(color: .black.opacity(flow ? 0.09 : 0), radius: 2, y: 1)
             }
         }.frame(width: size, height: size).accessibilityHidden(true)
     }
@@ -185,6 +209,7 @@ struct ConnectorsView: View {
     @ObservedObject private var hub: ConnectorHub
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: ConnectorInfo?
+    @State private var manageServersAfterDismiss = false
     @State private var pausedTour = false
     private var codexGroup: ConnectorGroup { hub.items.first { $0.id == "codex" }?.group ?? .available }
     @State private var query = ""
@@ -240,7 +265,10 @@ struct ConnectorsView: View {
                 }.padding(.horizontal, 12).frame(
                     minWidth: 126, idealWidth: 190, maxWidth: narrowToolbar ? .infinity : 208
                 ).frame(height: 32)
-                   .printSurface(Aizuri.field, radius: 7)
+                    .background {
+                        if app.visualStyle == .flow { Capsule().fill(.quaternary.opacity(0.52)) }
+                        else { Color.clear.printSurface(Aizuri.field, radius: 7) }
+                    }
                 Button {
                     open(.syncSettings)
                 } label: {
@@ -392,7 +420,7 @@ struct ConnectorsView: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: group)
-        .modifier(TourLayer(app, space:.connectors, ready: !pausedTour && selected == nil && term.isEmpty && group != .imports && group != .filter &&
+        .modifier(TourLayer(app, space:.connectors, ready: !pausedTour && !manageServersAfterDismiss && selected == nil && term.isEmpty && group != .imports && group != .filter &&
             app.tour.needsConnectorTour(hub.items, refreshed:hub.lastRefresh != nil, scanning:hub.refreshing), navigate: { target in
             if target.panel, let item = hub.items.first(where: { $0.id == "codex" }) { selected = item }
         }))
@@ -407,6 +435,11 @@ struct ConnectorsView: View {
                 // Closing early is a pause. Do not re-open the sheet underneath the user.
                 pausedTour = true
                 app.tour.leave(.connectors)
+            }
+            // The desk can present Settings only after this sheet has actually closed.
+            if manageServersAfterDismiss {
+                manageServersAfterDismiss = false
+                app.openRemoteServerSettings()
             }
         }) { row in
             if row.readOnlyArchive {
@@ -433,7 +466,11 @@ struct ConnectorsView: View {
             } else if row.local != nil {
                 LocalConnectorPanel(original: row).environmentObject(app)
             } else {
-                ConnectorPanel(id: row.id)
+                ConnectorPanel(id: row.id, manageServers: {
+                    guard selected?.id == row.id else { return }
+                    manageServersAfterDismiss = true
+                    selected = nil
+                })
                     .modifier(TourLayer(app, space: row.id == "codex" ? .connectors:nil, inPanel:true, finishPanel:{selected=nil}))
                     .environmentObject(app)
             }
@@ -457,13 +494,16 @@ struct ConnectorsView: View {
 }
 
 private struct ConnectorList: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     @EnvironmentObject private var app: OddotStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let rows: [ConnectorInfo]
     let title: String
     let open: (ConnectorInfo) -> Void
     var body: some View {
-        let face = RoundedRectangle(cornerRadius: Aizuri.radius, style: .continuous)
+        let flow = app.visualStyle == .flow
+        let face = RoundedRectangle(cornerRadius: flow ? 18 : Aizuri.radius, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text(title).frame(maxWidth: .infinity, alignment: .leading)
@@ -474,7 +514,7 @@ private struct ConnectorList: View {
             }
             .font(.system(size: 12, weight: .medium)).foregroundStyle(Aizuri.secondary)
             .padding(.horizontal, 18).frame(height: 37)
-            .background(Aizuri.well)
+            .background(flow ? Color.primary.opacity(0.027) : Aizuri.well)
             ForEach(rows) { row in
                 Rectangle().fill(Aizuri.rule).frame(height: 0.8)
                     .padding(.leading, row.id == rows.first?.id ? 0 : 64)
@@ -483,7 +523,12 @@ private struct ConnectorList: View {
             }
         }
         .clipShape(face)
-        .printSurface(Aizuri.field)
+        .background {
+            if flow {
+                face.fill(opaque ? Aizuri.field : scheme == .dark ? Color.white.opacity(0.026) : .white)
+                    .overlay { face.strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.8) }
+            } else { Color.clear.printSurface(Aizuri.field) }
+        }
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: rows.map(\.id))
     }
 }
@@ -567,6 +612,7 @@ private struct ConnectorLine: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint(app.t("查看详情和指南", "View details and guides"))
+            .accessibilityIdentifier("connectors.open." + item.id)
             Button {
                 if item.connected && !item.readOnlyArchive {choosingTiming=true} else {open()}
             } label: {
@@ -615,7 +661,7 @@ private struct ConnectorLine: View {
             }.buttonStyle(.plain).accessibilityHidden(true)
         }
         .padding(.trailing, 18)
-        .background(hovered ? Aizuri.well : Color.clear)
+        .background(hovered ? (app.visualStyle == .flow ? Color.primary.opacity(0.043) : Aizuri.well) : Color.clear)
         .onHover { hovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovered)
         .contextMenu {
@@ -630,28 +676,31 @@ private struct ConnectorLine: View {
 }
 
 struct ConnectorTile: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     @EnvironmentObject private var app: OddotStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     let item: ConnectorInfo
     let open: () -> Void
     var body: some View {
-        let face = RoundedRectangle(cornerRadius: Aizuri.radius, style: .continuous)
+        let flow = app.visualStyle == .flow
+        let face = RoundedRectangle(cornerRadius: flow ? 20 : Aizuri.radius, style: .continuous)
         Button(action: open) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
-                    ConnectorLogo(id: item.id, size: 34)
+                    ConnectorLogo(id: item.id, size: flow ? 38 : 34)
                     if item.thirdParty {ThirdPartyMark()}
                     Spacer()
                     Image(systemName: "plus").font(.system(size: 13, weight: .medium))
                         .foregroundStyle(app.accent).frame(width: 26, height: 26).background(
-                            hovered ? Aizuri.selected : Aizuri.well, in: .rect(cornerRadius: 5))
+                            flow ? app.accent.opacity(0.095) : hovered ? Aizuri.selected : Aizuri.well, in: .rect(cornerRadius: flow ? 13 : 5))
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.title(app.english)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                         .minimumScaleFactor(0.80)
                     Text(item.scope(app.english)).font(.system(size: 12.5)).foregroundStyle(Aizuri.secondary)
-                        .lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading).minimumScaleFactor(0.90)
+                        .lineLimit(flow ? 1 : 2, reservesSpace: true).multilineTextAlignment(.leading).minimumScaleFactor(0.90)
                 }
                 HStack(spacing: 5) {
                     Image(systemName: "book")
@@ -659,9 +708,21 @@ struct ConnectorTile: View {
                     Spacer()
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
                 }.font(.system(size: 12, weight: .medium)).foregroundStyle(hovered ? app.accent : Aizuri.secondary)
-                    .padding(.top, 7).overlay(alignment: .top) { Rectangle().fill(Aizuri.rule).frame(height: 1) }
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .printSurface(hovered ? Aizuri.surface : Aizuri.field, focused: hovered)
+                    .padding(.top, flow ? 0 : 7).overlay(alignment: .top) {
+                        if !flow { Rectangle().fill(Aizuri.rule).frame(height: 1) }
+                    }
+            }.padding(flow ? 16 : 14).frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    if flow {
+                        if opaque { face.fill(Aizuri.field) }
+                        else {
+                            face.fill(Color.white.opacity(scheme == .dark ? 0.03 : 0.65))
+                            face.fill(.regularMaterial)
+                        }
+                        face.strokeBorder(hovered ? app.accent.opacity(0.45) : Color.primary.opacity(0.07))
+                    } else { Color.clear.printSurface(hovered ? Aizuri.surface : Aizuri.field, focused: hovered) }
+                }
+                .shadow(color: .black.opacity(flow && !opaque ? (hovered ? 0.06 : 0.022) : 0), radius: 6, y: 3)
                 .contentShape(face)
         }.buttonStyle(.plain)
             .onHover { hovered = $0 }
@@ -678,8 +739,10 @@ struct ConnectorPanel: View {
     @ObservedObject private var hub = ConnectorHub.shared
     @Environment(\.dismiss) private var dismiss
     @State private var agent = false
-    init(id: String, agent: Bool = false) {
+    private let manageServers: (() -> Void)?
+    init(id: String, agent: Bool = false, manageServers: (() -> Void)? = nil) {
         self.instanceID = id
+        self.manageServers = manageServers
         _agent = State(initialValue: agent)
     }
     @State private var raw = false
@@ -1105,7 +1168,8 @@ struct ConnectorPanel: View {
                 connectionStatus
                 warnings
                 if id == "codex-remote" {
-                    RemoteCodexConnectorCard(servers: item.remoteCodexServers)
+                    RemoteCodexConnectorCard(servers: item.remoteCodexServers,
+                                             manageServers: manageServers ?? { app.openRemoteServerSettings() })
                 }
                 if id == RecordingSync.pulseID {
                     WatchSyncSettingsCard(inConnectorPanel: true)
@@ -1159,7 +1223,7 @@ struct ConnectorPanel: View {
                 .frame(minHeight: 32)
                 .padding(.horizontal, 24).padding(.vertical, 16)
         }.sheetBounds(width: 720, height: 660).sheetTint(Aizuri.jade)
-            .tint(app.accent)
+            .tint(app.visualStyle.nativeTint(app.accent))
             .onExitCommand { dismiss() }
             .onReceive(app.tour.$step) { step in
                 if id == "codex" { guideAnchor = step }

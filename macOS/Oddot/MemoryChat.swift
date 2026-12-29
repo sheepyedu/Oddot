@@ -266,7 +266,7 @@ private struct MemoryChatPanel: View {
         }
         .onAppear {if !enlarged {session.refreshSuggestion()}}
         .padding(.horizontal, enlarged ? 22 : 15).padding(.vertical, enlarged ? 20 : 13)
-        .printSurface(Aizuri.well, focused: focus)
+        .assistantPanel(accent: app.accent, focused: focus)
         .sheet(isPresented: $large) {
             MemoryChatPanel(session: session, enlarged: true).frame(
                 minWidth: 620, idealWidth: 810, minHeight: 420, idealHeight: 565).sheetTint(app.accent)
@@ -389,7 +389,10 @@ private struct MemoryChatPanel: View {
                     session.cancel()
                 } label: {
                     Image(systemName: "stop.fill").frame(width: 30, height: 30)
-                }.buttonStyle(.plain).background(Aizuri.selected, in: .rect(cornerRadius: 6)).help(t("停止", "Stop"))
+                }.buttonStyle(.plain).background {
+                            if app.visualStyle == .flow { Circle().fill(.quaternary) }
+                            else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.selected) }
+                        }.help(t("停止", "Stop"))
             } else {
                 if !draft.wrappedValue.isEmpty {
                     Button {
@@ -404,8 +407,11 @@ private struct MemoryChatPanel: View {
                     submit()
                 } label: {
                     Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold))
-                        .frame(width: 30, height: 30).foregroundStyle(Aizuri.onAction)
-                        .background(Aizuri.action, in: .rect(cornerRadius: 6))
+                        .frame(width: 30, height: 30).foregroundStyle(app.visualStyle == .flow ? Color.white : Aizuri.onAction)
+                        .background {
+                            if app.visualStyle == .flow { Circle().fill(app.visualStyle.nativeTint(app.accent).gradient) }
+                            else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.action) }
+                        }
                 }.buttonStyle(.plain).disabled(
                     session.blocked || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
@@ -413,7 +419,10 @@ private struct MemoryChatPanel: View {
             }
         }
         .padding(.leading, 13).padding(.trailing, 6).padding(.vertical, 5)
-        .background(Aizuri.surface, in: .rect(cornerRadius: 7))
+        .background {
+            if app.visualStyle == .flow { RoundedRectangle(cornerRadius: 14).fill(.background.opacity(0.85)) }
+            else { RoundedRectangle(cornerRadius: 7).fill(Aizuri.surface) }
+        }
     }
     private func submit() {
         session.send(app: app, memory: memory)
@@ -459,7 +468,7 @@ private struct MemoryChatPanel: View {
                                 Text(verbatim: row.text).textSelection(.enabled).padding(.horizontal, 12).padding(
                                     .vertical, 8
                                 )
-                                .printSurface(Aizuri.field, radius: 8)
+                                .assistantQuestion(style: app.visualStyle, accent: app.accent, radius: 8)
                             }.id(row.id)
                         } else {
                             VStack(alignment: .leading, spacing: 7) {

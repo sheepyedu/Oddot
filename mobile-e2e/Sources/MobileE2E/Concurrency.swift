@@ -172,11 +172,15 @@ import OddotMobileCore
             let work = Task { try await p.mutate("work.launch",launch("Review plan \(i)")) }
             defer { mac.beforeCommit = nil; work.cancel() }
             try await engine.drain()
-            let job = try await need(work.value["session_id"]?.string)
+            let launchReceipt = try await work.value
+            let job = try need(launchReceipt["session_id"]?.string)
+            let turn = try need(launchReceipt["turn_id"]?.string)
             let gate = uid()
             try mac.gate(job,gate)
             let pin = Task { try await p.mutate("memory.organize",["action":"pin","ids":[.string(memo.id.uuidString)]]) }
-            let steer = try await p.mutate("work.steer",["session_id":.string(job),"text":"Check assumptions"])
+            let late = try await p.mutate("work.stop",["session_id":.string(job),"turn_id":.string(uid())])
+            try require(late["status"] == "stale_turn" && db.work[job]?.mobileBool("live") == true)
+            let steer = try await p.mutate("work.steer",["session_id":.string(job),"turn_id":.string(turn),"text":"Check assumptions"])
             let result = try await pin.value
             try require(result["count"] == 1 && steer["accepted"] == true)
             let approval = try await p.mutate("work.answer_gate",["session_id":.string(job),"gate_id":.string(gate),"choice":"approved"])

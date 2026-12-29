@@ -27,7 +27,7 @@ enum OddotMCP {
         "isPrivate defaults to false, independent of memoryDomain. Keep ordinary work progress, tasks, meetings, technical plans, colleagues and partners non-private, even in personal chats or notes. Mark only friends or family, personal or sensitive matters, private conversations, explicitly confidential nonpublic facts, purely personal life or protected sources private. Work excludes private cards. The authorized audio service can read and edit them. Never save passwords or tokens. Set memoryDomain by the facts."
     static let guidance =
         "isPrivate 控制访问范围，独立于 memoryDomain，默认 false。常规工作信息（项目进度、任务、会议、技术方案、一般协作）及工作上的同事与合作方均设为 false，即使来自个人对话或笔记。仅以下情况设为 true：私交朋友与家人、个人隐私（健康、财务、情感、敏感身份、私人私密谈话）、明确未公开的保密信息、纯私人生活记录，以及程序指定的受保护来源。私密卡不对 Work 开放，已获完整记忆授权的录音服务可以查询和更新。不保存密码或令牌，另按事实归属填写 memoryDomain（work、life、mixed）。人物标题只写完整姓名或已知称呼，班级、单位、身份和角色放进字段，不擅自补全未知姓名。"
-    static func restricted(_ source: String) -> Bool { source == "wechat" || source == "wechat-export" }
+    static func restricted(_ source: String) -> Bool { source == "wechat" || source == "wechat-export" || source == "cn-bills" }
     static let writes = ["memory_create", "memory_update", "todo_create", "todo_update"]
     static let id: Object = ["type": "string", "minLength": 1, "description": "Use the ID returned by this session."]
     static let evidence: Object = [
@@ -275,7 +275,7 @@ enum OddotMCP {
         guard denom >= 6 else { return 0 }
         return Double(sa.intersection(sb).count) / Double(denom)
     }
-    static let personalSources: Set<String> = ["wechat-export", "wechat", "just-press-record", "feishu", "messages", "whatsapp"]
+    static let personalSources: Set<String> = ["wechat-export", "wechat", "just-press-record", "feishu", "messages", "whatsapp", "weread", "dida365", "cn-bills"]
     static func sanitizeInternalIDs(_ text: String) -> String {
         var out = text
         let patterns = [

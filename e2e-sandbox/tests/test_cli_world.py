@@ -104,6 +104,16 @@ class WorldChecks(unittest.TestCase):
                 self.assertEqual(
                     history["cursor"], builder.swift(now.replace(hour=now.hour // 2 * 2, minute=0))
                 )
+                if preset == "daily-rich":
+                    inputs = folder.parent
+                    stamp = builder.read_json(inputs / "feishu/status.json")["time"]
+                    revisions = history["importRevisions"]
+                    others = {"feishu", "wecom", "github", "just-press-record", "calendar", "gmail", "notion"}
+                    common = str(builder.swift(datetime.fromisoformat(stamp)))
+                    self.assertEqual(set(revisions), others | {"codex", "codex-remote"})
+                    self.assertEqual({revisions[key] for key in others}, {common})
+                    for key in ("codex", "codex-remote"):
+                        self.assertEqual(revisions[key], str(builder.swift(now) - 22 * 60))
                 if preset == "edge-faults":
                     self.assertEqual(history["lastError"], history["retry"]["code"])
                     self.assertEqual(history["retry"]["next"], builder.swift(now) + 900)

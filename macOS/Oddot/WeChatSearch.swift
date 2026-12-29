@@ -408,7 +408,7 @@ struct WeChatSearch: View {
                 Button(app.t("完成", "Done")) { dismiss() }.buttonStyle(QuietPill(compact: true))
                     .keyboardShortcut(.cancelAction)
             }
-        }.padding(24).frame(width: 590, height: 510).tint(app.accent)
+        }.padding(24).frame(width: 590, height: 510).tint(app.visualStyle.nativeTint(app.accent))
             .onAppear {
                 focused = matches == nil
                 if matches == nil, hub.items.first(where: { $0.id == "wechat" })?.issue == true { cached = true }

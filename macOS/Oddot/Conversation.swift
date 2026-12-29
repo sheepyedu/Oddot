@@ -181,7 +181,7 @@ struct Conversation: View {
         GeometryReader { bounds in
             let size = bounds.size
             let wide = min(715, size.width - 92)
-            let narrow = min(372, max(310, size.width * 0.42))
+            let narrow = app.visualStyle == .flow ? min(328, size.width * 0.39) : min(372, max(310, size.width * 0.42))
             let dreaming = app.firstRunning && app.chatID == nil && !app.composing && !voiceVisible
             let expanded = (app.composing || voiceVisible) && !dreaming
             // Match the center and radius of Aurora's focused ring in the Metal backdrop.
@@ -297,15 +297,34 @@ struct Conversation: View {
                     : hour < 18 ? app.t("下午好", "Good afternoon") : app.t("晚上好", "Good evening")
             let name = app.userName
             let greeting = greet + (name.isEmpty ? "" : (app.english ? ", " : "，") + name)
-            Text(greeting)
-                .font(.system(size: 33, weight: .semibold))
-                .tracking(app.english ? -0.65 : 1.15)
-                .foregroundStyle(Aizuri.ink)
-                .lineLimit(1).minimumScaleFactor(0.68).frame(maxWidth: 410)
+            if app.visualStyle == .flow {
+                Text(greeting)
+                    .font(.system(size: 34, weight: .medium, design: .rounded))
+                    .tracking(app.english ? -0.92 : 1.35)
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: scheme == .dark
+                                ? [.white, Color(red: 0.85, green: 0.84, blue: 1)]
+                                : [Color(red: 0.20, green: 0.23, blue: 0.28), Color(red: 0.32, green: 0.37, blue: 0.44)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                    .lineLimit(1).minimumScaleFactor(0.68).frame(maxWidth: 410)
+                    .shadow(color: .black.opacity(scheme == .dark ? 0.12 : 0), radius: 8, y: 3)
+            } else {
+                Text(greeting)
+                    .font(.system(size: 33, weight: .semibold))
+                    .tracking(app.english ? -0.65 : 1.15)
+                    .foregroundStyle(Aizuri.ink)
+                    .lineLimit(1).minimumScaleFactor(0.68).frame(maxWidth: 410)
+            }
         }.allowsHitTesting(false)
     }
 
-    private var idlePrompt: some View {
+    @ViewBuilder private var idlePrompt: some View {
+        if app.visualStyle == .flow { flowPrompt } else { printPrompt }
+    }
+
+    private var printPrompt: some View {
         let hint = app.t("问问奇异点…", "Ask Oddot…")
         return HStack(spacing: 10) {
             Button(action: begin) {
@@ -335,6 +354,71 @@ struct Conversation: View {
         .printSurface(Aizuri.surface, radius: Aizuri.paneRadius, edge: Aizuri.outline, focused: nearPrompt)
         .contentShape(Rectangle())
         .scaleEffect(nearPrompt && !reduce ? 1.012 : 1)
+        .onHover { nearPrompt = $0 }
+        .animation(reduce ? nil : .smooth(duration: 0.23), value: nearPrompt)
+    }
+
+    private var flowPrompt: some View {
+        let dark = scheme == .dark
+        let hint = app.t("问问奇异点…", "Ask Oddot…")
+        return HStack(spacing: 10) {
+            Button(action: begin) {
+                HStack(spacing: 11) {
+                    Image(systemName: app.draft.isEmpty ? "sparkles" : "square.and.pencil")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [
+                                    dark
+                                        ? Color(red: 0.75, green: 0.93, blue: 1)
+                                        : Color(red: 0.31, green: 0.63, blue: 0.80),
+                                    dark
+                                        ? Color(red: 0.78, green: 0.65, blue: 1)
+                                        : Color(red: 0.37, green: 0.52, blue: 0.75),
+                                ], startPoint: .topLeading, endPoint: .bottomTrailing)
+                        )
+                        .symbolEffect(.bounce, value: nearPrompt)
+                    Text(app.draft.isEmpty ? hint : app.draft)
+                        .font(.system(size: 15.5, weight: .regular))
+                        .foregroundStyle(.primary.opacity(app.draft.isEmpty ? 0.68 : 0.94))
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    Text("⌘ L")
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary).padding(.horizontal, 7).padding(.vertical, 4)
+                        .background(.primary.opacity(0.065), in: .rect(cornerRadius: 7))
+                }
+                .padding(.leading, 19).frame(height: 54).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(app.t("展开输入框", "Expand composer"))
+            .keyboardShortcut(app.section != .oddot || app.activeChat == nil ? nil : KeyboardShortcut("l", modifiers: .command))
+            .accessibilityValue(app.draft.isEmpty ? hint : app.draft)
+            VoiceIdleQuickPill(onToggleVoice: toggleVoice)
+                .disabled(busyHere).padding(.trailing, 10)
+        }
+        .background {
+            Capsule().fill(dark ? Color(white: 0.145).opacity(0.81) : Color.white.opacity(0.80))
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                .white.opacity(dark ? 0.36 : 0.94), .primary.opacity(0.075),
+                                dark
+                                    ? .purple.opacity(nearPrompt ? 0.47 : 0.14)
+                                    : Color(red: 0.52, green: 0.68, blue: 0.82).opacity(nearPrompt ? 0.40 : 0.22),
+                            ], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+        }
+        .contentShape(Capsule())
+        .shadow(
+            color: dark
+                ? .indigo.opacity(nearPrompt ? 0.28 : 0.09)
+                : Color(red: 0.39, green: 0.53, blue: 0.66).opacity(nearPrompt ? 0.18 : 0.08),
+            radius: nearPrompt ? 25 : 17, y: 6
+        )
+        .shadow(color: .black.opacity(dark ? 0.14 : 0.04), radius: 7, y: 2)
+        .scaleEffect(nearPrompt && !reduce ? 1.026 : 1)
         .onHover { nearPrompt = $0 }
         .animation(reduce ? nil : .smooth(duration: 0.23), value: nearPrompt)
     }
@@ -383,7 +467,7 @@ struct Conversation: View {
                                 Image(systemName: "xmark")
                             }
                             .font(.callout).padding(.horizontal, 10).padding(.vertical, 5)
-                            .background((row == nil ? Aizuri.warning : app.accent).opacity(0.12), in: .rect(cornerRadius: 6))
+                            .background((row == nil ? Aizuri.warning : app.accent).opacity(0.12), in: .rect(cornerRadius: app.visualStyle == .flow ? 30 : 6))
                         }.buttonStyle(.plain).help(row.map(OddotStore.context) ?? unavailable)
                             .accessibilityLabel(
                                 app.t("移除附件", "Remove attachment") + " · " + (row?.title ?? unavailable)
@@ -489,7 +573,7 @@ struct Conversation: View {
                     app.cancel()
                 } label: {
                     Image(systemName: "stop.fill").frame(width: 34, height: 34).background(
-                        Aizuri.well, in: .rect(cornerRadius: 7))
+                        app.visualStyle == .flow ? Color.primary.opacity(0.12) : Aizuri.well, in: .rect(cornerRadius: app.visualStyle == .flow ? 22 : 7))
                 }
                 .buttonStyle(.plain).help(app.t("停止", "Stop"))
             } else {
@@ -538,7 +622,7 @@ struct Conversation: View {
                         .foregroundStyle(Aizuri.secondary).padding(.trailing, 9).padding(.top, 8)
                 }
             }
-            .printSurface(Aizuri.surface, radius: Aizuri.paneRadius, edge: Aizuri.outline, focused: focus)
+            .oddotComposer(focused: focus)
             .animation(reduce ? nil : .easeInOut(duration: 0.18), value: focus)
             .padding(.horizontal, 6).padding(.top, 6)
             .onTapGesture { if !isLanding || app.composing || voiceVisible { focus = true } }
@@ -660,7 +744,7 @@ struct Conversation: View {
         if let transcripts, let log, log.archivedAt == nil {
             HomeTranscriptHost(chat: log.id, pool: transcripts, app: app, visible: app.section == .oddot, traits: .init(scheme: scheme, locale: app.locale, phase: transcriptPhase, activity: activity), content: AnyView(
                 transcript.environmentObject(app).environmentObject(memory)
-                    .foregroundStyle(Aizuri.ink).backgroundStyle(Aizuri.field).tint(app.accent)
+                    .foregroundStyle(Aizuri.ink).backgroundStyle(Aizuri.field).tint(app.visualStyle.nativeTint(app.accent))
                     .environment(\.colorScheme, scheme).environment(\.locale,app.locale)
                     .environment(\.scenePhase,transcriptPhase).environment(\.controlActiveState,activity)
             ))
@@ -818,7 +902,7 @@ struct ChatEntryView: View {
                 TranscriptUserText(text:item.text).font(.system(size: 15))
                     .padding(.vertical, 11).padding(.horizontal, 16)
                     .foregroundStyle(Aizuri.ink).lineSpacing(3)
-                    .printSurface(Aizuri.well)
+                    .messageBubble()
                     .frame(maxWidth: 580, alignment: .trailing)
             } else {
                 if let value = item.activity { ChatActivityView(value: value, en: app.english, replyText:item.text).id(value.id) }

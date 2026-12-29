@@ -142,13 +142,14 @@ public struct MobileChat: Codable, Equatable, Sendable, Identifiable {
     public var preview: String?
     public var entryCount: Int?
     public var running: Bool
+    public var turnID: String?
     public var hasMore: Bool
 
     public init(
         id: String = UUID().uuidString, title: String = "", entries: [MobileChatEntry] = [],
         peerGroup: JSONValue? = nil, configuration: JSONValue? = nil, customTitle: String? = nil, pinnedAt: Date? = nil,
         archivedAt: Date? = nil, updated: Date? = nil, preview: String? = nil, entryCount: Int? = nil,
-        running: Bool = false, hasMore: Bool = false
+        running: Bool = false, turnID: String? = nil, hasMore: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -162,6 +163,7 @@ public struct MobileChat: Codable, Equatable, Sendable, Identifiable {
         self.preview = preview
         self.entryCount = entryCount
         self.running = running
+        self.turnID = turnID
         self.hasMore = hasMore
     }
 
@@ -178,6 +180,7 @@ public struct MobileChat: Codable, Equatable, Sendable, Identifiable {
         case preview
         case entryCount = "entry_count"
         case running
+        case turnID = "turn_id"
         case hasMore = "has_more"
     }
 
@@ -195,6 +198,7 @@ public struct MobileChat: Codable, Equatable, Sendable, Identifiable {
         preview = try c.decodeIfPresent(String.self, forKey: .preview)
         entryCount = try c.decodeIfPresent(Int.self, forKey: .entryCount)
         running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
         hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
     }
 }
@@ -374,6 +378,7 @@ public struct MobileMemory: Codable, Equatable, Sendable, Identifiable {
     public var rev: Int
     public var fieldRevs: [String: Int]
     public var frozen: Bool?
+    public var truncated: Bool = false
 
     public init(
         id: String = UUID().uuidString, title: String, body: String = "", category: MobileMemoryCategory,
@@ -462,6 +467,7 @@ public struct MobileMemory: Codable, Equatable, Sendable, Identifiable {
         case rev
         case fieldRevs = "field_revs"
         case frozen
+        case truncated
     }
 
     public init(from decoder: Decoder) throws {
@@ -502,6 +508,7 @@ public struct MobileMemory: Codable, Equatable, Sendable, Identifiable {
         rev = try c.decodeIfPresent(Int.self, forKey: .rev) ?? 0
         fieldRevs = try c.decodeIfPresent([String: Int].self, forKey: .fieldRevs) ?? [:]
         frozen = try c.decodeIfPresent(Bool.self, forKey: .frozen)
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
     }
 }
 
@@ -613,6 +620,7 @@ public struct MobileWorkSession: Codable, Equatable, Sendable, Identifiable {
     public var isRemote: Bool
     public var status: String
     public var live: Bool
+    public var turnID: String?
     public var gates: [MobileWorkGate]
     public var questions: [MobileWorkGate]
     public var lines: [MobileWorkLine]
@@ -628,7 +636,7 @@ public struct MobileWorkSession: Codable, Equatable, Sendable, Identifiable {
     public init(
         id: String = UUID().uuidString, agent: MobileWorkAgent, title: String = "", cwd: String = "",
         access: MobileAccessLevel = .readOnly, hostID: String? = nil, hostName: String? = nil,
-        remoteHost: String? = nil, isRemote: Bool = false, status: String = "idle", live: Bool = false,
+        remoteHost: String? = nil, isRemote: Bool = false, status: String = "idle", live: Bool = false, turnID: String? = nil,
         gates: [MobileWorkGate] = [], questions: [MobileWorkGate] = [], lines: [MobileWorkLine] = [],
         startedAt: Date? = nil, updated: Date? = nil, model: String? = nil, lastSeq: Int? = nil, hasMore: Bool = false, archived: Bool = false,
         liveText: String = "", hasOlder: Bool = false
@@ -644,6 +652,7 @@ public struct MobileWorkSession: Codable, Equatable, Sendable, Identifiable {
         self.isRemote = isRemote
         self.status = status
         self.live = live
+        self.turnID = turnID
         self.gates = gates
         self.questions = questions
         self.lines = lines
@@ -669,6 +678,7 @@ public struct MobileWorkSession: Codable, Equatable, Sendable, Identifiable {
         case isRemote = "is_remote"
         case status
         case live
+        case turnID = "turn_id"
         case gates
         case questions
         case lines
@@ -695,6 +705,7 @@ public struct MobileWorkSession: Codable, Equatable, Sendable, Identifiable {
         isRemote = try c.decodeIfPresent(Bool.self, forKey: .isRemote) ?? false
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "idle"
         live = try c.decodeIfPresent(Bool.self, forKey: .live) ?? false
+        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
         gates = try c.decodeIfPresent([MobileWorkGate].self, forKey: .gates) ?? []
         questions = try c.decodeIfPresent([MobileWorkGate].self, forKey: .questions) ?? []
         lines = try c.decodeIfPresent([MobileWorkLine].self, forKey: .lines) ?? []
@@ -1017,6 +1028,14 @@ public struct MobilePreferences: Codable, Equatable, Sendable {
 }
 
 public struct SyncSnapshot: Codable, Equatable, Sendable {
+    /// Older hosts did not advertise engine names. Preserve the user's
+    /// preference there and when switching back from a local-only host.
+    public func voiceEngine(preferred: String) -> VoiceEngine {
+        if capabilities.contains("voice.local") && !capabilities.contains("voice.codex") { return .local }
+        if capabilities.contains("voice.codex") && !capabilities.contains("voice.local") { return .codex }
+        return VoiceEngine(rawValue: preferred) ?? .codex
+    }
+
     public var syncCursor: Int
     public var chats: [MobileChat]
     public var todos: [MobileTodo]

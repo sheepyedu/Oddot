@@ -309,7 +309,8 @@ extension WorkSession {
             }
             if action == "send", let sibling = group.workers[relative.id], let rpc = sibling.live,
                 !text.isEmpty, text.utf8.count <= 8192,
-                rpc.control(rpc.snapshot.root, body: "[Peer \(job?.id.uuidString ?? "")] " + text)
+                let root = rpc.snapshot.primary, let turn = root.turn,
+                await rpc.control(root.id, turn: turn, body: "[Peer \(job?.id.uuidString ?? "")] " + text)
             {
                 return "submitted"
             }

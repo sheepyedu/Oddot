@@ -132,7 +132,7 @@ struct MobileSettingsView: View {
                 }
             }.padding(3).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .foregroundStyle(Aizuri.ink).tint(app.accent)
+        .foregroundStyle(Aizuri.ink).tint(app.visualStyle.nativeTint(app.accent))
         .onAppear {
             address = store.relayURL
             token = store.accessToken
@@ -391,7 +391,7 @@ struct MobileSettingsView: View {
                 Text(app.t("只读", "Read only")).tag(MobileAccess.restricted)
                 Text(app.t("工作区写入", "Workspace write")).tag(MobileAccess.workspace)
                 Text(app.t("完全访问", "Full access")).tag(MobileAccess.full)
-            }.pickerStyle(.segmented).tint(app.accent)
+            }.pickerStyle(.segmented).tint(app.visualStyle.nativeTint(app.accent))
             // Older paired clients can still have a grant. Only offer to revoke it.
             if device.allowPrivateMemory {
                 Button(app.t("撤销旧版私密记忆权限", "Revoke legacy private memory access"), systemImage: "lock") {

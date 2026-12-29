@@ -175,7 +175,7 @@ struct DeskSurface: View {
         // otherwise add their ideal heights to the NSHostingView minimum.
         GeometryReader { bounds in
             ZStack {
-                DeskBackground()
+                DeskBackground(accent: app.accent, systemTone: app.tone == .system)
                 HStack(spacing: 0) {
                     let currentWidth = min(max(204,railWidth),railLimit(bounds.size.width))
                     Rail().disabled(app.collapsed)
@@ -238,7 +238,7 @@ struct DeskSurface: View {
                                     if app.firstDream.map({ $0.stage != .authorized }) == true {
                                         DreamPickHeader(onHome: { app.returnToFirstDream() })
                                     }
-                                    ConnectorsView().tint(app.accent)
+                                    ConnectorsView()
                                 }
                             case .work: WorkView()
                             }
@@ -271,7 +271,7 @@ struct DeskSurface: View {
         .onChange(of: app.chatID) { _,id in if id == nil { transcripts.clear() } }
         .foregroundStyle(Aizuri.colors(for: app.visualStyle).ink)
         .backgroundStyle(Aizuri.colors(for: app.visualStyle).field)
-        .tint(app.accent)
+        .tint(app.visualStyle.nativeTint(app.accent))
         .modifier(TourLayer(app, space:app.tourSpace, ready:app.firstDream != nil))
         .ignoresSafeArea(.container, edges: .top)
         .animation(reduced ? nil : .easeOut(duration: 0.12), value: app.section)
@@ -444,6 +444,7 @@ private struct GlyphPress: ButtonStyle {
 }
 
 struct ToolGlyph: View {
+    @Environment(\.oddotStyle) private var style
     @Environment(\.accessibilityReduceMotion) private var reduce
     let icon: String
     let hint: String
@@ -457,8 +458,9 @@ struct ToolGlyph: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 15, weight: .medium)).frame(width: 30, height: 30).background(
-                Aizuri.selected.opacity(over ? 0.8 : 0), in: .rect(cornerRadius: Aizuri.smallRadius)
-            ).contentShape(Rectangle())
+                (style == .flow ? Color.primary.opacity(over ? 0.07 : 0) : Aizuri.selected.opacity(over ? 0.8 : 0)),
+                in: .rect(cornerRadius: style == .flow ? 15 : Aizuri.smallRadius)
+            ).contentShape(.rect(cornerRadius: style == .flow ? 15 : 0))
         }
         .buttonStyle(GlyphPress()).foregroundStyle(over ? Aizuri.ink : Aizuri.secondary)
         .animation(reduce ? nil : .easeOut(duration:0.11),value:over)
@@ -467,6 +469,9 @@ struct ToolGlyph: View {
 }
 
 struct TopBar: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    private var flow: Bool { app.visualStyle == .flow }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var settingsHint: String {
         let label = app.t("外观与设置", "Appearance & settings")
@@ -528,12 +533,13 @@ struct TopBar: View {
                                 Text(mode.name(app.english))
                             }
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(mode == app.mode ? Aizuri.onAction : Aizuri.secondary)
+                            .foregroundStyle(flow ? (mode == app.mode ? Color.primary : Color.secondary) : (mode == app.mode ? Aizuri.onAction : Aizuri.secondary))
                             .padding(.horizontal, app.english ? 10 : 13).frame(height: 30)
                             .background {
                                 if mode == app.mode {
-                                    RoundedRectangle(cornerRadius: Aizuri.smallRadius, style: .continuous)
-                                        .fill(Aizuri.action)
+                                    RoundedRectangle(cornerRadius: flow ? 15 : Aizuri.smallRadius, style: .continuous)
+                                        .fill(flow ? (scheme == .dark ? Color.white.opacity(0.13) : Color.white.opacity(0.95)) : Aizuri.action)
+                                        .shadow(color: Color.black.opacity(flow ? 0.09 : 0), radius: 3, y: 1)
                                         .matchedGeometryEffect(id: "mode", in: current)
                                 }
                             }.contentShape(Rectangle())
@@ -544,7 +550,14 @@ struct TopBar: View {
                         .tourTarget(.todos, when:mode == .tasks)
                     }
                 }.padding(3)
-                    .printSurface(Aizuri.field, radius: 9)
+                    .background {
+                        if flow {
+                            if app.mode == .chat && app.activeChat == nil && !opaque {
+                                Capsule().fill(.regularMaterial).overlay(Capsule().fill(Color.primary.opacity(0.022)))
+                            } else { Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.05 : 0.045)) }
+                        } else { Color.clear.printSurface(Aizuri.field, radius: 9) }
+                    }
+                    .overlay { if flow { Capsule().strokeBorder(Color.primary.opacity(0.045)).allowsHitTesting(false) } }
                     .animation(reduceMotion ? nil : .snappy(duration: 0.23, extraBounce: 0.025), value: app.mode)
             }
         }.padding(.horizontal, 28).frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -336,7 +336,7 @@ def _validate_codex_dir(value):
     return text
 
 
-def remote_codex(cfg, *, probe=False, hosts=None, sync_state=None, cached=None):
+def remote_codex(cfg, *, probe=False, hosts=None, sync_state=None, cached=None, previous_root=None):
     merged = _resolve_remote_profile(cfg, hosts)
     host = merged.get("host") or merged.get("ssh_host")
     if not host or not isinstance(host, str):
@@ -388,6 +388,20 @@ def remote_codex(cfg, *, probe=False, hosts=None, sync_state=None, cached=None):
 
     action = "scan" if probe else "sync"
     request = {"action": action, "codex_dir": codex_dir}
+    if previous_root is not None:
+        # A changed root must never inherit the old cursor, hashes or file references.
+        if state or cached or prior_resolved_dir or prior_binding or prior_since_ms is not None:
+            raise ReaderError("mismatch")
+        if not isinstance(previous_root, dict) or not re.fullmatch(
+            r"[0-9a-f]{64}", str(previous_root.get("identity", ""))
+        ):
+            raise ReaderError("account_changed")
+        request["previous_root"] = {
+            "action": "scan",
+            "codex_dir": _validate_codex_dir(previous_root.get("codex_dir")),
+            "resolved_dir": previous_root.get("resolved_dir"),
+            "identity": previous_root["identity"],
+        }
     if isinstance(prior_resolved_dir, str) and prior_resolved_dir:
         request["resolved_dir"] = prior_resolved_dir
     if isinstance(prior_binding, str) and prior_binding:
@@ -404,7 +418,18 @@ def remote_codex(cfg, *, probe=False, hosts=None, sync_state=None, cached=None):
         + repr(json.dumps(request))
         + ")\n"
         + """try:
-    print(json.dumps(run(request)))
+    previous = request.pop("previous_root", None)
+    if previous:
+        # Match sources.fingerprint and the desktop account identity before touching the new directory.
+        expected = previous.pop("identity")
+        binding = run(previous)["binding"]
+        prior = digest(json.dumps(["codex-remote", binding], ensure_ascii=False))
+        if digest("codex-remote\\x00" + prior) != expected:
+            raise ValueError("account_changed")
+    result = run(request)
+    if previous:
+        result["previous_identity"] = prior
+    print(json.dumps(result))
 except Exception as exc:
     code=str(exc)
     print(json.dumps({"error":code if re.fullmatch("[a-z_]+",code) else "remote_reader_failed"}))
@@ -437,6 +462,10 @@ except Exception as exc:
     data = json.loads(result.stdout.decode("utf-8"))
     if "error" in data:
         raise ReaderError(data["error"])
+    if previous_root is not None:
+        prior = data.get("previous_identity")
+        if not isinstance(prior, str) or codex_reader.digest("codex-remote\0" + prior) != previous_root["identity"]:
+            raise ReaderError("account_changed")
     last_ok = datetime.now(UTC).isoformat(timespec="microseconds")
     server_id = _sanitize_server_id(
         merged.get("serverId") or merged.get("server_id") or host,
@@ -507,6 +536,8 @@ except Exception as exc:
         "threads": len(threads),
         "files": len(data.get("files") or []),
     }
+    if previous_root is not None:
+        extra_done["previous_identity"] = prior
     if not probe:
         extra_done["sync_state"] = next_state
     if probe:
@@ -1723,6 +1754,7 @@ def execute(req, emit):
             hosts=req.get("hosts"),
             sync_state=req.get("sync_state"),
             cached=req.get("cached"),
+            previous_root=req.get("previous_root"),
         )
     elif kind == "apple-weather":
         rows = map(from_tuple, extra.weather_city(cfg["city"]))

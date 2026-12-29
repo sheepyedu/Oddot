@@ -329,14 +329,22 @@ private struct MobileCheckFailure: Error { let reason: String }
                   "ordered contiguous delta page")
         let stream = try await phone.request("work.stream", ["session_id": job, "direction": "hydrate", "limit": 1])
         try check((stream["lines"] as? [MobileJSON])?.first?.mobileString("text") == "Test work", "Work hydration")
-        _ = try await phone.request("work.steer", ["session_id": job, "text": "Guidance"], opID: UUID().uuidString)
+        guard let turn = backend.work[job]?.mobileString("turn_id") else { throw MobileError.not_found }
+        for op in ["work.stop", "work.steer"] {
+            let unbound = try await phone.request(op, ["session_id": job, "text": "Unbound"], opID: UUID().uuidString)
+            try check(unbound.mobileString("status") == "stale_turn", "legacy Work command never targets a new turn")
+            let late = try await phone.request(op, ["session_id": job, "turn_id": UUID().uuidString, "text": "Old"], opID: UUID().uuidString)
+            try check(late.mobileString("status") == "stale_turn" && backend.work[job]?.mobileBool("live") == true &&
+                      backend.lines[job]?.count == 1, "Work ignores a previous turn's " + op)
+        }
+        _ = try await phone.request("work.steer", ["session_id": job, "turn_id": turn, "text": "Guidance"], opID: UUID().uuidString)
         let after = try await phone.request("work.stream", ["session_id": job, "direction": "after", "seq": 1])
         let older = try await phone.request("work.stream", ["session_id": job, "direction": "older", "seq": 2])
         try check((after["lines"] as? [MobileJSON])?.first?.mobileInt("seq") == 2 &&
             (older["lines"] as? [MobileJSON])?.first?.mobileInt("seq") == 1, "Work exclusive older and after boundaries")
         backend.work[job]?["gates"] = [["id": "gate"]]
         let gate = try await phone.request("work.answer_gate", ["session_id": job, "gate_id": "gate", "choice": "allow"], opID: UUID().uuidString)
-        _ = try await phone.request("work.stop", ["session_id": job])
+        _ = try await phone.request("work.stop", ["session_id": job, "turn_id": turn])
         try check(gate.mobileBool("accepted") == true && backend.work[job]?.mobileBool("live") == false, "answer gate and stop work")
         let chatID = UUID().uuidString
         let question = try await phone.request("chat.send", ["new_chat": true, "text": "Question"], opID: chatID)
@@ -346,6 +354,7 @@ private struct MobileCheckFailure: Error { let reason: String }
         let entries = try await phone.request("chat.get", ["chat_id": chat, "limit": 1])
         try check((entries["entries"] as? [MobileJSON])?.count == 1 &&
             phone.events.contains { $0.mobileString("op") == "chat.done" }, "chat pagination and streaming events")
+        try await guidance(phone, backend, gateway, chatID: chatID, chat: chat)
         backend.dream.messages.append(.init(id: "dream", at: Date(), kind: "question", title: "Test", text: "Q", refs: [], replay: false))
         let digest = try await phone.request("dream.status")
         _ = try await phone.request("dream.action", ["item_id": "dream", "decision": "accept"], opID: UUID().uuidString)
@@ -387,6 +396,54 @@ private struct MobileCheckFailure: Error { let reason: String }
         try freshness.refresh()
         try check((changes.last?.body["completed_todos"] as? [MobileJSON])?.isEmpty == true,
                   "undo also refreshes the daily review")
+    }
+
+    private static func guidance(_ phone: MobileCheckClient, _ backend: MobileTestBackend,
+                                 _ gateway: MobileGateway, chatID: String, chat: String) async throws {
+        guard let id = UUID(uuidString: chat) else { throw MobileError.not_found }
+        let current = UUID()
+        backend.chatTurns[id] = current
+        let active = try await phone.request("chat.get", ["chat_id": chat])
+        try check(active.mobileString("turn_id") == current.uuidString, "chat publishes active turn")
+        for op in ["chat.stop", "chat.steer"] {
+            for token in [nil, UUID().uuidString] {
+                var body: MobileJSON = ["chat_id": chat, "text": "old"]
+                body["turn_id"] = token
+                let late = try await phone.request(op, body, opID: UUID().uuidString)
+                try check(late.mobileString("status") == "stale_turn" && backend.chatTurns[id] == current &&
+                          backend.desk.chats[0].entries.count == 1, "late or unbound " + op + " held")
+            }
+        }
+        let guide: MobileJSON = ["chat_id": chat, "turn_id": current.uuidString, "text": "guide"]
+        var calls = 0
+        for (decision, status) in [(false as Bool?, "declined"), (nil, "unconfirmed"), (true, "accepted")] {
+            let before = calls
+            backend.guide = { _, reply in
+                calls += 1
+                Task { try? await Task.sleep(for: .milliseconds(10)); reply(decision); reply(true) }
+                return true
+            }
+            let key = UUID().uuidString
+            let receipt = try await phone.request("chat.steer", guide, opID: key)
+            let duplicate = try await phone.request("chat.steer", guide, opID: key)
+            try check(receipt.mobileString("status") == status && duplicate.mobileBool("deduped") == true &&
+                      duplicate.mobileString("status") == status && calls == before + 1 &&
+                      backend.desk.chats[0].entries.count == (decision == true ? 2 : 1),
+                      "guidance waits for " + status + " and replays the original receipt once")
+        }
+        backend.guide = nil
+        let stop = try await phone.request("chat.stop", ["chat_id": chat, "turn_id": current.uuidString], opID: UUID().uuidString)
+        try check(stop.mobileBool("accepted") == true && backend.chatTurns[id] == nil, "same-turn stop accepted")
+        let validator = gateway.sync.validateHomePolicy
+        defer { gateway.sync.validateHomePolicy = validator }
+        gateway.sync.validateHomePolicy = { _ in throw MobileError.unavailable }
+        let body: MobileJSON = ["new_chat": true, "text": "Question"]
+        let old = try await phone.request("chat.send", body, opID: chatID)
+        let changed = try await phone.request("chat.send", ["new_chat": true, "text": "Other"], opID: chatID)
+        let fresh = try await phone.request("chat.send", body, opID: UUID().uuidString)
+        try check(old.mobileBool("deduped") == true && old.mobileString("chat_id") == chat &&
+                  changed.mobileString("error") == "invalid_op_id" && fresh.mobileString("error") == "unavailable" &&
+                  backend.desk.chats.count == 1, "prior receipt survives unavailable route, changed body and new calls rejected")
     }
 
     private static func privacy(_ phone: MobileCheckClient, _ backend: MobileTestBackend,
@@ -438,6 +495,21 @@ private struct MobileCheckFailure: Error { let reason: String }
         try gateway.store.policy(deviceID: phone.id, maxAccess: .restricted, allowPrivateMemory: false)
         let locked = try await phone.request("memory.list", ["include_private": true])
         try check(locked.mobileString("error") == "private_locked", "revoking legacy device access invalidates an existing private memory lease")
+        let deniedChunk = try await phone.request("memory.get", ["memory_id": privateRow.id.uuidString, "rev": 1])
+        try check(deniedChunk.mobileString("error") == "private_locked" && deniedChunk["chunk"] == nil,
+                  "memory detail enforces privacy before returning any chunk")
+        let visible = MemoryRecord(title: "Visibility", body: "Base", category: .life)
+        backend.memories.append(visible)
+        try gateway.sync.refresh()
+        let position = backend.memories.count - 1
+        for flag in [true, false] {
+            backend.memories[position].isPrivate = flag
+            try gateway.sync.refresh()
+        }
+        let roundTrip = try await phone.request("memory.update", ["memory_id": visible.id.uuidString,
+            "patch": ["body": "Old draft"]], opID: UUID().uuidString, base: 1)
+        try check(roundTrip.mobileBool("conflict") == true && roundTrip["conflicting_fields"] as? [String] == ["body"] &&
+                  backend.memories[position].body == "Base", "visibility round trip blocks an old draft")
         let files = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("mobile"), includingPropertiesForKeys: nil)
         let bytes = try files.map { try Data(contentsOf: $0) }
         try check(!bytes.contains { $0.range(of: Data(canary.utf8)) != nil }, "no private plaintext in sync files")
@@ -516,6 +588,19 @@ private struct MobileCheckFailure: Error { let reason: String }
         let rows = try await client.request(op: "memory.list", body: ["include_private": true])
         try check(rows.body["memories"]?.array?.count == 2 && rows.body["never_cache"]?.bool == true,
                   "legacy private-access challenge interoperates with iOS Core")
+        let huge = String(repeating: "中🙂", count: 80_000)
+        let big = MemoryRecord(title: "Oversize", body: huge, category: .knowledge)
+        backend.memories.insert(big, at: 0)
+        try await engine.rehydrate()
+        guard let summary = engine.snapshot.memories.first, summary.truncated else { throw MobileError.malformed }
+        let full = try await engine.memoryDetail(summary)
+        try check(full.body == huge && full.fields == big.fields && engine.snapshot.memories.count == 2 &&
+                  engine.snapshot.memories.last?.title == "Public", "oversized row preview, complete chunked detail and later records")
+        backend.memories[0].body += "!"
+        try await engine.synchronize()
+        let outdated = try? await engine.memoryDetail(summary)
+        try check(outdated == nil && engine.snapshot.memories.first?.truncated == true &&
+                  engine.snapshot.memories.first?.rev == 2, "oversized delta remains bounded and old detail revision is rejected")
         await client.disconnect()
         try await client.connect()
         let key = try await client.pushKey().withUnsafeBytes { Data($0) }
@@ -557,6 +642,15 @@ private struct MobileCheckFailure: Error { let reason: String }
         try check(memory.save(row), "live MemoryStore external edit")
         let conflict = try await rpc("memory.update", ["memory_id": row.id.uuidString, "patch": ["body": "Other"]], base: 1)
         try check(conflict.mobileBool("conflict") == true && memory.records.first?.body == "Local writer", "live MemoryStore conflict preserves the disk version")
+        let beforeVisibility = try await rpc("sync.snapshot", [:])
+        let base = (beforeVisibility["memories"] as? [MobileJSON])?.first?.mobileInt("rev") ?? 0
+        row.isPrivate = true
+        try check(memory.save(row), "live MemoryStore hides a record between gateway ticks")
+        row.isPrivate = false
+        try check(memory.save(row), "live MemoryStore restores the record before the next tick")
+        let staleBody = try await rpc("memory.update", ["memory_id": row.id.uuidString, "patch": ["body": "from phone"]], base: base)
+        try check(staleBody.mobileBool("conflict") == true && memory.records.first?.body == "Local writer",
+                  "rapid visibility change conflicts even without an intermediate sync")
         let person = try await rpc("memory.create", ["category": "people", "title": "Person", "people_group": "family"])
         guard let personID = person.mobileString("memory_id") else { throw MobileError.not_found }
         let snapshot = try await rpc("sync.snapshot", [:])

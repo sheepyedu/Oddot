@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -205,6 +206,55 @@ class Readers(unittest.TestCase):
     def test_codex_invalid_host(self):
         with self.assertRaisesRegex(ValueError, "invalid_host"):
             self.collect("codex-remote", host="bad host")
+
+    def test_remote_root_verification_precedes_read(self):
+        # Exercise the exact SSH stdin wrapper against an in-memory Unix reader double.
+        reader = self.write("reader.py", """
+import hashlib, json, re
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+calls = []
+def run(request):
+    calls.append(request["codex_dir"])
+    if calls == ["/old"]:
+        assert request["action"] == "scan" and request["resolved_dir"] == "/old"
+        return {"binding": "old-binding"}
+    assert calls == ["/old", "/new"]
+    assert set(request) == {"action", "codex_dir"}
+    return {"binding": "new-binding", "resolved_dir": "/new", "threads": [], "files": []}
+""")
+        local = subprocess.run
+
+        def transport(command, **kwargs):
+            self.assertIn("-oStrictHostKeyChecking=yes", command)
+            return local([sys.executable, "-I", "-B", "-"], **kwargs)
+
+        old = s.fingerprint("codex-remote", "old-binding")
+        prior = {
+            "codex_dir": "/old", "resolved_dir": "/old",
+            "identity": s.codex_reader.digest("codex-remote\0" + old),
+        }
+        config = {"host": "test.invalid", "remote": "/new"}
+        with (
+            patch.object(s.codex_reader, "__file__", str(reader)),
+            patch.object(s.shutil, "which", return_value="ssh"),
+            patch.object(s.subprocess, "run", side_effect=transport) as ssh,
+        ):
+            for probe in (False, True):
+                result = []
+                s.execute({"source": "codex-remote", "config": config, "probe": probe,
+                           "previous_root": prior}, result.append)
+                self.assertEqual(result[-1]["previous_identity"], old)
+                self.assertEqual(result[-1]["resolved_dir"], "/new")
+                self.assertEqual("sync_state" in result[-1], not probe)
+            # If the old identity no longer matches, /new must never be read.
+            reader.write_text(reader.read_text().replace('assert calls == ["/old", "/new"]',
+                                                        'raise ValueError("unexpected_read")'))
+            with self.assertRaisesRegex(s.ReaderError, "account_changed"):
+                s.remote_codex(config, previous_root={**prior, "identity": "0" * 64})
+            with self.assertRaisesRegex(s.ReaderError, "mismatch"):
+                s.remote_codex(config, previous_root=prior, cached=["stale/0"])
+            self.assertEqual(ssh.call_count, 3)
 
     def test_claude(self):
         first = {

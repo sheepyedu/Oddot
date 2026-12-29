@@ -729,7 +729,19 @@ struct SavedMac: Codable, Identifiable, Equatable {
     }
 
     @discardableResult
-    func submit(_ op: String, _ body: MobileBody, rev: Int? = nil, risk: Bool = false) -> String? {
+    func submit(_ op: String, _ body: MobileBody, rev: Int? = nil, risk: Bool = false, turnID: String? = nil) -> String? {
+        var body = body
+        if ["chat.stop", "chat.steer", "work.stop", "work.steer"].contains(op) {
+            guard let turnID else {
+                notify(t("电脑未提供本轮标识，请刷新或更新电脑端。", "Turn unavailable. Refresh or update the computer app."))
+                return nil
+            }
+            guard turnID == (op.hasPrefix("chat.") ? activeChat?.turnID : activeWork?.turnID) else {
+                notify(t("回合已变更，请核对后再操作。", "The turn changed. Review the conversation and try again."))
+                return nil
+            }
+            body["turn_id"] = .string(turnID)
+        }
         do {
             let id = try queue.enqueue(op: op, body: body, baseRev: rev, highRisk: risk)
             haptic()
@@ -751,6 +763,8 @@ struct SavedMac: Codable, Identifiable, Equatable {
             guard session == epoch else { return }
             lastFailure = nil
             lastSync = Date()
+            if engine.pending.contains(where: { $0.targetsTurn && $0.status == .needsConfirmation &&
+                before.contains($0) == false }), panel == nil { panel = .held }
             let sent = before.filter { item in !engine.pending.contains { $0.id == item.id } }
             if demo {
                 for item in sent { try applyDemo(item) }
@@ -779,7 +793,7 @@ struct SavedMac: Codable, Identifiable, Equatable {
                     agent: MobileWorkAgent(rawValue: body["agent"]?.string ?? "") ?? .codex,
                     title: prompt, cwd: body["cwd"]?.string ?? "",
                     access: MobileAccessLevel(rawValue: body["access"]?.string ?? "") ?? .readOnly,
-                    status: "running", live: true, lines: [.init(seq: 1, text: prompt, mine: true, sentAt: Date())],
+                    status: "running", live: true, turnID: UUID().uuidString, lines: [.init(seq: 1, text: prompt, mine: true, sentAt: Date())],
                     startedAt: Date(), updated: Date(),
                     liveText: t("正在分析任务…", "Analyzing task…")), at: 0)
         } else if let index = snapshot.workSessions.firstIndex(where: { $0.id == body["session_id"]?.string }) {
@@ -860,17 +874,23 @@ struct SavedMac: Codable, Identifiable, Equatable {
         lastFailure = nil
     }
 
-    func sendChat() {
+    func sendChat(displayed: MobileChat?) {
+        guard displayed?.id == activeChat?.id, displayed?.running == activeChat?.running else {
+            notify(t("会话已变化，请核对后再发送。", "The conversation changed. Review before sending."))
+            return
+        }
         let text = draft.clean
         guard !text.isEmpty else { return }
-        if let selectedChat, held.contains(where: { $0.id == selectedChat || $0.body["chat_id"]?.string == selectedChat }) {
+        if let selectedChat, held.contains(where: {
+            queue.canConfirm($0) && ($0.id == selectedChat || $0.body["chat_id"]?.string == selectedChat)
+        }) {
             panel = .held
             return
         }
         var body: MobileBody = ["text": .string(text), "scope": "selected", "attachments": []]
         if let id = selectedChat { body["chat_id"] = .string(id) } else { body["new_chat"] = true }
         let op = activeChat?.running == true ? "chat.steer" : "chat.send"
-        if let id = submit(op, body, risk: true) {
+        if let id = submit(op, body, risk: true, turnID: displayed?.turnID) {
             selectedChat = selectedChat ?? id
             draft = ""
         }

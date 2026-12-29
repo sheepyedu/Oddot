@@ -55,7 +55,11 @@ struct DreamButton: View {
                         .font(.system(size: 12)).frame(width: 34, height: 34).contentShape(Rectangle())
                 }.accessibilityIdentifier("dream.quickAction").accessibilityLabel(hint).help(hint)
             }
-        }.buttonStyle(.plain).foregroundStyle(app.accent).printSurface(Aizuri.well, radius: 7)
+        }.buttonStyle(.plain).foregroundStyle(app.accent)
+            .background {
+                if app.visualStyle == .flow { RoundedRectangle(cornerRadius: 12).fill(app.accent.opacity(0.11)) }
+                else { Color.clear.printSurface(Aizuri.well, radius: 7) }
+            }
     }
 }
 

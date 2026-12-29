@@ -55,6 +55,7 @@ extension WorkAgent {
 }
 
 struct WorkBadge: View {
+    @Environment(\.oddotStyle) private var style
     let agent: WorkAgent
     let size: CGFloat
     @Environment(\.colorScheme) private var scheme
@@ -62,24 +63,29 @@ struct WorkBadge: View {
     var body: some View {
         Group {
             if let image = WorkArtwork.image(agent, dark: scheme == .dark) {
-                Image(nsImage: image).renderingMode(.original).resizable().interpolation(.high).saturation(0.55)
+                Image(nsImage: image).renderingMode(.original).resizable().interpolation(.high).saturation(style == .flow ? 1 : 0.55)
             } else if agent == .codex {
                 ZStack {
                     RoundedRectangle(cornerRadius: size * 0.2, style: .continuous)
-                        .fill(Aizuri.field)
+                        .fill(style == .flow ? (scheme == .dark ? Color(white: 0.23) : .white) : Aizuri.field)
                     Image(systemName: "seal.fill").resizable().scaledToFit()
-                        .foregroundStyle(Aizuri.azurite)
+                        .foregroundStyle(style == .flow
+                            ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.72, green: 0.70, blue: 0.98),
+                                Color(red: 0.32, green: 0.47, blue: 0.93)], startPoint: .top, endPoint: .bottom))
+                            : AnyShapeStyle(Aizuri.azurite))
                         .padding(size * 0.09)
                     Image(systemName: "chevron.right.forwardslash.chevron.left").font(
                         .system(size: size * 0.27, weight: .bold)
-                    ).foregroundStyle(Aizuri.daylight)
+                    ).foregroundStyle(style == .flow ? Color.white : Aizuri.daylight)
                 }.padding(size * 0.08)
             } else {
                 Image(systemName: agent == .dsh ? "water.waves" : agent == .claude ? "sunburst.fill" : "triangle.fill")
                     .font(.system(size: size * 0.43, weight: .semibold))
-                    .foregroundStyle(Aizuri.daylight).frame(width: size * 0.85, height: size * 0.85)
+                    .foregroundStyle(style == .flow ? Color.white : Aizuri.daylight).frame(width: size * 0.85, height: size * 0.85)
                     .background(
-                        agent == .dsh ? Aizuri.indigo : Aizuri.azurite,
+                        style == .flow
+                            ? AnyShapeStyle((agent == .dsh ? Color.blue : agent == .claude ? Color.orange : Color.teal).gradient)
+                            : AnyShapeStyle(agent == .dsh ? Aizuri.indigo : Aizuri.azurite),
                         in: RoundedRectangle(cornerRadius: size * 0.2))
             }
         }.frame(width: size, height: size).accessibilityHidden(true)

@@ -28,7 +28,7 @@ struct ExtraSourcePanel:View {
     @State private var wecomBound=false
     var item:ConnectorInfo {hub.items.first{$0.id==source.id} ?? source.item(hub.root)}
     var working:Bool {refresh.active.contains(source.id) || authorizing}
-    var needsScope:Bool {["ms-teams","slack","wechat-export","wecom"].contains(source.id) || (source.id=="apple-weather" && weatherMode==0)}
+    var needsScope:Bool {["ms-teams","slack","wechat-export","wecom","cn-bills"].contains(source.id) || (source.id=="apple-weather" && weatherMode==0)}
     func t(_ zh:String,_ en:String)->String {app.t(zh,en)}
     var body:some View {
         VStack(alignment:.leading,spacing:13) {
@@ -108,7 +108,7 @@ struct ExtraSourcePanel:View {
             }.sheetControls()
         }.padding(23).sheetBounds(width: 650, height: 645).sheetTint(app.accent)
             .onAppear {
-                scope=source.receipt(hub.root)?.scope ?? (source.id=="google-workspace" ? "drive":"")
+                scope=source.receipt(hub.root)?.scope ?? (source.id=="google-workspace" ? "drive" : source.id=="dida365" ? "dida365.com" : "")
                 if source.id == "wechat-export" {
                     wechatScope = source.receipt(hub.root)?.wechatScope ?? .init()
                 }
@@ -189,7 +189,112 @@ struct ExtraSourcePanel:View {
                 Text(t("只读所选项目，不含聊天正文。扫码将绑定智能机器人，官方工具随请求向企业微信提供调用链进程名。",
                        "Selected scopes only, no chat text. Scanning pairs a bot. The official client reports calling process names to WeCom."))
                     .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+                if wecomConfigured, let days = WeComConnection.authorizationAgeDays(hub.root), days >= 6 {
+                    Label(t("本次授权已满 \(days) 天，企业微信机器人能力约每 7 天需在后台续期或重新扫码。",
+                            "This authorization is \(days) days old. WeCom bot permissions typically expire every 7 days and require renewal or re-scanning."),
+                          systemImage: "clock.badge.exclamationmark")
+                        .font(.caption).foregroundStyle(Aizuri.warning).fixedSize(horizontal:false,vertical:true)
+                }
             }.sheetInset()
+        case "weread":
+            VStack(alignment:.leading,spacing:8){
+                HStack {
+                    Link(t("前往微信读书生成 API Key","Get WeRead API key"),destination:URL(string:"https://weread.qq.com/r/weread-skills")!)
+                    Spacer()
+                }
+                TextField(t("可选参数（留空即可；升级网关版本时可填 version=1.0.8）","Optional scope (leave blank; or set version=1.0.8 if required)"),text:$scope).insetField()
+                Text(t("免费个人账号扫码即可获取 wrk- 密钥，同步书架、划线与想法（不含加密书全文），也可在首页按需确认导入 Markdown 到书架。",
+                       "Scan with a free account to get a wrk- key. Syncs bookshelf, highlights and notes (no DRM book text), and supports confirmed Markdown import."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "dida365":
+            VStack(alignment:.leading,spacing:8){
+                Picker(t("服务域名","Service host"),selection:$scope){
+                    Text("dida365.com").tag("dida365.com")
+                    Text("ticktick.com").tag("ticktick.com")
+                }.pickerStyle(.segmented)
+                Picker("",selection:$oauthMode){
+                    Text(t("浏览器一键授权（推荐）","Browser OAuth")).tag(0)
+                    Text(t("手动粘贴访问令牌","Manual access token")).tag(1)
+                }.labelsHidden().pickerStyle(.segmented)
+                if oauthMode==0 {
+                    TextField("Client ID",text:$clientID).insetField()
+                    SecureField("Client Secret",text:$clientSecret).insetField()
+                    HStack {
+                        Button(t("在浏览器授权","Authorize in browser")){
+                            Task {
+                                authorizing=true; defer{authorizing=false}
+                                do {
+                                    secret=try await source.authorizeOAuth(clientID:clientID.trimmingCharacters(in:.whitespaces),clientSecret:clientSecret.trimmingCharacters(in:.whitespaces),clientJSON:"",scope:scope.isEmpty ? "dida365.com" : scope)
+                                    result=t("已获取授权，请点击「连接并同步」。","Authorization ready. Click Connect and sync.")
+                                } catch {
+                                    result=message((error as? ExtraSource.Failure)?.code)
+                                }
+                            }
+                        }.disabled(clientID.trimmingCharacters(in:.whitespaces).isEmpty)
+                        Spacer()
+                        Link(t("打开开发者后台","Open developer portal"),destination:URL(string:scope=="ticktick.com" ? "https://developer.ticktick.com/manage" : "https://developer.dida365.com/manage")!)
+                    }
+                    Text(t("使用官方 OpenAPI v1 同步所有项目清单、收集箱任务与截止时间。","Syncs projects, inbox tasks and due dates via official OpenAPI v1."))
+                        .font(.caption).foregroundStyle(Aizuri.secondary)
+                }
+            }
+        case "tencent-docs":
+            VStack(alignment:.leading,spacing:8){
+                HStack {
+                    Link(t("前往腾讯文档生成个人 MCP Token","Get Tencent Docs MCP token"),destination:URL(string:"https://docs.qq.com/open/auth/mcp.html")!)
+                    Spacer()
+                }
+                Text(t("直连官方远程 MCP（docs.qq.com），定时同步近期文档索引，并在首页支持按需读写文档、表格、脑图与流程图。",
+                       "Connects directly to the official remote MCP (docs.qq.com) for recent document sync and on-demand home tools."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "amap-maps","caiyun-weather","mcdonalds","variflight","rollinggo-hotel":
+            VStack(alignment:.leading,spacing:8){
+                let portal: (String, String, String) = switch source.id {
+                case "amap-maps": ("前往高德开放平台申请 Web 服务 Key","Open Amap developer console","https://lbs.amap.com")
+                case "caiyun-weather": ("前往彩云开放平台获取 API Key","Open Caiyun developer portal","https://platform.caiyunapp.com")
+                case "mcdonalds": ("前往麦当劳开放平台获取免费 MCP Token","Get free McDonald's MCP token","https://open.mcd.cn/mcp")
+                case "variflight": ("前往飞友 AI 开放平台获取 API Key","Open VariFlight AI portal","https://ai.variflight.com")
+                default: ("前往 RollingGo 开放中心获取免费 API Key","Open RollingGo portal","https://mcp.rollinggo.cn")
+                }
+                HStack {
+                    Link(t(portal.0,portal.1),destination:URL(string:portal.2)!)
+                    Spacer()
+                }
+                Text(source.id=="mcdonalds"
+                     ? t("连接后会校验并缓存官方工具目录；首页查询与领券自动放行，实际建单前将强制弹窗由你确认，付款跳转麦当劳 App 完成。",
+                         "Verifies and caches the official tool catalog. Queries run directly; order creation always requires confirmation and payment completes in the app.")
+                     : source.id=="variflight"
+                     ? t("直连飞常准官方远程 MCP；首页查询默认附加条数与摘要限制以节省体验额度，仅只读查询不支持订票。",
+                         "Connects to the official VariFlight remote MCP with default summary limits to protect quota. Read-only queries only.")
+                     : t("直连官方远程 Streamable HTTP MCP。连接后自动缓存官方工具目录供首页实时按需调用，密钥仅存在本机钥匙串。",
+                         "Connects directly to the official Streamable HTTP MCP. Caches verified tool schemas for on-demand home tools; keys stay in Keychain."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        case "cn-bills":
+            VStack(alignment:.leading,spacing:8){
+                Text(t("纯本地离线解析微信账单（.xlsx）与支付宝账单（.csv），零联网、零账号登录、零封号风险；自动识别周期订阅与涨价项。",
+                       "Offline local parser for WeChat (.xlsx) and Alipay (.csv) statements. No network, no account login; automatically audits recurring subscriptions and price hikes."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+                HStack(spacing:10){
+                    Button(t("选择账单文件","Choose statement file")){
+                        let p=NSOpenPanel()
+                        p.allowedContentTypes=["xlsx","csv","json","jsonl","ndjson"].compactMap{UTType(filenameExtension:$0)}
+                        if p.runModal() == .OK, let path=p.url?.path { scope=path; consent=false }
+                    }
+                    if !scope.isEmpty {
+                        Text(URL(fileURLWithPath:scope).lastPathComponent).lineLimit(1).truncationMode(.middle).help(scope)
+                    }
+                }
+            }
+        case "rail-12306":
+            VStack(alignment:.leading,spacing:8){
+                TextField(t("可选常用路线（如 北京-上海, 杭州-深圳；留空也可直接在首页实时查票）","Optional favorite routes (e.g. Beijing-Shanghai; or leave blank for live home queries)"),text:$scope).insetField()
+                Text(t("纯匿名只读查询车次、余票与参考耗时，不登录 12306 个人账号，不支持订票或抢票。",
+                       "Anonymous read-only schedule and seat lookup. Never logs into a personal 12306 account and never books tickets."))
+                    .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal:false,vertical:true)
+            }
         case "apple-reminders","apple-notes":
             TextField(source.id=="apple-notes" ? t("文件夹名称 · 留空读取所有未锁定笔记","Folder name · blank includes all unlocked notes"):t("列表名称 · 留空读取全部可见列表","List name · blank includes all visible lists"),text:$scope).insetField()
         case "google-workspace":
@@ -336,7 +441,7 @@ struct ExtraSourcePanel:View {
                 }
             }
         }
-        if source.cloud && (!["google-workspace","ms-teams"].contains(source.id) || oauthMode==1) {
+        if source.cloud && (!["google-workspace","ms-teams","dida365"].contains(source.id) || oauthMode==1) {
             SecureField(item.connected ? t("留空沿用钥匙串中的授权","Leave blank to reuse Keychain authorization"):t("访问令牌或授权 JSON · 存在本机钥匙串","Access token or OAuth JSON · saved to Keychain"),text:$secret).insetField()
             Text(t("仅向对应服务的官方接口发送授权。短期令牌到期后需重新授权。","Credentials go only to the selected provider. Temporary tokens expire.")).font(.caption).foregroundStyle(Aizuri.secondary)
         }
@@ -374,6 +479,8 @@ struct ExtraSourcePanel:View {
         case "auth","keychain": t("检查授权范围、令牌有效期和钥匙串访问。","Check scopes, token expiration and Keychain access.")
         case "rate":t("服务暂时限频，请稍后同步。","Rate limited. Try again later.")
         case "scope":t("未找到该范围，请核对名称或 ID。","Check the selected name or ID.")
+        case "weread_upgrade":t("微信读书网关已要求更新版本号。请在上方可选参数填入新版本号（如 version=1.0.8）或升级奇异点后重试。","WeRead gateway requested a newer skill version. Enter version=1.0.8 above or update Oddot and retry.")
+        case "doubao_account_blocked":t("检测到扫码账号被策略拦截（21001）。请改用飞书账号扫码，勿使用同手机号的其他关联账号。","Authorization blocked by policy (21001). Scan with your Feishu account instead of a linked non-Feishu account.")
         case "wechat_scope":t("请重新选择微信导入范围。","Please select the WeChat import scope again.")
         case "format","size","empty":t("请核对文件格式、大小或服务返回的内容。","Check the file format, size or service response.")
         default:t("同步未完成，请核对指南中的授权和来源。","Sync did not complete. Review setup and access.")

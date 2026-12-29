@@ -468,7 +468,7 @@ struct RecentWorkRow:View {
                 } else { ReplyDot(work:item.id) }
             }.padding(.horizontal,12).frame(height:32).contentShape(Rectangle())
         }.buttonStyle(RecentChatStyle(rename:rename,renameLabel:app.t("重命名","Rename")))
-        .background(active ? Aizuri.selected : over ? Aizuri.field : Color.clear, in:.rect(cornerRadius:6))
+        .recentRowSurface(selected: active, hovered: over)
         .onHover{over=$0}
         .help("Work · "+item.agent.title+" · "+item.displayTitle)
         .accessibilityIdentifier((item.fromOddot == true ? "recent.dispatch." : "recent.work.")+item.id.uuidString)

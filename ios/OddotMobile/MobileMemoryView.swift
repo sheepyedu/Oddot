@@ -88,6 +88,7 @@ struct MobileMemoryView: View {
                                 HStack {
                                     Image(systemName: row.category.icon).foregroundStyle(row.category.color)
                                     Text(row.title).font(.headline)
+                                    if row.truncated { Text(app.t("预览", "Preview")).pill(.secondary) }
                                     if row.pinned {
                                         Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary)
                                     }
@@ -101,7 +102,8 @@ struct MobileMemoryView: View {
                         }.buttonStyle(.plain)
                         if !app.queue.showingPreview {
                             Menu {
-                                Button(app.t("编辑", "Edit"), systemImage: "pencil") { edit = row }
+                                Button(row.truncated ? app.t("查看全文", "Read in full") : app.t("编辑", "Edit"),
+                                       systemImage: row.truncated ? "doc.text" : "pencil") { edit = row }
                                 Button(row.pinned ? app.t("取消置顶", "Unpin") : app.t("置顶", "Pin"), systemImage: "pin") {
                                     organize(row, row.pinned ? "unpin" : "pin")
                                 }
@@ -180,6 +182,9 @@ struct MemoryEditor: View {
         _row = State(initialValue: record)
     }
     var body: some View {
+        if record.truncated { LargeMemoryReader(record: record) } else { editor }
+    }
+    private var editor: some View {
         VStack(spacing: 0) {
             SheetHeader(new ? app.t("新建记忆", "New memory") : app.t("编辑记忆", "Edit memory"))
             Form {
@@ -239,6 +244,52 @@ struct MemoryEditor: View {
         }
         let body: MobileBody = new ? patch : ["memory_id": .string(row.id), "patch": .object(patch)]
         if app.submit(new ? "memory.create" : "memory.update", body, rev: new ? nil : record.rev) != nil { dismiss() }
+    }
+}
+
+/// Truncated previews must never be submitted as complete replacements.
+private struct LargeMemoryReader: View {
+    @Environment(MobileAppStore.self) private var app
+    let record: MobileMemory
+    @State private var full: MobileMemory?
+    @State private var failed = false
+
+    private var current: Bool {
+        app.data.memories.contains { $0.id == record.id && $0.rev == record.rev && !$0.isPrivate && !$0.isFrozen }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SheetHeader(app.t("查看记忆", "View memory"))
+            if current {
+                ScrollPage {
+                    let row = full ?? record
+                    Text(row.title).font(.headline)
+                    Text(app.t("此记忆较长，请在电脑上编辑。", "Edit this large memory on your computer."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if full == nil {
+                        if failed || !app.online {
+                            Text(app.t("仅显示预览。请联网后重新打开。", "Preview only. Reopen when online."))
+                        } else { ProgressView() }
+                    }
+                    Text(row.body).textSelection(.enabled)
+                    ForEach(row.fields.keys.sorted(), id: \.self) { field in
+                        Text(field).font(.headline)
+                        Text(row.fields[field] ?? "").textSelection(.enabled)
+                    }
+                }
+            } else {
+                EmptyHint(app.t("这条记忆已变更，请重新打开。", "Memory changed. Reopen to refresh."))
+            }
+        }.task(id: current && app.online) {
+            full = nil
+            guard current, app.online else { return }
+            failed = false
+            do {
+                let value = try await app.queue.memoryDetail(record)
+                if !Task.isCancelled && current { full = value }
+            } catch { if !Task.isCancelled { failed = true } }
+        }
     }
 }
 

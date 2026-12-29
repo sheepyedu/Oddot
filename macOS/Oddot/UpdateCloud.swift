@@ -142,6 +142,7 @@ struct UpdateCloud: View {
     var inspect: (String) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.oddotStyle) private var style
     @Environment(\.controlActiveState) private var activity
     @EnvironmentObject private var app: OddotStore
     @State private var hover: OrbitHover?
@@ -155,7 +156,7 @@ struct UpdateCloud: View {
                     OrbitCanvas(
                         stream: stream, items: items, seat: seat, editing: editing,
                         reduced: reduced || activity == .inactive, dark: scheme == .dark, english: app.english,
-                        dreaming: dreaming, inspect: inspect, highlight: { hover = $0 })
+                        dreaming: dreaming, style: style, inspect: inspect, highlight: { hover = $0 })
                 } else {
                     still
                 }
@@ -218,7 +219,7 @@ struct UpdateLight: View {
     var body: some View {
         ZStack {
             UpdateBloom(dark: dark, size: size).opacity(highlighted ? 1 : 0.55 + intensity * 0.32)
-            UpdateBadge(id: id, dark: dark, size: size).equatable()
+            UpdateBadge(id: id, dark: dark, size: size)
         }
         .brightness(highlighted ? (dark ? 0.10 : 0.025) : 0)
         .animation(reduced ? nil : .spring(duration: 0.25, bounce: 0.23), value: highlighted)
@@ -229,25 +230,60 @@ struct UpdateLight: View {
 struct UpdateBloom: View {
     let dark: Bool
     let size: OrbitBadgeSize
+    @Environment(\.oddotStyle) private var style
     var body: some View {
-        Circle()
-            .trim(from: 0.04, to: 0.80)
-            .stroke(dark ? Aizuri.celadon : Aizuri.azurite, lineWidth: 1.1)
-            .frame(width: size.halo, height: size.halo)
+        if style == .flow {
+            // Keep the glow inside the retained 60-point orbit layer for both badge sizes.
+            let diameter = min(60, size.halo + 19)
+            Circle().fill(.radialGradient(
+                colors: [
+                    Color.white.opacity(dark ? 0.88 : 0.53), Color.cyan.opacity(dark ? 0.56 : 0.13),
+                    Color.indigo.opacity(dark ? 0.15 : 0.035), .clear,
+                ], center: .center, startRadius: size.disc / 2 - 10, endRadius: diameter / 2))
+                .frame(width: diameter, height: diameter)
+        } else {
+            Circle()
+                .trim(from: 0.04, to: 0.80)
+                .stroke(dark ? Aizuri.celadon : Aizuri.azurite, lineWidth: 1.1)
+                .frame(width: size.halo, height: size.halo)
+        }
     }
 }
 
-/// Only the outer arc pulses. Keep the printed badge stable.
-struct UpdateBadge: View, Equatable {
+/// Only the surrounding glow or arc pulses. Keep the badge stable within each style.
+struct UpdateBadge: View {
     let id: String
     let dark: Bool
     let size: OrbitBadgeSize
+    @Environment(\.oddotStyle) private var style
+
+    var body: some View {
+        UpdateBadgeFace(id: id, dark: dark, size: size, style: style).equatable()
+    }
+}
+
+private struct UpdateBadgeFace: View, Equatable {
+    let id: String
+    let dark: Bool
+    let size: OrbitBadgeSize
+    let style: OddotStyle
 
     var body: some View {
         ZStack {
-            Circle().fill(dark ? Aizuri.indigo : Aizuri.washi)
-                .frame(width: size.disc, height: size.disc)
-                .overlay(Circle().strokeBorder(Aizuri.celadon, lineWidth: 0.85))
+            if style == .flow {
+                Circle()
+                    .fill(dark ? Color(red: 0.12, green: 0.12, blue: 0.19).opacity(0.58) : Color.white.opacity(0.86))
+                    .frame(width: size.disc, height: size.disc)
+                    .overlay(Circle().strokeBorder(LinearGradient(
+                        colors: [Color.white, .white.opacity(0.32), .cyan.opacity(dark ? 0.72 : 0.28)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.85))
+                    .shadow(color: dark ? .indigo.opacity(0.40) : Color(red: 0.29, green: 0.44, blue: 0.55).opacity(0.13),
+                            radius: 6, y: 2)
+            } else {
+                Circle().fill(dark ? Aizuri.indigo : Aizuri.washi)
+                    .frame(width: size.disc, height: size.disc)
+                    .overlay(Circle().strokeBorder(Aizuri.celadon, lineWidth: 0.85))
+            }
             ConnectorLogo(id: id, size: id == "codex" ? size.codex : size.logo)
         }
     }
@@ -257,7 +293,22 @@ struct UpdateTooltip: View {
     let item: ConnectorUpdate
     let english: Bool
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
+        if style == .flow && !opaque && contrast == .standard {
+            summary
+                .background(.regularMaterial, in: .rect(cornerRadius: 18))
+                .background(scheme == .dark ? Color(white: 0.17).opacity(0.93) : .white.opacity(0.94),
+                            in: .rect(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.10)))
+                .shadow(color: .black.opacity(0.18), radius: 16, y: 7)
+        } else {
+            summary.foregroundStyle(Aizuri.ink).printSurface(edge: Aizuri.outline)
+        }
+    }
+    private var summary: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 ConnectorLogo(id: item.id, size: 21)
@@ -267,8 +318,6 @@ struct UpdateTooltip: View {
             Text(item.summary(english)).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             Text(item.moment(english)).foregroundStyle(.secondary).font(.caption)
         }.padding(14)
-            .foregroundStyle(Aizuri.ink)
-            .printSurface(edge: Aizuri.outline)
     }
 }
 
@@ -292,44 +341,64 @@ struct GatheringBook: View {
 
 struct BookLeaves: View, Animatable {
     var turn: Double
+    @Environment(\.oddotStyle) private var style
     var animatableData: Double {
         get { turn }
         set { turn = newValue }
     }
-    private var binding: some View {
-        RoundedRectangle(cornerRadius: 3.0, style: .continuous)
-            .fill(Aizuri.azurite)
-            .overlay(RoundedRectangle(cornerRadius: 3.0).strokeBorder(Aizuri.celadon, lineWidth: 0.65))
-            .frame(width: 14, height: 19)
+    @ViewBuilder private var binding: some View {
+        let cover = RoundedRectangle(cornerRadius: 3.0, style: .continuous)
+        if style == .flow {
+            cover.fill(LinearGradient(
+                colors: [Color(red: 0.32, green: 0.77, blue: 1), Color(red: 0.36, green: 0.37, blue: 0.93),
+                         Color(red: 0.57, green: 0.32, blue: 0.95)],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(RoundedRectangle(cornerRadius: 3.0).strokeBorder(.white.opacity(0.54), lineWidth: 0.65))
+                .frame(width: 14, height: 19)
+        } else {
+            cover.fill(Aizuri.azurite)
+                .overlay(RoundedRectangle(cornerRadius: 3.0).strokeBorder(Aizuri.celadon, lineWidth: 0.65))
+                .frame(width: 14, height: 19)
+        }
     }
     var body: some View {
+        let flow = style == .flow
         ZStack(alignment: .leading) {
             binding
-            RoundedRectangle(cornerRadius: 1.5).fill(Aizuri.washi).frame(width: 12, height: 15.5)
+            RoundedRectangle(cornerRadius: 1.5).fill(flow ? Color(white: 0.95) : Aizuri.washi).frame(width: 12, height: 15.5)
             ForEach(0..<3, id: \.self) { i in
                 let t = min(1, max(0, turn * 1.32 - Double(i) * 0.10))
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(
                         LinearGradient(
-                            colors: [Aizuri.pale, Aizuri.washi], startPoint: .leading, endPoint: .trailing)
+                            colors: flow ? [Color(white: 0.72), .white] : [Aizuri.pale, Aizuri.washi],
+                            startPoint: .leading, endPoint: .trailing)
                     )
                     .frame(width: 12, height: 15.5)
-                    .overlay(RoundedRectangle(cornerRadius: 1.5).strokeBorder(Aizuri.azurite.opacity(0.25), lineWidth: 0.55))
+                    .overlay(RoundedRectangle(cornerRadius: 1.5).strokeBorder(
+                        flow ? Color.indigo.opacity(0.17) : Aizuri.azurite.opacity(0.25), lineWidth: 0.55))
                     .rotation3DEffect(
                         .degrees(-171 * (1 - t)), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.25)
             }
             binding
                 .overlay {
                     HStack(spacing: 0) {
-                        Rectangle().fill(Aizuri.washi.opacity(0.62)).frame(width: 0.85).padding(.leading, 3)
+                        Rectangle().fill(flow ? Color.white.opacity(0.42) : Aizuri.washi.opacity(0.62))
+                            .frame(width: 0.85).padding(.leading, 3)
                         Spacer()
-                        Image(systemName: "bookmark.fill").font(.system(size: 6)).foregroundStyle(Aizuri.washi)
+                        if flow {
+                            Image(systemName: "sparkle").font(.system(size: 7, weight: .bold)).foregroundStyle(.white)
+                        } else {
+                            Image(systemName: "bookmark.fill").font(.system(size: 6)).foregroundStyle(Aizuri.washi)
+                        }
                         Spacer()
                     }.padding(.vertical, 1)
                 }
                 .rotation3DEffect(
                     .degrees(-177 * (1 - turn)), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.28)
         }.offset(x: (1 - turn) * 7)
+            .shadow(color: flow ? .indigo.opacity(0.28 + 0.36 * sin(.pi * turn)) : .clear,
+                    radius: flow ? 2.5 + 5 * sin(.pi * turn) : 0)
             .frame(width: 28, height: 26)
             .accessibilityHidden(true)
     }

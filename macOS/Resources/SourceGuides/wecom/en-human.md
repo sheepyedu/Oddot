@@ -17,13 +17,13 @@ Use WeCom on your phone to authorize a bot for selected work data. Your organiza
 - To-dos created in the last 30 calendar days, both open and completed.
 - Calendar items and scheduled meetings covering the previous 21 days, today and the next seven days. A scheduled meeting does not prove attendance. No media or transcripts are downloaded.
 - Document index for files visited within 30 days. Includes titles, types, modification times and available links. File contents stay in WeCom.
-- Bot sessions include recent conversation names and last activity times. No employee chat text is read or sent.
+- Bot sessions include recent conversation names and last activity times. Organizations with more than 10 members do not expose employee chat bodies, and no employee chat text is read or sent.
 
 ## Privacy and removal
 
 Oddot uses read operations only. The bundled official client reports calling process names to WeCom. Its credentials are encrypted locally in a dedicated directory with a local key fallback. Protect access to your Mac account.
 
-Sync runs every 20 minutes by default while Oddot is running. A successful sync replaces the snapshot with your selected scope. With “Use in Oddot” on, selected records can inform search, Dreaming and reviews, and may be shared with your chosen model.
+Sync runs every 20 minutes by default while Oddot is running. WeCom background authorization typically requires renewal every 7 days; Oddot reminds you to scan again when renewal is due or expires. A successful sync replaces the snapshot with your selected scope. With “Use in Oddot” on, selected records can inform search, Dreaming and reviews, and may be shared with your chosen model.
 
 If changing scope fails, sync still uses the last successful selection. Turn off “Use in Oddot” to pause.
 

@@ -6,4 +6,11 @@ let sourceDigests = [
     "linear": "f6be178014c585c70a63b500f5d8d6664fb1676e920fc45a25d032ecb074f690",
     "slack": "9204147c35dbefa1b12019c36c605a7f11e63373f66092cfcd54a835bc1956c4",
     "wechat-export": "7929eda5dff8bb186495b9b83b36a56bbbd5ec2c5ba33ab171d3ff5152b19bb2",
+    "amap-maps": "d729c9196dd5912c9e5703ec1cc3facb399a2add0366c5885830c5785edc9c27",
+    "caiyun-weather": "88867726aa1197a48e2d9e6afad426c4ad5bf68c4e50cdcfacedae28f2ad2b95",
+    "mcdonalds": "dd40f9800caac87776f88c7257f70ab6035fa1ee00017ab78440467bf9039248",
+    "variflight": "1530c5c229bb3c3c0bd640d424d850ccdfe77b0f8adecfeaaf3a27b2f7d76262",
+    "rollinggo-hotel": "de067853151aefff8be7da6c9851602911ab112bbc660f3b9b4796305c6fbb84",
+    "cn-bills": "ac7ff6f5937549f21740d7d116d3cf511742b4ea6870cbcf7f7cfbccc31cc072",
+    "rail-12306": "a0f7e6fad48525fc42418530e7c8e5c644203fae5cd0bc28827c82fa69af5e6f",
 ]

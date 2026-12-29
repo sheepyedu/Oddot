@@ -23,9 +23,13 @@ public struct OutboxMutation: Codable, Identifiable, Equatable, Sendable {
     public internal(set) var status: Status = .queued
     public internal(set) var attempts = 0
     public internal(set) var confirmed = false
+    public internal(set) var holdReason: String?
+    public var targetsTurn: Bool { ["chat.stop", "chat.steer", "work.stop", "work.steer"].contains(op) }
 
     var entity: String { String(op.prefix(while: { $0 != "." })) }
-    var entityID: String? { body[entity + "_id"]?.string ?? body["id"]?.string }
+    var entityID: String? {
+        body[entity == "work" ? "session_id" : entity + "_id"]?.string ?? body["id"]?.string
+    }
     // A create has no server ID yet. The optimistic row is keyed by its operation ID.
     var localID: String? {
         if let entityID { return entityID }
@@ -58,6 +62,10 @@ public struct OutboxMutation: Codable, Identifiable, Equatable, Sendable {
         case .array(let a): return a.contains(where: sensitive)
         case .object(let object):
             return object.contains { key, child in
+                // Only a typed revision map is metadata. A Boolean, nested
+                // object or malformed value still goes through privacy checks.
+                if key == "field_revs", let revisions = child.object,
+                   revisions.values.allSatisfy({ ($0.int ?? -1) >= 0 }) { return false }
                 let field = key.replacingOccurrences(of: "_", with: "").lowercased()
                 if ["isprivate", "private", "nevercache", "includeprivate"].contains(field), child.bool != false {
                     return true
@@ -70,7 +78,7 @@ public struct OutboxMutation: Codable, Identifiable, Equatable, Sendable {
     }
 
     static func risky(_ op: String, _ body: MobileBody) -> Bool {
-        if op == "work.launch" { return true }
+        if ["work.launch", "chat.stop", "chat.steer", "work.stop", "work.steer"].contains(op) { return true }
         guard op == "chat.send" else { return false }
         let levels = ["full", "fullaccess", "workspacewrite", "workspace"]
         let scope = [body["access"], body["scope"], body["scope"]?["access"]]
@@ -82,6 +90,13 @@ public struct OutboxMutation: Codable, Identifiable, Equatable, Sendable {
 }
 
 extension SyncSnapshot {
+    func activeTurn(for op: String, body: MobileBody) -> String? {
+        if op.hasPrefix("chat.") {
+            return chats.first { $0.id == body["chat_id"]?.string && $0.running }?.turnID
+        }
+        return workSessions.first { $0.id == body["session_id"]?.string && $0.live }?.turnID
+    }
+
     var publicView: Self {
         var copy = self
         copy.memories.removeAll { $0.isPrivate }
@@ -174,13 +189,25 @@ extension SyncSnapshot {
         case "chat.send", "chat.steer":
             guard let text = item.body["text"]?.string else { return }
             var chat = chats.first(where: { $0.id == id }) ?? MobileChat(id: id)
+            if item.op == "chat.steer" {
+                guard chat.running, let turn = chat.turnID, turn == item.body["turn_id"]?.string else { return }
+            } else {
+                // A dependent stop/steer can follow a locally queued send.
+                // Only this send's own receipt can resolve its provisional ID.
+                if receipt["deduped"] == true && chat.turnID != receipt["turn_id"]?.string { return }
+                chat.turnID = receipt.isEmpty ? item.opId : receipt["turn_id"]?.string
+            }
             chat.entries.upsert(.init(id: item.opId, user: true, text: text, time: at), prepend: false)
             chat.updated = at
             chat.preview = text
             chat.running = true
             chats.upsert(chat)
         case "chat.stop":
-            if let i = chats.firstIndex(where: { $0.id == id }) { chats[i].running = false }
+            if !receipt.isEmpty, let i = chats.firstIndex(where: { $0.id == id }),
+               let turn = chats[i].turnID, turn == item.body["turn_id"]?.string {
+                chats[i].running = false
+                chats[i].turnID = nil
+            }
         case "dream.action":
             if let itemID = item.body["item_id"]?.string {
                 dreamDigest?.questions.removeAll { $0.id == itemID }
@@ -229,6 +256,8 @@ extension SyncSnapshot {
         case "chat.delta", "chat.done":
             if let i = chats.firstIndex(where: { $0.id == id }) {
                 chats[i].running = op != "chat.done"
+                if op == "chat.done" { chats[i].turnID = nil }
+                else if let turn = row["turn_id"]?.string { chats[i].turnID = turn }
                 if let text = row["text"]?.string {
                     let prefix = row["reset"]?.bool == true ? "" : chats[i].preview ?? ""
                     chats[i].preview = prefix + text

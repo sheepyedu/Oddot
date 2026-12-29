@@ -19,17 +19,39 @@ struct MemorySearch: View {
             }
         }
         .padding(.horizontal, 12).frame(height: 32)
-        .printSurface(Aizuri.field, radius: 7)
+        .background {
+            if OddotStyle.active == .flow {
+                Capsule().fill(.quaternary.opacity(0.55))
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.045)))
+            } else { Color.clear.printSurface(Aizuri.field, radius: 7) }
+        }
     }
 }
 
 struct MemoryPanel: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     var radius: CGFloat = Aizuri.radius
     var selected = false
     var color = Aizuri.accent
     func body(content: Content) -> some View {
-        content.printSurface(selected ? Aizuri.well : Aizuri.field, radius: radius,
-                             edge: selected ? color : Aizuri.rule)
+        let flow = style == .flow
+        let shape = RoundedRectangle(cornerRadius: radius == Aizuri.radius ? 20 : radius, style: .continuous)
+        content.background {
+            if flow {
+                if !opaque {
+                    shape.fill(.regularMaterial)
+                        .background(Color.white.opacity(scheme == .dark ? 0.03 : 0.65), in: shape)
+                        .background(color.opacity(selected ? 0.30 : 0), in: shape)
+                } else { shape.fill(selected ? Aizuri.selected : Aizuri.field) }
+                shape.strokeBorder(selected ? color.opacity(0.5) : Color.primary.opacity(0.065))
+            } else {
+                Color.clear.printSurface(selected ? Aizuri.well : Aizuri.field, radius: radius,
+                                         edge: selected ? color : Aizuri.rule)
+            }
+        }
+        .shadow(color: .black.opacity(flow ? (selected ? 0.055 : 0.023) : 0), radius: 6, y: 3)
     }
 }
 
@@ -40,7 +62,12 @@ struct MemoryAvatar: View {
     var color: Color {
         if let tint { return tint }
         if row.category != .people { return row.category.color }
-        let palette = [Aizuri.slate, Aizuri.jade, Aizuri.lake, Aizuri.accent, Aizuri.moss, Aizuri.secondary]
+        let palette: [Color] = OddotStyle.active == .flow ? [
+            Color(red: 0.47, green: 0.42, blue: 0.65), Color(red: 0.28, green: 0.55, blue: 0.52),
+            Color(red: 0.42, green: 0.54, blue: 0.65), Color(red: 0.73, green: 0.50, blue: 0.32),
+            Color(red: 0.60, green: 0.46, blue: 0.59), Color(red: 0.37, green: 0.60, blue: 0.65),
+            Color(red: 0.73, green: 0.42, blue: 0.44), Color(red: 0.47, green: 0.57, blue: 0.39),
+        ] : [Aizuri.slate, Aizuri.jade, Aizuri.lake, Aizuri.accent, Aizuri.moss, Aizuri.secondary]
         let index = Int(row.id.uuid.15) % palette.count
         return palette[index]
     }
@@ -50,8 +77,11 @@ struct MemoryAvatar: View {
                 PersonPortrait(row: row, diameter: size)
                     .overlay(Circle().strokeBorder(Aizuri.outline, lineWidth: 0.8))
             } else if row.category == .people {
-                Circle().fill(color)
-                PersonNameLabel(row: row, diameter: size).foregroundStyle(Aizuri.onAction)
+                if OddotStyle.active == .flow {
+                    Circle().fill(color.gradient)
+                    Circle().stroke(.white.opacity(0.3), lineWidth: 1)
+                } else { Circle().fill(color) }
+                PersonNameLabel(row: row, diameter: size).foregroundStyle(OddotStyle.active == .flow ? Color.white : Aizuri.onAction)
             } else {
                 MemoryMotif(type: row.category).frame(width: size, height: size)
             }
@@ -69,7 +99,7 @@ struct MemoryChip: View {
             Text(title).lineLimit(1)
         }
         .font(.system(size: 11.5, weight: .medium)).foregroundStyle(color)
-        .padding(.horizontal, 7).padding(.vertical, 3).background(color.opacity(0.095), in: .rect(cornerRadius: 4))
+        .padding(.horizontal, 7).padding(.vertical, 3).background(color.opacity(0.095), in: .rect(cornerRadius: OddotStyle.active == .flow ? 20 : 4))
     }
 }
 
@@ -178,7 +208,7 @@ struct MemoryView: View {
                         MemoryPage(topic: shortcut ? board : nil, sample: $sample, fixedCategory: board)
                             .environmentObject(app).environmentObject(store)
                             .environment(\.oddotStyle, style)
-                            .foregroundStyle(Aizuri.ink).tint(app.accent)
+                            .foregroundStyle(Aizuri.ink).tint(app.visualStyle.nativeTint(app.accent))
                             .environment(\.colorScheme,scheme).environment(\.locale,app.locale)
                             .environment(\.scenePhase,boardPhase).environment(\.controlActiveState,boardActivity)
                             .accessibilityHidden(!front)

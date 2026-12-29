@@ -12,6 +12,9 @@ struct ExtraSource:Identifiable,Sendable {
     let english:String
     static let native = [
         Self(id:"wecom",zh:"企业微信",en:"WeCom",scope:"待办、日程、会议、文档索引与机器人会话",english:"To-dos, calendar, meetings, document index and bot sessions"),
+        Self(id:"weread",zh:"微信读书",en:"WeRead",scope:"书架、划线、想法与文档导入",english:"Bookshelf, highlights, notes and import"),
+        Self(id:"dida365",zh:"滴答清单",en:"Dida365 / TickTick",scope:"项目清单、收集箱、任务与截止时间",english:"Projects, inbox, tasks and due dates"),
+        Self(id:"tencent-docs",zh:"腾讯文档",en:"Tencent Docs",scope:"近期文档索引与官方远程 MCP",english:"Recent documents and official remote MCP"),
         Self(id:"apple-reminders",zh:"提醒事项",en:"Reminders",scope:"Apple · 所选列表",english:"Apple · Selected lists"),
         Self(id:"apple-notes",zh:"备忘录",en:"Notes",scope:"Apple · 所选文件夹",english:"Apple · Selected folders"),
         Self(id:"apple-weather",zh:"天气",en:"Weather",scope:"城市天气直连或快捷指令",english:"Direct city weather or Shortcuts")]
@@ -20,7 +23,14 @@ struct ExtraSource:Identifiable,Sendable {
         Self(id:"ms-teams",zh:"Microsoft Teams",en:"Microsoft Teams",scope:"指定频道或聊天",english:"One channel or chat"),
         Self(id:"linear",zh:"Linear",en:"Linear",scope:"可访问的议题与进度",english:"Accessible issues and status"),
         Self(id:"slack",zh:"Slack",en:"Slack",scope:"指定频道的消息",english:"Selected channel history"),
-        Self(id:"wechat-export",zh:"微信",en:"WeChat",scope:"本地桥接自动同步或明文导入",english:"Local bridge sync or plaintext import")]
+        Self(id:"wechat-export",zh:"微信",en:"WeChat",scope:"本地桥接自动同步或明文导入",english:"Local bridge sync or plaintext import"),
+        Self(id:"amap-maps",zh:"高德地图",en:"Amap Maps",scope:"实时路线、周边地点与导航唤端",english:"Live routes, places and navigation links"),
+        Self(id:"caiyun-weather",zh:"彩云天气",en:"Caiyun Weather",scope:"实时气象、空气质量与灾害预警",english:"Live weather, air quality and alerts"),
+        Self(id:"mcdonalds",zh:"麦当劳",en:"McDonald's",scope:"附近门店、菜单领券算价与点餐",english:"Stores, menus, coupons and ordering"),
+        Self(id:"variflight",zh:"飞常准",en:"VariFlight",scope:"实时航班动态、准点率与空铁联运",english:"Live flight status and rail-air trips"),
+        Self(id:"rollinggo-hotel",zh:"RollingGo 酒店",en:"RollingGo Hotel",scope:"全球酒店实时查价与房型政策",english:"Live hotel prices and room policies"),
+        Self(id:"cn-bills",zh:"账单与订阅体检",en:"Bills & Subscriptions",scope:"微信与支付宝本地账单离线解析与涨价体检",english:"Offline WeChat & Alipay bill and renewal audit"),
+        Self(id:"rail-12306",zh:"12306 高铁余票",en:"12306 Rail Tickets",scope:"匿名只读查车次、余票与参考票价",english:"Anonymous read-only train schedules and seats")]
     static let all=native+downloads
     // The complete registries above also back signature validation and profile migration.
     static let available = OddotEdition.usesFullCatalog ? all :
@@ -45,9 +55,14 @@ struct ExtraSource:Identifiable,Sendable {
         availableDownloads.compactMap { source in entries.first { $0.id == source.id } }
             + entries.filter { $0.builtin == nil }
     }
+    static let tokenBacked: Set<String> = [
+        "google-workspace", "ms-teams", "linear", "slack",
+        "weread", "dida365", "tencent-docs",
+        "amap-maps", "caiyun-weather", "mcdonalds", "variflight", "rollinggo-hotel",
+    ]
     static var ids:Set<String> {Set(all.map(\.id))}
     var thirdParty:Bool {Self.downloads.contains{$0.id==id}}
-    var cloud:Bool {thirdParty && id != "wechat-export"}
+    var cloud:Bool {Self.tokenBacked.contains(id)}
     static func info(_ id:String)->Self? {all.first{$0.id==id}}
     func location(_ root:URL)->URL {root.appendingPathComponent(id,isDirectory:true)}
     func file(_ root:URL,_ name:String)->URL {location(root).appendingPathComponent(name)}
@@ -199,7 +214,7 @@ struct ExtraSource:Identifiable,Sendable {
         }
     }
     func authorizeOAuth(clientID:String,clientSecret:String,clientJSON:String,scope:String,tenant:String="organizations") async throws->String {
-        guard ["google-workspace","ms-teams"].contains(id),let resources=Bundle.main.resourceURL else{throw Failure("source")}
+        guard ["google-workspace","ms-teams","dida365"].contains(id),let resources=Bundle.main.resourceURL else{throw Failure("source")}
         let request:[String:Any]=[
             "action":"oauth","kind":id,"client_id":clientID,"client_secret":clientSecret,
             "client_json":clientJSON,"scope":scope,"tenant":tenant

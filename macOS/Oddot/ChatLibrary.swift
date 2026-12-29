@@ -172,7 +172,7 @@ struct ChatLibraryView: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .foregroundStyle(Aizuri.secondary).opacity(hovered == chat.id || current ? 1 : 0.4)
             .accessibilityLabel(t("对话选项", "Chat options")).padding(.trailing, 7)
-        }.background(current ? Aizuri.selected : hovered == chat.id ? Aizuri.field : Color.clear, in: .rect(cornerRadius: 6))
+        }.recentRowSurface(selected: current, hovered: hovered == chat.id)
             .contentShape(Rectangle()).contextMenu { actions(chat) }
             .onHover { if $0 { hovered = chat.id } else if hovered == chat.id { hovered = nil } }
     }

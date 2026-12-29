@@ -157,12 +157,15 @@ private struct BriefingPreview: View {
                 Spacer()
 
             }
-            Text(
-                app.t(
-                    "确认后将下方文本发给 \(request.route?.destination ?? app.homeProviderDestination)，生成结果保存在这台 Mac。",
-                    "Only the text below goes to \(request.route?.destination ?? app.homeProviderDestination). The result stays on this Mac.")
-            )
-            .foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+            if let route = request.route {
+                Text(app.t(
+                    "确认后将下方文本发给 \(route.destination)，生成结果保存在这台 Mac。",
+                    "Only the text below goes to \(route.destination). The result stays on this Mac."))
+                    .foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(app.t("无法读取模型服务配置，请检查设置。", "Cannot read the model provider. Check settings."))
+                    .foregroundStyle(Aizuri.warning)
+            }
             if replacing {
                 Text(app.t("生成成功后会替换这一天的旧稿。", "On success, this will replace the previous version for this date."))
                     .font(.callout).foregroundStyle(Aizuri.secondary)
@@ -182,7 +185,8 @@ private struct BriefingPreview: View {
                 Button(app.t("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(QuietPill(compact: true))
                 Button(app.t("确认并发送", "Confirm and send")) {
                     dismiss()
-                    if OddotEdition.isDeepSeek && request.route?.stillSelected != true {
+                    guard let route = request.route else { app.openHomeProviderSetup(); return }
+                    if !route.stillSelected {
                         app.flash(app.t("模型服务已变化，请重新预览确认。", "Provider changed. Review the preview again."))
                         return
                     }

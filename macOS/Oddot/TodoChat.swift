@@ -90,7 +90,7 @@ struct TodoChatCard:View {
             if planner.issue {Text(t("定时任务存储异常，未能保存。","Could not save scheduled tasks.")).foregroundStyle(Aizuri.warning)}
         }
         .padding(.horizontal,large ? 22:15).padding(.vertical,large ? 20:opened ? 13:10)
-        .printSurface(Aizuri.well, radius: opened ? Aizuri.paneRadius : Aizuri.radius, focused: focus)
+        .assistantPanel(accent: app.accent, focused: focus, todoExpanded: opened)
         .animation(reduce ? nil:.easeInOut(duration:0.18),value:opened)
         .onAppear {if large {focus=true}}
         .alert(t("删除这段待办对话？","Delete this chat?"),isPresented:$deleting) {
@@ -162,17 +162,25 @@ struct TodoChatCard:View {
                 .chatReturn(enabled:!planner.composing && !blank) {submit()}.accessibilityIdentifier("todo.chat.input")
             if planner.composing {
                 Button {planner.stopChat()} label:{
-                    Image(systemName:"stop.fill").frame(width:30,height:30).background(Aizuri.selected,in:.rect(cornerRadius:6))
+                    Image(systemName:"stop.fill").frame(width:30,height:30).background {
+                            if app.visualStyle == .flow { Circle().fill(.quaternary) }
+                            else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.selected) }
+                        }
                 }.buttonStyle(.plain).help(t("停止","Stop"))
             } else if opened || !blank {
                 Button {submit()} label:{
-                    Image(systemName:"arrow.up").font(.system(size:15,weight:.bold)).foregroundStyle(blank ? Aizuri.caption : Aizuri.onAction)
-                        .frame(width:30,height:30).background(blank ? Aizuri.well : Aizuri.action, in:.rect(cornerRadius:6))
+                    Image(systemName:"arrow.up").font(.system(size:15,weight:.bold)).foregroundStyle(app.visualStyle == .flow ? Color.white : blank ? Aizuri.caption : Aizuri.onAction)
+                        .frame(width:30,height:30).background {
+                            if app.visualStyle == .flow {
+                                Circle().fill(blank ? Color.secondary.opacity(0.22) : app.visualStyle.nativeTint(app.accent))
+                            } else { RoundedRectangle(cornerRadius: 6).fill(blank ? Aizuri.well : Aizuri.action) }
+                        }
                 }.buttonStyle(.plain).disabled(blank).help(t("发送给奇异点","Ask Oddot"))
             }
         }
         .padding(.leading,opened ? 13:5).padding(.trailing,opened ? 6:2).padding(.vertical,4)
-        .background(Aizuri.field, in:.rect(cornerRadius:7))
+        .background(app.visualStyle == .flow ? Color(nsColor: .textBackgroundColor).opacity(opened ? 0.82 : 0.24) : Aizuri.field,
+                    in: .rect(cornerRadius: app.visualStyle == .flow ? 14 : 7))
     }
     private var transcript:some View {
         ScrollViewReader { proxy in
@@ -204,7 +212,7 @@ struct TodoChatCard:View {
         HStack {
             Spacer(minLength:36)
             Text(verbatim:value).textSelection(.enabled).padding(.horizontal,12).padding(.vertical,8)
-                .printSurface(Aizuri.field, radius: 7)
+                .assistantQuestion(style: app.visualStyle, accent: app.accent, radius: 7)
         }
     }
     private var starters:some View {

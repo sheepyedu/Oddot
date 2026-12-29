@@ -215,6 +215,17 @@ if args[0] in ("app-server", "acp"):
                 notify("item/completed",threadId=session,turnId="turn",item=dict(id="final",type="agentMessage",text="INTERACTIVE_OK"))
                 notify("turn/completed",threadId=session,turn=dict(id="turn",status="completed"))
                 continue
+            if home and 'Current question (JSON): "GUIDANCE_FILTERED"' in body:
+                assert "GUIDANCE_RAW" not in body
+                for _ in range(2):
+                    steer = json.loads(sys.stdin.readline())
+                    assert steer["method"] == "turn/steer" and steer["params"]["expectedTurnId"] == "turn"
+                    assert steer["params"]["input"] == [{"type": "text", "text": "GUIDANCE_FILTERED"}]
+                    respond(steer, dict(turnId="turn"))
+                time.sleep(.15)
+                notify("item/completed", threadId=session, item=dict(id="final", type="agentMessage", text="GUIDANCE_OK"))
+                notify("turn/completed", threadId=session, turn=dict(id="turn", status="completed"))
+                continue
             if home and 'Current question (JSON): "QA_HOME_STEER"' in body:
                 notify("error",threadId=session,turnId="turn",willRetry=True,error=dict(message="PRIVATE_ERROR",codexErrorInfo="serverOverloaded"))
                 steer=json.loads(sys.stdin.readline())
@@ -347,6 +358,19 @@ if "--print" in args:
         assert "--verbose" in args and "--no-session-persistence" in args
         if "--input-format" in args:
             payload = json.loads(prompt)["message"]["content"]
+            if 'Current question (JSON): "GUIDANCE_FILTERED"' in payload[0]["text"]:
+                assert "GUIDANCE_RAW" not in payload[0]["text"]
+                print(json.dumps(dict(type="user", isReplay=True)), flush=True)
+                for _ in range(2):
+                    interrupt = json.loads(sys.stdin.readline())
+                    assert interrupt["type"] == "control_request" and interrupt["request"]["subtype"] == "interrupt"
+                    user = json.loads(sys.stdin.readline())
+                    assert user["type"] == "user" and user["message"]["content"] == [{"type": "text", "text": "GUIDANCE_FILTERED"}]
+                    print(json.dumps(dict(type="result", subtype="success", result="interrupted")), flush=True)
+                    print(json.dumps(dict(user, isReplay=True)), flush=True)
+                time.sleep(.15)
+                print(json.dumps(dict(type="result", subtype="success", result="GUIDANCE_OK")), flush=True)
+                sys.exit(0)
             if "PROVIDER_FORM_TEST" in payload[0]["text"]:
                 assert "--permission-prompt-tool" in args and "stdio" in args
                 print(json.dumps(dict(type="system",subtype="init",slash_commands=["provider-fixture"])),flush=True)

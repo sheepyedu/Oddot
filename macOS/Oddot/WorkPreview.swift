@@ -9,6 +9,8 @@ struct WorkPreview: NSViewRepresentable {
     var measured: ((CGFloat) -> Void)? = nil
     var open: ((URL) -> Void)? = nil
     var inlineFiles=0
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     static func note(_ en: Bool) -> String {
         en
             ? "Local preview · Scripts, external resources and navigation are off."
@@ -61,6 +63,28 @@ struct WorkPreview: NSViewRepresentable {
         }
         var generation = UUID()
         var previous: String?
+        // Keep the selected table defaults for WebKit process recovery as well.
+        // Non-table documents retain their selection and scroll position across style changes.
+        var tableStyle: OddotStyle = .active
+        var tableScheme: ColorScheme = .light
+        private var tableCSS: String {
+            let dark = tableScheme == .dark
+            let border: String, fill: String, ink: String
+            switch tableStyle {
+            case .flow:
+                border = dark ? "#565961" : "#dde1ec"
+                fill = dark ? "#343436" : "#f4f6fb"
+                ink = dark ? "#eeeeee" : "#202124"
+            case .aizuri:
+                border = dark ? "#527187" : "#C4CEC5"
+                fill = dark ? "#203750" : "#E8EDE5"
+                ink = dark ? "#F4EEDF" : "#1D3657"
+            }
+            return """
+            :where(th,td){padding:8px 10px;text-align:start;vertical-align:top;border:1px solid \(border)}
+            :where(th){background:\(fill);color:\(ink)}
+            """
+        }
         private var opening = false
         private static let rules = """
             [
@@ -130,12 +154,7 @@ struct WorkPreview: NSViewRepresentable {
                     :where(img,video,svg){max-width:100%}
                     :where(pre){white-space:pre-wrap}
                     :where(table){width:100%;border-collapse:collapse;font-size:14px}
-                    :where(th,td){padding:8px 10px;text-align:start;vertical-align:top;border:1px solid #C4CEC5}
-                    :where(th){background:#E8EDE5;color:#1D3657}
-                    @media (prefers-color-scheme:dark){
-                        :where(th,td){border-color:#527187}
-                        :where(th){background:#203750;color:#F4EEDF}
-                    }
+                    \(self.tableCSS)
                     </style>
                     """
                 view.loadHTMLString(policy + source, baseURL: nil)
@@ -174,6 +193,13 @@ struct WorkPreview: NSViewRepresentable {
     }
     func updateNSView(_ view: WKWebView, context: Context) {
         if context.coordinator.diagram != diagram {context.coordinator.previous=nil}
+        if context.coordinator.tableStyle != style || context.coordinator.tableScheme != scheme {
+            context.coordinator.tableStyle = style
+            context.coordinator.tableScheme = scheme
+            if html.range(of: "<table", options: .caseInsensitive) != nil {
+                context.coordinator.previous = nil
+            }
+        }
         context.coordinator.diagram=diagram
         (view as? Surface)?.embedded = measured != nil
         context.coordinator.measured = measured

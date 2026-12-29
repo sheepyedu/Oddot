@@ -19,6 +19,10 @@ import Foundation
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
         #if ODDOT_ASSISTANT_FIXTURE
+        if CommandLine.arguments.contains("--routing-only") {
+            try await AssistantRouteChecks.run(root)
+            return
+        }
         if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--recovery-only") {
             try ProfileMigrationChecks.run(root: root)
         }

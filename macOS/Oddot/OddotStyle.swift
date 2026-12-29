@@ -7,6 +7,40 @@ enum OddotStyle: String, CaseIterable, Identifiable, Codable, Sendable {
     case flow
 
     var id: String { rawValue }
+
+    /// Corner families mirror the original compact controls, cards and large panes.
+    func surfaceRadius(_ original: CGFloat) -> CGFloat {
+        guard self == .flow else { return original }
+        switch original {
+        case ..<5: return original
+        case ..<8: return original + 5
+        case ..<12: return 14
+        default: return max(18, original)
+        }
+    }
+
+    /// Native segmented and prominent controls draw white titles even in dark mode.
+    /// Keep light accent inks for text, and give solid control fills a darker tint.
+    func nativeTint(_ ink: Color) -> Color {
+        let color = NSColor(ink)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            var result = color
+            appearance.performAsCurrentDrawingAppearance {
+                guard let rgb = color.usingColorSpace(.sRGB) else { return }
+                func linear(_ c: CGFloat) -> CGFloat { c <= 0.04045 ? c/12.92 : pow((c+0.055)/1.055, 2.4) }
+                let y = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+                guard y > 0.183 else { result = rgb; return }
+                let scale = 0.18 / y
+                func shade(_ c: CGFloat) -> CGFloat {
+                    let x = linear(c) * scale
+                    return x <= 0.0031308 ? 12.92*x : 1.055*pow(x, 1/2.4)-0.055
+                }
+                result = NSColor(srgbRed: shade(rgb.redComponent), green: shade(rgb.greenComponent),
+                                 blue: shade(rgb.blueComponent), alpha: rgb.alphaComponent)
+            }
+            return result
+        })
+    }
     var palette: OddotStylePalette {
         switch self {
         case .aizuri: .aizuri
@@ -143,19 +177,19 @@ struct OddotStylePalette {
     static let flow = Self(
         name: ("流光", "Flow"), detail: ("极光回旋 · 通透质感", "Luminous aurora & frosted glass"),
         artwork: .ribbon, finish: .glass, shader: .flow, iconDirectory: "Styles/Flow",
-        paper: .init(0xF8F9FC, 0x161822),
-        field: .init(0xFDFEFF, 0x202330),
-        surface: .init(0xFFFFFF, 0x292D3D),
-        rail: .init(0xEFF2FA, 0x1B1E2A),
-        well: .init(0xEBEFF8, 0x303548),
-        selected: .init(0xDCE5FF, 0x354978),
-        gutter: .init(0xF3F6FF, 0x252A3C),
+        paper: .init(0xFDFDFD, 0x262626),
+        field: .init(0xFFFFFF, 0x222222),
+        surface: .init(0xFFFFFF, 0x303030),
+        rail: .init(0xF4F4F4, 0x1E1E1E),
+        well: .init(0xF1F1F2, 0x343436),
+        selected: .init(0xE5E5E6, 0x333335),
+        gutter: .init(0xE2E2E2, 0x303030),
         rule: .init(0x354C84, 0xCCDCFF, contrast: (0x53658B, 0xA8BBE4), alpha: 0.16),
         outline: .init(0x294483, 0xC2D4FF, contrast: (0x314368, 0xD7E4FF), alpha: 0.30),
-        ink: .init(0x191E30, 0xF4F6FF, contrast: (0x090D1A, 0xFFFFFF)),
-        secondary: .init(0x47516A, 0xBFC9E0, contrast: (0x232C45, 0xEEF3FF)),
-        caption: .init(0x55617A, 0xAAB8D3, contrast: (0x303D5D, 0xD5E4FF)),
-        accent: .init(0x414ACC, 0xA3B6FF, contrast: (0x1D329C, 0xDFE8FF)),
+        ink: .init(0x1B1B1D, 0xF3F3F5, contrast: (0x090D1A, 0xFFFFFF)),
+        secondary: .init(0x59595D, 0xB7B7BA, contrast: (0x232C45, 0xEEF3FF)),
+        caption: .init(0x66666B, 0xADADB3, contrast: (0x303D5D, 0xD5E4FF)),
+        accent: .init(0x0063CB, 0x66ABFF, contrast: (0x1D329C, 0xDFE8FF)),
         lake: .init(0x0069BA, 0x71D9FF),
         slate: .init(0x7047CE, 0xC0AAFF),
         jade: .init(0x007779, 0x62E0DA),

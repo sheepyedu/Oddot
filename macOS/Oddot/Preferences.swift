@@ -1,5 +1,15 @@
 import SwiftUI
 
+extension OddotStore {
+    func openRemoteServerSettings(add: Bool = false) {
+        let store = RemoteHostStore.shared
+        store.addOnOpen = add
+        store.openSettings = true
+        openDeepSeekSettings = false
+        showSettings = true
+    }
+}
+
 struct PreferencePane: View {
     @EnvironmentObject var app: OddotStore
     @Environment(\.dismiss) var dismiss
@@ -10,6 +20,7 @@ struct PreferencePane: View {
     @State private var page = RemoteHostStore.shared.openSettings ? 2 : 0
     #endif
     @State var ai = false
+    private var flow: Bool { app.visualStyle == .flow }
     private var pageSymbol: String {
         switch page {
         case 1: "waveform"
@@ -25,8 +36,13 @@ struct PreferencePane: View {
             HStack {
                 SheetHeading(app.t("设置", "Settings"), pageSymbol, tone: app.accent)
                 Spacer()
-                Button(app.t("完成", "Done")) { dismiss() }
-                    .buttonStyle(ConnectorPrimary()).keyboardShortcut(.defaultAction)
+                if flow {
+                    Button(app.t("完成", "Done")) { dismiss() }
+                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                } else {
+                    Button(app.t("完成", "Done")) { dismiss() }
+                        .buttonStyle(ConnectorPrimary()).keyboardShortcut(.defaultAction)
+                }
             }
             Picker(app.t("设置页面", "Settings page"), selection: $page) {
                 Text(app.t("通用", "General")).tag(0)
@@ -64,11 +80,13 @@ struct PreferencePane: View {
         .environment(\.oddotStyle, app.visualStyle)
         .onExitCommand { dismiss() }
             .onAppear {
-                if OddotEdition.isDeepSeek && app.openDeepSeekSettings {
+                if RemoteHostStore.shared.openSettings {
+                    page = 2
+                    RemoteHostStore.shared.openSettings = false
+                } else if OddotEdition.isDeepSeek && app.openDeepSeekSettings {
                     page = 5
                     app.openDeepSeekSettings = false
                 }
-                RemoteHostStore.shared.openSettings = false
             }
             .sheet(isPresented: $ai, onDismiss: { Task { await app.loadAccount() } }) {
                 ConnectorAIView().environmentObject(app)
@@ -92,26 +110,49 @@ struct PreferencePane: View {
                             app.theme = theme
                         } label: {
                             VStack(spacing: 7) {
-                                ZStack {
-                                    HStack(spacing: 0) {
-                                        Rectangle().fill(theme == .dark ? Aizuri.night : Aizuri.daylight)
-                                        Rectangle().fill(theme == .light ? Aizuri.daylight : Aizuri.night)
-                                    }
-                                    HStack(spacing: 10) {
-                                        RoundedRectangle(cornerRadius: 4).fill(theme == .dark ? Aizuri.indigo : Aizuri.pale).frame(
-                                            width: 32)
-                                        VStack(alignment: .leading, spacing: 5) {
-                                            Rectangle().fill(theme == .light ? Aizuri.indigo : Aizuri.pale).frame(width: 30, height: 5)
-                                            ForEach(0..<3, id: \.self) { _ in
-                                                Rectangle().fill(Aizuri.celadon.opacity(0.64)).frame(height: 4)
-                                            }
+                                if flow {
+                                    ZStack {
+                                        HStack(spacing: 0) {
+                                            Rectangle().fill(theme == .dark ? Color(white: 0.16) : .white)
+                                            Rectangle().fill(theme == .light ? .white : Color(white: 0.16))
                                         }
-                                    }.padding(9)
-                                }.frame(height: 72).clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8).strokeBorder(
-                                            selected ? app.accent : Aizuri.rule,
-                                            lineWidth: selected ? 2 : 1))
+                                        HStack(spacing: 10) {
+                                            RoundedRectangle(cornerRadius: 6).fill(app.accent.opacity(0.30)).frame(
+                                                width: 32)
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Capsule().fill(app.accent).frame(width: 30, height: 5)
+                                                ForEach(0..<3, id: \.self) { _ in
+                                                    Capsule().fill(.gray.opacity(0.32)).frame(height: 4)
+                                                }
+                                            }
+                                        }.padding(9)
+                                    }.frame(height: 72).clipShape(RoundedRectangle(cornerRadius: 12))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12).strokeBorder(
+                                                selected ? app.accent : Color.gray.opacity(0.25),
+                                                lineWidth: selected ? 2 : 1))
+                                } else {
+                                    ZStack {
+                                        HStack(spacing: 0) {
+                                            Rectangle().fill(theme == .dark ? Aizuri.night : Aizuri.daylight)
+                                            Rectangle().fill(theme == .light ? Aizuri.daylight : Aizuri.night)
+                                        }
+                                        HStack(spacing: 10) {
+                                            RoundedRectangle(cornerRadius: 4).fill(theme == .dark ? Aizuri.indigo : Aizuri.pale).frame(
+                                                width: 32)
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Rectangle().fill(theme == .light ? Aizuri.indigo : Aizuri.pale).frame(width: 30, height: 5)
+                                                ForEach(0..<3, id: \.self) { _ in
+                                                    Rectangle().fill(Aizuri.celadon.opacity(0.64)).frame(height: 4)
+                                                }
+                                            }
+                                        }.padding(9)
+                                    }.frame(height: 72).clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8).strokeBorder(
+                                                selected ? app.accent : Aizuri.rule,
+                                                lineWidth: selected ? 2 : 1))
+                                }
                                 Text(theme.label(app.english)).foregroundStyle(selected ? app.accent : Color.primary)
                             }
                         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
@@ -127,13 +168,30 @@ struct PreferencePane: View {
                         Button {
                             app.tone = choice
                         } label: {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(choice.color)
+                            if flow {
+                                Circle().fill(
+                                    choice == .system
+                                        ? AnyShapeStyle(
+                                            AngularGradient(
+                                                colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center)
+                                        ) : AnyShapeStyle(choice.color)
+                                )
                                 .frame(width: 22, height: 22)
-                            .overlay {
-                                if choice == app.tone {
-                                    Image(systemName: "checkmark").foregroundStyle(Aizuri.onAction)
-                                        .font(.caption.weight(.bold))
+                                .overlay {
+                                    if choice == app.tone {
+                                        Image(systemName: "checkmark").foregroundStyle(.white).font(.caption.weight(.bold))
+                                            .shadow(radius: 1)
+                                    }
+                                }
+                            } else {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(choice.color)
+                                    .frame(width: 22, height: 22)
+                                .overlay {
+                                    if choice == app.tone {
+                                        Image(systemName: "checkmark").foregroundStyle(Aizuri.onAction)
+                                            .font(.caption.weight(.bold))
+                                    }
                                 }
                             }
                         }.buttonStyle(.plain).help(choice.label(app.english)).accessibilityLabel(

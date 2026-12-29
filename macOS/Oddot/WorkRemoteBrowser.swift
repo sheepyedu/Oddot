@@ -13,9 +13,6 @@ struct WorkHostPicker: View {
         default: return host.contact == .live ? app.t(" ● 在线"," ● Online") : app.t(" ○ 离线"," ○ Offline")
         }
     }
-    private func settings(_ add:Bool) {
-        store.addOnOpen = add; store.openSettings = true; app.showSettings = true
-    }
     var body: some View {
         if work.surface != .desktop {
             Menu {
@@ -29,8 +26,8 @@ struct WorkHostPicker: View {
                     }.disabled(!host.sshEnabled || host.contact == .refused)
                 }
                 Divider()
-                Button { settings(true) } label: { Label(app.t("添加远程服务器","Add remote server"),systemImage:"plus") }
-                Button { settings(false) } label: { Label(app.t("管理服务器","Manage servers"),systemImage:"gearshape") }
+                Button { app.openRemoteServerSettings(add: true) } label: { Label(app.t("添加远程服务器","Add remote server"),systemImage:"plus") }
+                Button { app.openRemoteServerSettings() } label: { Label(app.t("管理服务器","Manage servers"),systemImage:"gearshape") }
             } label: {
                 Label(work.hostLabel,systemImage:work.remoteServerID == nil ? "desktopcomputer":"server.rack")
                     .lineLimit(1).truncationMode(.middle)

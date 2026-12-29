@@ -628,7 +628,7 @@ struct WatchSyncSettingsCard: View {
                 Toggle(app.t("同步 Apple Watch", "Sync Apple Watch"), isOn: $watch.config.enabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .tint(app.accent)
+                    .tint(app.visualStyle.nativeTint(app.accent))
             }
 
             if watch.config.enabled {

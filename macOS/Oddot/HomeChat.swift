@@ -349,6 +349,7 @@ struct HomeChat: Sendable {
             let pictures = files?.images ?? []
             let client = WorkRPC(
                 agent: provider, options: options, access: level, folder: cwd, prompt: body, images: pictures, peers: team)
+            client.inputHooks = hooks
             client.teamEnabled = team != nil
             let relay = team == nil ? nil : WorkPeerMCP(id: UUID())
             try relay?.open()

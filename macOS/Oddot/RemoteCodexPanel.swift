@@ -1,32 +1,12 @@
 import SwiftUI
 
-enum RemoteCodexSyncBridge {
-    static func registerArgs(for profile: RemoteServerProfile) -> [String] {
-        var args = [
-            "codex-remote", "add",
-            "--server-id", profile.id,
-            "--ssh-host", profile.destination,
-            "--label", profile.label,
-            "--codex-dir", profile.codexDataDir.isEmpty ? "~/.codex" : profile.codexDataDir,
-        ]
-        if profile.sshAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if profile.port != 22 { args += ["--ssh-port", String(profile.port)] }
-            if !profile.username.isEmpty { args += ["--ssh-user", profile.username] }
-            if !profile.identityFile.isEmpty { args += ["--identity-file", profile.identityFile] }
-            if !profile.proxyJump.isEmpty { args += ["--proxy-jump", profile.proxyJump] }
-        }
-        if !profile.syncRemoteCodex { args.append("--disabled") }
-        return args
-    }
-
-}
-
 struct RemoteCodexConnectorCard: View {
     @EnvironmentObject private var app: OddotStore
     @ObservedObject private var store = RemoteHostStore.shared
     @ObservedObject private var hub = ConnectorHub.shared
     @State private var showExamples = false
     let servers: [String: ConnectorInfo.RemoteCodexStatus]
+    let manageServers: () -> Void
 
     private func t(_ zh: String, _ en: String) -> String { app.t(zh, en) }
 
@@ -35,6 +15,7 @@ struct RemoteCodexConnectorCard: View {
             DisclosureGroup(isExpanded: $showExamples) {
                 VStack(alignment: .leading, spacing: 6) {
                     exampleRow(t("默认数据根目录", "Default Codex root"), "~/.codex")
+                    exampleRow(t("远端 SSH 环境变量", "Remote SSH environment"), "$CODEX_HOME")
                     exampleRow(t("Linux 常见路径", "Linux default"), "/home/<user>/.codex  ·  /root/.codex")
                     exampleRow(t("自定义目录示例", "Custom profile"), "/data/dev/codex-profile")
                     exampleRow(t("会话日志位置", "Session logs"), "~/.codex/sessions/2026/12/26/rollout-*.jsonl")
@@ -52,13 +33,11 @@ struct RemoteCodexConnectorCard: View {
             HStack {
                 Text(t("已配置服务器", "Configured servers")).font(.callout.weight(.medium))
                 Spacer()
-                Button {
-                    store.openSettings = true
-                    app.showSettings = true
-                } label: {
+                Button(action: manageServers) {
                     Label(t("管理远程服务器", "Manage servers"), systemImage: "gearshape")
                 }
                 .buttonStyle(.link).font(.caption)
+                .accessibilityIdentifier("codexRemote.manageServers")
             }
 
             if store.profiles.isEmpty {
@@ -71,13 +50,25 @@ struct RemoteCodexConnectorCard: View {
                 .font(.caption).foregroundStyle(Aizuri.secondary)
             } else {
                 ForEach(store.profiles) { profile in
-                    let status = servers[profile.id]
+                    let receipt = servers[profile.id]
+                    let status = receipt?.directory == profile.codexDataDir ? receipt : nil
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(profile.label).font(.callout.weight(.medium)).lineLimit(1)
-                            Text(profile.endpoint + "  ·  " + (profile.resolvedCodexHome ?? profile.codexDataDir))
-                                .font(.caption2.monospaced()).foregroundStyle(Aizuri.secondary).lineLimit(1).truncationMode(.middle)
-                            serverStatus(status, profile: profile)
+                            Text(verbatim: profile.endpoint).font(.caption).foregroundStyle(Aizuri.secondary).lineLimit(1)
+                            directory(t("同步目录", "Sync folder"), profile.codexDataDir)
+                                .accessibilityIdentifier("codexRemote.directory." + profile.id)
+                            if let path = status?.resolvedDirectory, path != profile.codexDataDir {
+                                directory(t("上次验证", "Last verified"), path)
+                            }
+                            if !profile.sshEnabled {
+                                Text(t("SSH 已停用", "SSH disabled")).font(.caption).foregroundStyle(Aizuri.secondary)
+                            } else if receipt != nil && status == nil {
+                                Text(t("目录已更改，待验证", "Folder changed. Verify or sync again."))
+                                    .font(.caption).foregroundStyle(Aizuri.secondary)
+                            } else {
+                                serverStatus(status, profile: profile)
+                            }
                         }
                         Spacer()
                         if hub.busyRemoteServerID == profile.id {
@@ -110,6 +101,12 @@ struct RemoteCodexConnectorCard: View {
         .onAppear { hub.refresh() }
     }
 
+    private func directory(_ title: String, _ path: String) -> some View {
+        Text(verbatim: title + " · " + path)
+            .font(.caption.monospaced()).foregroundStyle(Aizuri.secondary)
+            .lineLimit(2).truncationMode(.middle).textSelection(.enabled).help(path)
+    }
+
     private func serverStatus(_ status: ConnectorInfo.RemoteCodexStatus?, profile: RemoteServerProfile) -> some View {
         HStack(spacing: 8) {
             if status?.failed == true {
@@ -119,6 +116,8 @@ struct RemoteCodexConnectorCard: View {
             if let date = status?.lastSync {
                 let stamp = date.formatted(Date.FormatStyle(date: .abbreviated, time: .standard).locale(app.locale))
                 Text(t("最近成功同步 \(stamp)", "Last successful sync \(stamp)")).monospacedDigit()
+            } else if status?.failed != true && status?.resolvedDirectory != nil {
+                Text(t("已验证目录，尚未同步", "Folder verified, not synced yet"))
             } else if status?.failed != true {
                 Text(status == nil && !profile.syncRemoteCodex
                      ? t("未启用同步", "Sync off") : t("尚未同步", "Not synced yet"))
@@ -136,7 +135,7 @@ struct RemoteCodexConnectorCard: View {
     }
 
     private func runServerAction(_ profile: RemoteServerProfile, probe: Bool) {
-        var updated = profile
+        guard var updated = store.profile(profile.id), updated.sshEnabled else { return }
         if !updated.syncRemoteCodex {
             updated.syncRemoteCodex = true
             guard store.save(updated) else {

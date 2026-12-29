@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+
 from oddot_connectors.codex_remote import RemoteCodexConnector, fetch, reader
 from oddot_connectors.codex_remote.__main__ import parser
 
@@ -407,3 +408,323 @@ def test_cli():
     )
     assert parsed.codex_dir == "/中文 profile"
     assert parser().parse_args(["sync-all"]).op == "sync-all"
+
+
+def desktop_profile(tmp_path, directory, **changes):
+    saved = tmp_path / "remote/hosts-v1.json"
+    saved.parent.mkdir(exist_ok=True)
+    config = {
+        "id": UID,
+        "hostname": "example.invalid",
+        "label": "Test",
+        "sshEnabled": True,
+        "syncRemoteCodex": True,
+        "codexDataDir": str(directory),
+        "port": 22,
+        "resolvedCodexHome": "/home/synthetic/.codex",
+        "defaultWorkDir": "/work",
+    }
+    config.update(changes)
+    saved.write_text(json.dumps([config]))
+    return saved
+
+
+@pytest.mark.parametrize("mode", ["probe", "sync", "sync-all", "timer"])
+def test_desktop_correct_wrong_path(sample, tmp_path, monkeypatch, mode):
+    _, root, _, _ = sample
+    from oddot_connectors import codex_remote
+    from oddot_connectors.codex_remote import __main__ as cli
+
+    seen = []
+
+    def transport(_server, request):
+        seen.append(request["codex_dir"])
+        return reader.run(request)
+
+    c = RemoteCodexConnector(tmp_path / "codex-remote", transport=transport)
+    monkeypatch.setattr(cli, "RemoteCodexConnector", lambda: c)
+    wrong = tmp_path / "missing"
+    desktop_profile(tmp_path, wrong)
+    # An old desktop already added this server, but has never synchronized successfully.
+    c.add(UID, "example.invalid", codex_dir=str(wrong))
+    with pytest.raises(ValueError, match="invalid_codex_dir"):
+        c.sync(UID)
+    desktop_profile(tmp_path, root)
+    if mode == "timer":
+        from types import SimpleNamespace
+
+        from oddot_connectors.oddot import reader as scheduled
+
+        monkeypatch.setattr(codex_remote, "RemoteCodexConnector", lambda: c)
+        scheduled.run(SimpleNamespace(source="codex-remote", action="sync"))
+    elif mode == "sync-all":
+        assert cli.main([mode]) == 0
+    else:
+        assert cli.main([mode, "--server-id", UID, "--from-settings"]) == 0
+    assert seen == [str(wrong), str(root)]
+    state = c.status(UID)
+    assert state["resolved_dir"] == str(root.resolve()) and not state["last_error"]
+    assert bool(state["last_ok"]) == (mode != "probe")
+    if mode == "probe":
+        assert not c.messages(UID, UID)
+        assert c.sync(UID)["received"] == 2
+    assert c.sync(UID)["received"] == 0
+
+
+def test_desktop_switch_preserves_but_isolates_previous_root(sample, tmp_path):
+    _, root, _, _ = sample
+    c = RemoteCodexConnector(
+        tmp_path / "codex-remote", transport=lambda _, r: reader.run(r)
+    )
+    c.add(UID, "example.invalid", codex_dir=str(root))
+    assert c.sync(UID)["received"] == 2
+    second = tmp_path / "new location"
+    (second / "sessions").mkdir(parents=True)
+    write(
+        second / "sessions" / ("rollout-" + UID + ".jsonl"),
+        {
+            "type": "session_meta",
+            "payload": {"id": UID, "cwd": "/other", "source": "cli"},
+        },
+        event("user", "second root only"),
+    )
+    desktop_profile(tmp_path, second)
+    assert c.sync_all()[0]["received"] == 1
+    assert [r["text"] for r in c.messages(UID, UID)] == ["second root only"]
+    assert not c.files(UID) and len(c.list_servers()) == 1
+    assert not c.search(UID, "你好")
+    desktop_profile(tmp_path, root)
+    assert c.sync(UID)["received"] == 0 and len(c.messages(UID, UID)) == 2
+    assert not c.search(UID, "second root only")
+    c.forget(UID)
+    assert not c._rows("SELECT 1 FROM inactive_roots")
+    assert not c._rows("SELECT * FROM messages")
+
+
+def test_desktop_does_not_fall_back_to_stale_host(sample, tmp_path):
+    _, root, _, _ = sample
+    c = RemoteCodexConnector(
+        tmp_path / "codex-remote", transport=lambda _, r: reader.run(r)
+    )
+    saved = desktop_profile(tmp_path, root)
+    c.sync(UID, from_settings=True)
+    c.transport = lambda *_: pytest.fail("must not invoke SSH")
+    for change in [{"sshEnabled": False}, {"syncRemoteCodex": False}]:
+        desktop_profile(tmp_path, root, **change)
+        assert not c.sync_all()
+        with pytest.raises(RuntimeError, match="disabled"):
+            c.probe(UID, from_settings=True)
+    desktop_profile(tmp_path, root, hostname="other.invalid")
+    assert c.sync_all() == [{"server_id": UID, "status": "server_binding_conflict"}]
+    with pytest.raises(ValueError, match="server_binding_conflict"):
+        c.sync(UID)
+    saved.unlink()
+    assert not c.sync_all()
+    with pytest.raises(RuntimeError, match="disabled"):
+        c.sync(UID)
+
+
+def test_desktop_edit_during_sync_and_retarget(sample, tmp_path, monkeypatch):
+    _, root, _, _ = sample
+    desktop_profile(tmp_path, root)
+
+    def edit_during_sync(_server, request):
+        data = reader.run(request)
+        desktop_profile(tmp_path, tmp_path / "other")
+        return data
+
+    c = RemoteCodexConnector(tmp_path / "codex-remote", transport=edit_during_sync)
+    with pytest.raises(RuntimeError, match="sync_superseded"):
+        c.sync(UID, from_settings=True)
+    assert not c.messages(UID, UID)
+    c.transport = lambda _, r: reader.run(r)
+    desktop_profile(tmp_path, "$CODEX_HOME")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    with pytest.raises(ValueError, match="codex_home_unset"):
+        c.probe(UID)
+    monkeypatch.setenv("CODEX_HOME", str(root))
+    assert c.probe(UID)["resolved_dir"] == str(root.resolve())
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    with pytest.raises(ValueError, match="root_changed"):
+        c.sync(UID)
+    desktop_profile(tmp_path, root)
+    uid = reader.os.getuid()
+    monkeypatch.setattr(reader.os, "getuid", lambda: uid + 1)
+    with pytest.raises(ValueError, match="host_changed"):
+        c.sync(UID)
+
+
+def test_desktop_alias_uses_ssh_config_only(sample, tmp_path):
+    _, root, _, _ = sample
+    desktop_profile(
+        tmp_path,
+        root,
+        sshAlias="my-host",
+        port=2202,
+        username="ignored",
+        identityFile="/ignored",
+        proxyJump="ignored",
+    )
+    c = RemoteCodexConnector(
+        tmp_path / "codex-remote", transport=lambda _, r: reader.run(r)
+    )
+    c.probe(UID, from_settings=True)
+    saved = c.list_servers()[0]
+    assert saved["ssh_host"] == "my-host"
+    assert all(
+        saved[k] is None
+        for k in ["ssh_port", "ssh_user", "identity_file", "proxy_jump"]
+    )
+
+
+def test_desktop_profile_cli_process_and_cache_restart(tmp_path, sample, monkeypatch):
+    from oddot_connectors import codex_remote
+
+    _, root, _, _ = sample
+    c = RemoteCodexConnector(tmp_path / "codex-remote")
+    desktop_profile(tmp_path, tmp_path / "wrong")
+    monkeypatch.setattr(
+        codex_remote, "ssh_command", lambda _: [sys.executable, "-I", "-B", "-"]
+    )
+    with pytest.raises(RuntimeError, match="invalid_codex_dir"):
+        c.sync(UID, from_settings=True)
+    desktop_profile(tmp_path, root)
+    restarted = RemoteCodexConnector(c.home)
+    assert restarted.probe(UID, from_settings=True)["resolved_dir"] == str(
+        root.resolve()
+    )
+    assert restarted.sync_all()[0]["received"] == 2
+    assert restarted.sync(UID)["received"] == 0
+
+
+def test_desktop_inflight_old_sync_cannot_publish_after_new_root(sample, tmp_path):
+    _, root, _, _ = sample
+    desktop_profile(tmp_path, root)
+    new = tmp_path / "other profile"
+    (new / "sessions").mkdir(parents=True)
+    write(
+        new / "sessions" / ("rollout-" + UID + ".jsonl"),
+        {
+            "type": "session_meta",
+            "payload": {"id": UID, "cwd": "/other", "source": "cli"},
+        },
+        event("user", "fresh result"),
+    )
+
+    def overlap(_server, request):
+        data = reader.run(request)
+        desktop_profile(tmp_path, new)
+        current = RemoteCodexConnector(
+            tmp_path / "codex-remote", transport=lambda _, r: reader.run(r)
+        )
+        assert current.sync(UID)["received"] == 1
+        return data
+
+    c = RemoteCodexConnector(tmp_path / "codex-remote", transport=overlap)
+    with pytest.raises(RuntimeError, match="sync_superseded"):
+        c.sync(UID)
+    assert c.status(UID)["resolved_dir"] == str(new.resolve())
+    assert not c.status(UID)["last_error"]
+    assert [r["text"] for r in c.messages(UID, UID)] == ["fresh result"]
+
+
+def test_desktop_offline_cache_hidden_until_root_reverified(
+    sample, tmp_path, monkeypatch
+):
+    _, root, _, _ = sample
+    c = RemoteCodexConnector(
+        tmp_path / "codex-remote", transport=lambda _, r: reader.run(r)
+    )
+    desktop_profile(tmp_path, root)
+    c.sync(UID)
+    original = c.status(UID)["last_ok"]
+    assert original and c.files(UID) and c.search(UID, "你好")
+
+    # A saved settings change takes effect before any network request.
+    desktop_profile(tmp_path, root, username="different")
+    assert not c.threads(UID) and not c.messages(UID, UID)
+    desktop_profile(tmp_path, root, sshEnabled=False)
+    assert not c.files(UID)
+    desktop_profile(tmp_path, tmp_path / "missing")
+    assert not c.search(UID, "你好")
+    with pytest.raises(ValueError, match="invalid_codex_dir"):
+        c.probe(UID)
+
+    # A failed reactivation must not re-expose cached rows to CLI or Dreaming.
+    desktop_profile(tmp_path, root)
+    with monkeypatch.context() as changed:
+        uid = reader.os.getuid()
+        changed.setattr(reader.os, "getuid", lambda: uid + 1)
+        with pytest.raises(ValueError, match="host_changed"):
+            c.sync(UID)
+    assert c.status(UID)["last_ok"] is None
+    assert c.status(UID)["messages"] is None
+    assert not c._rows("SELECT 1 FROM servers WHERE last_ok IS NOT NULL")
+    assert not c.threads(UID) and not c.messages(UID, UID) and not c.files(UID)
+    assert not c.search(UID, "你好")
+
+    # Keep history and cursor even if the process exits before it can retry.
+    restarted = RemoteCodexConnector(c.home, transport=c.transport)
+    assert not restarted.messages(UID, UID)
+    restarted.probe(UID)
+    assert restarted.status(UID)["last_ok"] == original
+    assert not restarted.status(UID)["last_error"]
+    assert len(restarted.messages(UID, UID)) == 2 and restarted.files(UID)
+    assert restarted.sync(UID)["received"] == 0
+
+
+def test_concurrent_first_probe_cannot_be_replaced_by_old_sync(
+    sample, tmp_path, monkeypatch
+):
+    _, root, _, _ = sample
+    desktop_profile(tmp_path, "$CODEX_HOME")
+    monkeypatch.setenv("CODEX_HOME", str(root))
+    other = tmp_path / "new root"
+    (other / "sessions").mkdir(parents=True)
+    write(other / "sessions" / f"rollout-{UID}.jsonl", event("user", "current"))
+
+    def overlapping_probe(_server, request):
+        result = reader.run(request)
+        monkeypatch.setenv("CODEX_HOME", str(other))
+        owner.probe(UID)
+        return result
+
+    owner = RemoteCodexConnector(
+        tmp_path / "codex-remote", transport=lambda _, r: reader.run(r)
+    )
+    earlier = RemoteCodexConnector(owner.home, transport=overlapping_probe)
+    with pytest.raises(RuntimeError, match="sync_superseded"):
+        earlier.sync(UID)
+    state = owner.status(UID)
+    assert state["resolved_dir"] == str(other.resolve())
+    assert not state["last_error"] and state["last_ok"] is None
+    assert not owner._rows("SELECT * FROM messages")
+    assert owner.sync(UID)["received"] == 1
+    assert [r["text"] for r in owner.messages(UID, UID)] == ["current"]
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_forget_preserves_desktop_ownership_until_remove(sample, tmp_path, legacy):
+    _, root, _, _ = sample
+    c = RemoteCodexConnector(
+        tmp_path / "codex-remote", transport=lambda _, r: reader.run(r)
+    )
+    if legacy:
+        c.add(UID, "example.invalid", codex_dir=str(root))
+        c.sync(UID)
+    saved = desktop_profile(tmp_path, root)
+    if not legacy:
+        c.sync(UID, from_settings=True)
+    c.forget(UID)
+    saved.unlink()
+    c.transport = lambda *_: pytest.fail("deleted desktop host must not trigger SSH")
+    assert not c.sync_all()
+    with pytest.raises(RuntimeError, match="disabled"):
+        c.sync(UID)
+    c.remove(UID)
+    assert not c._rows("SELECT 1 FROM desktop_hosts")
+    # Explicitly adding an independent CLI subscription still works.
+    c.transport = lambda _, r: reader.run(r)
+    c.add(UID, "example.invalid", codex_dir=str(root))
+    assert c.sync_all()[0]["received"] == 2
+    assert c.messages(UID, UID)

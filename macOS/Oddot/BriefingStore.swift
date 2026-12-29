@@ -69,7 +69,7 @@ struct BriefingRequest: Identifiable {
     let id = UUID()
     let key: BriefingKey
     let prompt: String
-    let route = DeepSeekHarness.interactiveConfig
+    let route = try? AssistantRoute.current()
 }
 
 @MainActor final class BriefingStore: ObservableObject {
@@ -201,15 +201,13 @@ struct BriefingRequest: Identifiable {
                 }
             }
             do {
-                if OddotEdition.isDeepSeek {
-                    guard request.route?.stillSelected == true else { throw WorkIssue.authorization }
-                    if generate != nil {
-                        let home = key.url.deletingLastPathComponent().deletingLastPathComponent()
-                        guard let setup = try? DreamSetup.load(home), setup.stage == .authorized,
-                              setup.accountStamp == request.route?.routeDigest else { throw WorkIssue.authorization }
-                    }
+                guard let route = request.route else { throw WorkIssue.authorization }
+                if OddotEdition.isDeepSeek, generate != nil {
+                    let home = key.url.deletingLastPathComponent().deletingLastPathComponent()
+                    guard let setup = try? DreamSetup.load(home), setup.stage == .authorized,
+                          setup.accountStamp == route.routeDigest else { throw WorkIssue.authorization }
                 }
-                let result = try await DeepSeekHarness.$authorizedRoute.withValue(request.route) {
+                let result = try await route.withApproval {
                     try await (generate ?? answer)(request.prompt).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 guard !Task.isCancelled, running[key] == request.id else { return }

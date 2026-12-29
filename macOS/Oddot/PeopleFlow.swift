@@ -76,26 +76,31 @@ struct PeopleFlow: View {
 /// The static wash is independent of the frame clock. The canvas draws two ribbons
 /// in the corners, leaving the center free for names and relationship lines.
 struct PeopleFlowBackdrop: View {
+    @Environment(\.oddotStyle) private var style
     let dark: Bool
     let time: Double
     let waves: [PeopleFlowWave]
 
     var body: some View {
+        let flow = style == .flow
+        let ink = flow ? (dark ? FlowPeopleInk.sky : Color(red: 0.10, green: 0.51, blue: 0.94))
+                       : (dark ? Aizuri.pale : Aizuri.azurite)
+        let mid = flow ? (dark ? FlowPeopleInk.iris : Color(red: 0.41, green: 0.35, blue: 0.89))
+                       : (dark ? Aizuri.celadon : Aizuri.indigo)
+        let opacity = flow ? (dark ? 0.34 : 0.30) : (dark ? 0.30 : 0.31)
         ZStack {
-            PeopleWash(dark: dark).equatable()
+            PeopleWash(dark: dark, style: style).equatable()
             Canvas(rendersAsynchronously: true) { ctx, size in
                 guard size.width > 0, size.height > 0 else { return }
                 let bends = PeopleRibbon.bends(size: size, time: time, waves: waves)
                 for top in [true, false] {
                     let ribbon = PeopleRibbon(size: size, time: time, top: top, bends: bends)
-                    let ink = dark ? Aizuri.pale : Aizuri.azurite
-                    let mid = dark ? Aizuri.celadon : Aizuri.indigo
                     let stops: [Gradient.Stop] = [
                         .init(color: ink.opacity(0), location: 0),
                         .init(color: mid.opacity(0.28), location: 0.32),
-                        .init(color: ink.opacity(0.85), location: 0.64),
+                        .init(color: ink.opacity(flow ? 0.88 : 0.85), location: 0.64),
                         .init(color: mid, location: 0.91),
-                        .init(color: mid.opacity(0.64), location: 1),
+                        .init(color: mid.opacity(flow ? 0.68 : 0.64), location: 1),
                     ]
                     let shade = GraphicsContext.Shading.linearGradient(
                         Gradient(stops: stops), startPoint: CGPoint(x: size.width * (top ? 0.08 : 0.92), y: 0),
@@ -104,7 +109,7 @@ struct PeopleFlowBackdrop: View {
                         let t = Double(line) / 12 - 1
                         var layer = ctx
                         let silk = 0.68 + 0.32 * cos(8.4 * t + time * 0.49)
-                        layer.opacity = (dark ? 0.30 : 0.31) * silk
+                        layer.opacity = opacity * silk
                         let path = ribbon.path(strand: t)
                         layer.stroke(path, with: shade, lineWidth: line.isMultiple(of: 8) ? 0.93 : 0.61)
                     }
@@ -202,11 +207,29 @@ struct PeopleRibbon {
 
 private struct PeopleWash: View, Equatable {
     let dark: Bool
+    let style: OddotStyle
     var body: some View {
         Canvas { ctx, size in
             let w = size.width
             let h = size.height
             let stage = Path(CGRect(origin: .zero, size: size))
+            if style == .flow {
+                let paper =
+                    dark ? Color(red: 0.099, green: 0.100, blue: 0.117) : Color(red: 0.988, green: 0.987, blue: 0.997)
+                ctx.fill(stage, with: .color(paper))
+                let sky = FlowPeopleInk.sky
+                let violet = FlowPeopleInk.iris
+                let wash: [(CGPoint, Color, CGFloat)] = [
+                    (CGPoint(x: w * 0.08, y: h * 0.88), sky, h * 0.54),
+                    (CGPoint(x: w * 0.96, y: h * 0.12), violet, h * 0.58),
+                    (CGPoint(x: w * 0.5, y: h * 0.5), FlowPeopleInk.haze, min(w, h) * 0.21),
+                ]
+                for (point, color, radius) in wash {
+                    let light = Gradient(colors: [color.opacity(dark ? 0.12 : 0.19), color.opacity(0)])
+                    ctx.fill(stage, with: .radialGradient(light, center: point, startRadius: 0, endRadius: radius))
+                }
+                return
+            }
             let paper = dark ? Aizuri.night : Aizuri.daylight
             ctx.fill(stage, with: .color(paper))
             // Pale coordinate marks on the plate. Keep them independent of the

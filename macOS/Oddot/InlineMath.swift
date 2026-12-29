@@ -116,6 +116,7 @@ struct FormulaParagraph: View {
     let size:Int
     var inlineFiles=0
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.oddotStyle) private var style
     @Environment(\.openURL) private var openURL
     @State private var width=0
     @State private var height:CGFloat=28
@@ -123,10 +124,14 @@ struct FormulaParagraph: View {
     var body: some View {
         Group {
             if let bodyHTML {
+                // Keep KaTeX output cached. Only the surrounding paragraph changes with the host.
+                let dark = scheme == .dark
+                let ink = style == .flow ? (dark ? "#eeeeee" : "#202124") : (dark ? "#F4EEDF" : "#1D3657")
+                let link = style == .flow ? "#388cff" : (dark ? "#95C3DA" : "#295B79")
                 let html="""
                 <style>html,body{background:transparent;margin:0;padding:0;overflow:hidden}
-                body{font:\(size)px/1.6 system-ui;white-space:pre-wrap;color:\(scheme == .dark ? "#F4EEDF":"#1D3657");width:\(width)px;overflow-x:auto}
-                a{color:\(scheme == .dark ? "#95C3DA":"#295B79")}math{font-size:1.1em}.equation{overflow-x:auto;padding:6px 0}</style>
+                body{font:\(size)px/1.6 system-ui;white-space:pre-wrap;color:\(ink);width:\(width)px;overflow-x:auto}
+                a{color:\(link)}math{font-size:1.1em}.equation{overflow-x:auto;padding:6px 0}</style>
                 """ + bodyHTML
                 WorkPreview(html:html,measured:{ height=max(20,$0) },open:{openURL($0)},inlineFiles:inlineFiles)
                     .frame(height:height)

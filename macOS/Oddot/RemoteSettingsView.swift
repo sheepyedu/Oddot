@@ -117,6 +117,9 @@ struct RemoteProfileEditor: View {
                         }.disabled(pinned)
                         field(app.t("工作目录", "Workspace"), text: $host.defaultWorkDir)
                         field("CODEX_HOME", text: $host.codexDataDir)
+                        Text(app.t("远程 Codex 的同步目录。默认 ~/.codex，也可填绝对路径或 $CODEX_HOME（读取远端 SSH 环境）。",
+                                   "Remote Codex sync folder. Use ~/.codex, an absolute path, or $CODEX_HOME from the remote SSH environment."))
+                            .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
                     }.formStyle(.columns).sheetInset()
                     Toggle(isOn: $host.sshEnabled) {
                         HStack {
@@ -128,6 +131,9 @@ struct RemoteProfileEditor: View {
                         SheetNote(app.t("端口必须是 1–65535 的整数。", "Enter a port from 1 to 65535."), warning: true)
                     } else if host.label.isEmpty || host.hostname.isEmpty {
                         SheetNote(app.t("请填写显示名称和主机名。", "Enter a display name and host name."))
+                    } else if !host.validSyncDirectory {
+                        SheetNote(app.t("同步目录应为 ~/.codex、远端绝对目录或 $CODEX_HOME。请勿使用 ..。",
+                                        "Use ~/.codex, an absolute remote folder, or $CODEX_HOME. Do not use .. components."), warning: true)
                     } else if !host.valid {
                         SheetNote(app.t("请检查 SSH 字段，目录需以 ~ 或 / 开头。", "Check the SSH fields and use paths starting with ~ or /."), warning: true)
                     }
@@ -153,7 +159,7 @@ struct RemoteProfileEditor: View {
                         if !edited.sshEnabled { RemoteRuntimeClient.shared.disconnect(edited.id) }
                         dismiss()
                     } else { failed = true }
-                }.buttonStyle(SheetPrimary()).disabled(!host.valid).keyboardShortcut(.defaultAction)
+                }.buttonStyle(SheetPrimary()).disabled(!host.valid || !host.validSyncDirectory).keyboardShortcut(.defaultAction)
             }.sheetControls()
         }.padding(22).sheetBounds(width: 522, height: 558).sheetTint(Aizuri.accent)
             .onChange(of: host) { _, _ in failed = false }

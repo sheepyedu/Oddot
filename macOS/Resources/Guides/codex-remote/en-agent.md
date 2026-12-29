@@ -7,11 +7,11 @@
 
 ## What to do
 
-1. In Oddot, open Settings → Remote Servers, import an SSH alias or add a host, verify its fingerprint and enable Sync remote Codex.
+1. In Oddot, open Connectors → Remote Codex and click Manage servers. Add or edit the SSH host, check its identity and allow SSH connections.
 
-2. In Oddot, open Connectors → Remote Codex, select the server and confirm its Codex data directory (default `~/.codex`, or a custom path such as `/data/dev/codex-profile`).
+2. In Oddot, set CODEX_HOME to the remote data folder and save. Use `~/.codex` or an absolute path such as `/data/dev/codex-profile`. Enter `$CODEX_HOME` only if non-interactive SSH provides it.
 
-3. In Oddot, click Probe folder to verify the resolved directory and readable session count, then click Sync now. When the local privacy filter is enabled, content is filtered before storage.
+3. In Oddot, return to Remote Codex, check Sync folder and click Probe. If the resolved path differs, it appears under Last verified. Click Sync and check the last successful sync time.
 
 4. In Oddot, return to Home and search remote discussions by project, date or topic. Fetch referenced remote files only when you explicitly request them.
 

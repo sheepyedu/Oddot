@@ -2,8 +2,28 @@ import SwiftUI
 
 struct DeskBackground: View {
     @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var accent: Color = .accentColor
+    var systemTone = true
+
     var body: some View {
-        Aizuri.colors(for: style).paper.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        let dark = scheme == .dark
+        ZStack {
+            if style == .flow {
+                Color(white: dark ? 0.149 : 0.994)
+                if !opaque {
+                    LinearGradient(colors: [.white.opacity(dark ? 0.017 : 0.45), .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                    RadialGradient(colors: [accent.opacity(systemTone ? 0.012 : 0.043), .clear],
+                                   center: .bottomTrailing, startRadius: 5, endRadius: 510)
+                }
+            } else {
+                Aizuri.colors(for: style).paper
+            }
+        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+         .animation(reduce || style != .flow ? nil : .easeInOut(duration: 0.38), value: accent)
     }
 }
 
@@ -64,7 +84,7 @@ private struct PrintSurface: ViewModifier {
         let strong = contrast == .increased
         let translucent = glass && !strong && !opaque
         // Preserve smaller, deliberately specified radii on compact controls.
-        let shape = RoundedRectangle(cornerRadius: glass && radius >= Aizuri.radius ? 14 : radius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: style.surfaceRadius(radius), style: .continuous)
         let line = focused ? Aizuri.accent : strong ? Aizuri.secondary : (edge ?? Aizuri.rule)
         content
             .background {
@@ -147,7 +167,7 @@ struct SheetHeading: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: title)
-                    .font(.system(size: 19, weight: .semibold)).foregroundStyle(Aizuri.ink)
+                    .font(.system(size: style == .flow ? 18 : 19, weight: .semibold)).foregroundStyle(Aizuri.ink)
                     .accessibilityAddTraits(.isHeader)
                 if let detail, !detail.isEmpty {
                     Text(verbatim: detail).font(.callout).foregroundStyle(Aizuri.secondary)
@@ -168,9 +188,9 @@ private struct SheetTint: ViewModifier {
         content
             .foregroundStyle(Aizuri.ink)
             .backgroundStyle(Aizuri.field)
-            .tint(tone)
+            .tint(style.nativeTint(tone))
             .background {
-                Aizuri.paper
+                (style == .flow ? Color(nsColor: .windowBackgroundColor) : Aizuri.paper)
                     .overlay(alignment: .top) {
                         if !opaque && contrast != .increased {
                             if style.palette.finish == .glass {
@@ -189,10 +209,22 @@ private struct SheetTint: ViewModifier {
 private struct SheetInset: ViewModifier {
     @Environment(\.oddotStyle) private var style
     let inset: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     func body(content: Content) -> some View {
+        let border = RoundedRectangle(cornerRadius: 14, style: .continuous)
         content.frame(maxWidth: .infinity, alignment: .leading)
             .padding(inset)
-            .printSurface(style.palette.finish == .glass ? Aizuri.surface : Aizuri.field)
+            .background {
+                if style == .flow {
+                    border.fill(opaque ? Aizuri.field : Color.white.opacity(scheme == .dark ? 0.047 : 0.72))
+                        .overlay { border.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.35 : 0.09)) }
+                        .allowsHitTesting(false)
+                } else {
+                    Color.clear.printSurface(Aizuri.field).allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -236,14 +268,22 @@ struct SheetNote: View {
 
 /// Keep the system editor, cursor, keyboard navigation and selection behavior.
 private struct InsetField: ViewModifier {
+    @Environment(\.oddotStyle) private var style
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
 
     func body(content: Content) -> some View {
         content
             .textFieldStyle(.plain)
-            .padding(.horizontal, 7).padding(.vertical, 4)
-            .printSurface(Aizuri.well, radius: Aizuri.smallRadius, focused: focused)
+            .padding(.horizontal, style == .flow ? 8 : 7).padding(.vertical, 4)
+            .background {
+                if style == .flow {
+                    RoundedRectangle(cornerRadius: 7).fill(.background)
+                        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: focused ? 2 : 1) }
+                } else {
+                    Color.clear.printSurface(Aizuri.well, radius: Aizuri.smallRadius, focused: focused)
+                }
+            }
             .opacity(enabled ? 1 : 0.68)
     }
 }
@@ -264,26 +304,53 @@ struct QuietPill: ButtonStyle {
         @Environment(\.isEnabled) private var enabled
         @State private var hovering = false
         @Environment(\.accessibilityReduceMotion) private var reduce
+        @Environment(\.oddotStyle) private var style
+        @Environment(\.colorScheme) private var scheme
         var body: some View {
-            label.padding(.horizontal, compact ? 11 : 15)
-                .frame(height: compact ? 30 : 34)
-                .foregroundStyle(hovering ? Aizuri.ink : Aizuri.secondary)
-                .printSurface(pressed ? Aizuri.selected : hovering ? Aizuri.well : Aizuri.field,
-                              radius: Aizuri.smallRadius, edge: hovering ? Aizuri.outline : Aizuri.rule)
-                .contentShape(Rectangle())
-                .opacity(enabled ? 1 : 0.55)
-                .scaleEffect(pressed && !reduce ? 0.982 : 1)
-                .onHover { hovering = $0 }
-                .animation(reduce ? nil : .smooth(duration: 0.15), value: hovering)
-                .animation(reduce ? nil : .smooth(duration: 0.12), value: pressed)
+            if style == .flow {
+                label.padding(.horizontal, compact ? 11 : 15).frame(height: compact ? 30 : 34)
+                    .foregroundStyle(Color.primary.opacity(hovering ? 1 : 0.86))
+                    .opacity(enabled ? 1 : 0.50)
+                    .background(Color.primary.opacity(pressed ? 0.12 : hovering ? 0.075 : (scheme == .dark ? 0.025 : 0.009)), in: Capsule())
+                    .overlay { Capsule().strokeBorder(Color.primary.opacity(hovering ? 0.20 : 0.115)).allowsHitTesting(false) }
+                    .contentShape(Capsule())
+                    .scaleEffect(pressed && !reduce ? 0.972 : 1)
+                    .offset(y: hovering && !pressed && !reduce ? -1 : 0)
+                    .onHover { hovering = $0 }
+                    .animation(reduce ? nil : .smooth(duration: 0.18), value: hovering)
+                    .animation(reduce ? nil : .smooth(duration: 0.14), value: pressed)
+            } else {
+                label.padding(.horizontal, compact ? 11 : 15)
+                    .frame(height: compact ? 30 : 34)
+                    .foregroundStyle(hovering ? Aizuri.ink : Aizuri.secondary)
+                    .printSurface(pressed ? Aizuri.selected : hovering ? Aizuri.well : Aizuri.field,
+                                  radius: Aizuri.smallRadius, edge: hovering ? Aizuri.outline : Aizuri.rule)
+                    .contentShape(Rectangle())
+                    .opacity(enabled ? 1 : 0.55)
+                    .scaleEffect(pressed && !reduce ? 0.982 : 1)
+                    .onHover { hovering = $0 }
+                    .animation(reduce ? nil : .smooth(duration: 0.15), value: hovering)
+                    .animation(reduce ? nil : .smooth(duration: 0.12), value: pressed)
+            }
         }
     }
 }
 
 struct SheetPrimary: ButtonStyle {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
+        if style == .flow {
+            configuration.label.font(.system(size: 13, weight: .medium))
+                .padding(.horizontal, 15).frame(height: 31)
+                .foregroundStyle(scheme == .dark ? Color(white: 0.1) : .white)
+                .background(Color.primary.opacity(configuration.isPressed ? 0.7 : 0.92), in: Capsule())
+                .background(Color(nsColor: .windowBackgroundColor), in: Capsule())
+                .contentShape(Capsule())
+                .opacity(enabled ? 1 : 0.5)
+        } else {
         configuration.label.font(.system(size: 13, weight: .semibold))
             .padding(.horizontal, 15).frame(height: 31)
             .foregroundStyle(Aizuri.onAction)
@@ -292,5 +359,115 @@ struct SheetPrimary: ButtonStyle {
             .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.48)
             .scaleEffect(configuration.isPressed && !reduced ? 0.98 : 1)
             .animation(reduced ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+    }
+}
+
+extension View {
+    func recentRowSurface(selected: Bool, hovered: Bool) -> some View {
+        let flow = OddotStyle.active == .flow
+        return background(flow ? Color.primary.opacity(selected ? 0.075 : hovered ? 0.04 : 0)
+                          : (selected ? Aizuri.selected : hovered ? Aizuri.field : Color.clear),
+                          in: .rect(cornerRadius: flow ? 10 : 6))
+    }
+}
+
+/// Keep a single editor (and its selection, composition, undo stack and focus).
+/// All style changes take place in its non-interactive layers.
+private struct ComposerSurface: ViewModifier {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    let focused: Bool
+    let work: Bool
+    let split: Bool
+
+    func body(content: Content) -> some View {
+        let flow = style == .flow
+        let border = RoundedRectangle(cornerRadius: work ? 22 : 26, style: .continuous)
+        let shadow = flow && !work && !opaque
+        content.background {
+            if flow {
+                let night = Color(white: work ? 0.135 : 0.195)
+                let base = scheme == .dark ? night.opacity(work ? 0.95 : 0.94) : Color.white.opacity(work ? 0.9 : 0.93)
+                if opaque || contrast == .increased {
+                    border.fill(scheme == .dark ? night : Color.white)
+                } else {
+                    border.fill(base).glassEffect(.regular, in: border).allowsHitTesting(false)
+                }
+            } else {
+                Color.clear.printSurface(Aizuri.surface, radius: split ? 8 : Aizuri.paneRadius,
+                                         edge: Aizuri.outline, focused: focused).allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if flow {
+                border.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.50 : focused ? 0.19 : work ? 0.10 : 0.095))
+                    .allowsHitTesting(false)
+            }
+        }
+        .shadow(color: .black.opacity(shadow ? (focused ? 0.06 : 0.028) : 0), radius: 24, y: 5)
+        .shadow(color: .black.opacity(shadow ? 0.05 : 0), radius: 10, y: 4)
+    }
+}
+
+extension View {
+    func oddotComposer(focused: Bool, work: Bool = false, split: Bool = false) -> some View {
+        modifier(ComposerSurface(focused: focused, work: work, split: split))
+    }
+
+    func messageBubble() -> some View {
+        background {
+            if OddotStyle.active == .flow {
+                RoundedRectangle(cornerRadius: 17).fill(Color.primary.opacity(0.067))
+            } else { Color.clear.printSurface(Aizuri.well) }
+        }
+    }
+}
+
+/// The two assistant panels share the same editing and focus behavior in both designs.
+private struct AssistantPanelSurface: ViewModifier {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    let accent: Color
+    let focused: Bool
+    let todoExpanded: Bool?
+
+    func body(content: Content) -> some View {
+        let todo = todoExpanded != nil
+        let collapsed = todoExpanded == false
+        let face = RoundedRectangle(cornerRadius: collapsed ? 16 : 19, style: .continuous)
+        content.background {
+            if style == .flow {
+                let colors = todo ? [Color.teal.opacity(0.08), accent.opacity(0.09), .purple.opacity(0.075)]
+                                  : [accent.opacity(0.07), .purple.opacity(0.035)]
+                if opaque { face.fill(Aizuri.field) }
+                face.fill(Color.white.opacity(scheme == .dark ? 0.035 : 0.7))
+                face.fill(LinearGradient(colors: colors, startPoint: todo ? .leading : .topLeading,
+                                          endPoint: todo ? .trailing : .bottomTrailing))
+                face.strokeBorder(accent.opacity(contrast == .increased ? 0.65 : 0.12))
+            } else {
+                Color.clear.printSurface(Aizuri.well, radius: todoExpanded == true ? Aizuri.paneRadius : Aizuri.radius, focused: focused)
+            }
+        }
+    }
+}
+
+extension View {
+    func assistantPanel(accent: Color, focused: Bool, todoExpanded: Bool? = nil) -> some View {
+        modifier(AssistantPanelSurface(accent: accent, focused: focused, todoExpanded: todoExpanded))
+    }
+
+    func assistantQuestion(style: OddotStyle, accent: Color, radius: CGFloat) -> some View {
+        background {
+            if style == .flow {
+                RoundedRectangle(cornerRadius: 14).fill(accent.opacity(0.11))
+            } else {
+                Color.clear.printSurface(Aizuri.field, radius: radius)
+            }
+        }
     }
 }

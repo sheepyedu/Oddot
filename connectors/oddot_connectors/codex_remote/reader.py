@@ -463,18 +463,24 @@ def run(request):
     root = resolve_root(request.get("codex_dir", request.get("codex_home", "~/.codex")))
     if request.get("resolved_dir") and request["resolved_dir"] != str(root):
         raise ValueError("root_changed")
+
     # Bind the subscription to this remote account and directory, even if an SSH alias is retargeted.
-    host = digest(
-        json.dumps(
-            [
-                os.uname().nodename,
-                os.getuid(),
-                str(root),
-                root.stat().st_dev,
-                root.stat().st_ino,
-            ]
+    def identity(path):
+        stat = path.stat()
+        return digest(
+            json.dumps(
+                [os.uname().nodename, os.getuid(), str(path), stat.st_dev, stat.st_ino]
+            )
         )
-    )
+
+    account = digest(json.dumps([os.uname().nodename, os.getuid()]))
+    if request.get("account") and request["account"] != account:
+        raise ValueError("host_changed")
+    if (previous := request.get("previous_root")) and identity(
+        resolve_root(previous["resolved_dir"])
+    ) != previous["identity"]:
+        raise ValueError("host_changed")
+    host = identity(root)
     if request.get("binding") and request["binding"] != host:
         raise ValueError("host_changed")
     action = request.get("action", "scan")
@@ -497,6 +503,7 @@ def run(request):
         ]
         result = {
             "binding": host,
+            "account": account,
             "resolved_dir": str(root),
             "threads": list(selected.values()),
             "files": files,

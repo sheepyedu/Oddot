@@ -6,7 +6,15 @@ enum PeopleInk {
     static var sky: Color { Aizuri.lake }
 }
 
+enum FlowPeopleInk {
+    static let graphite = Color(red: 0.34, green: 0.36, blue: 0.42)
+    static let iris = Color(red: 0.61, green: 0.56, blue: 1.0)
+    static let sky = Color(red: 0.38, green: 0.75, blue: 1.0)
+    static let haze = Color(red: 0.81, green: 0.80, blue: 1.0)
+}
+
 struct ActivityTag: View {
+    @Environment(\.oddotStyle) private var style
     @EnvironmentObject private var app: OddotStore
     let activity: PeopleActivity
     private var icon: String {
@@ -17,12 +25,16 @@ struct ActivityTag: View {
         }
     }
     var body: some View {
-        Label(activity.label(app.english), systemImage: icon)
-            .font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(Aizuri.secondary)
+        let label = Label(activity.label(app.english), systemImage: icon)
+            .font(.caption.weight(.medium)).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.83).fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Aizuri.well, in: .rect(cornerRadius: 5))
             .help(activity.basis(app.english))
+        if style == .flow {
+            label.foregroundStyle(.secondary).background(.primary.opacity(0.055), in: Capsule())
+        } else {
+            label.foregroundStyle(Aizuri.secondary).background(Aizuri.well, in: .rect(cornerRadius: 5))
+        }
     }
 }
 
@@ -230,6 +242,9 @@ enum PeopleZoom {
 }
 
 struct PeopleMap: View {
+    @Environment(\.oddotStyle) private var style
+    private var isFlow: Bool { style == .flow }
+    private var corner: CGFloat { isFlow ? 25 : Aizuri.radius }
     @EnvironmentObject var app: OddotStore
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.colorScheme) private var scheme
@@ -269,8 +284,8 @@ struct PeopleMap: View {
                             ForEach([0.43, 0.69, 0.96], id: \.self) { ratio in
                                 let size = min(layout.size.width, layout.size.height) * ratio
                                 Circle().strokeBorder(
-                                    PeopleInk.current.opacity(dark ? 0.26 : 0.19),
-                                    style: StrokeStyle(lineWidth: 0.85, dash: [2, 5])
+                                    isFlow ? FlowPeopleInk.iris.opacity(dark ? 0.19 : 0.13) : PeopleInk.current.opacity(dark ? 0.26 : 0.19),
+                                    style: isFlow ? StrokeStyle(lineWidth: 1, dash: [3, 6]) : StrokeStyle(lineWidth: 0.85, dash: [2, 5])
                                 )
                                 .frame(width: size, height: size).position(layout.center).allowsHitTesting(false)
                             }
@@ -297,8 +312,9 @@ struct PeopleMap: View {
             )
             .overlay(alignment: .bottomLeading) { legend.padding(12) }
             .overlay(alignment: .bottomTrailing) { controls.padding(12) }
-            .clipShape(.rect(cornerRadius: Aizuri.radius))
-            .overlay(RoundedRectangle(cornerRadius: Aizuri.radius).strokeBorder(Aizuri.rule).allowsHitTesting(false))
+            .clipShape(.rect(cornerRadius: corner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: corner)
+                .strokeBorder(isFlow ? Color.primary.opacity(0.065) : Aizuri.rule).allowsHitTesting(false))
         }
         .onChange(of: visible.map(\.id)) { _, ids in
             feedback.pointer = nil
@@ -358,9 +374,13 @@ struct PeopleMap: View {
         Button {
             help = true
         } label: {
-            Image(systemName: "info.circle").font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Aizuri.secondary).frame(width: 27, height: 27)
-                .printSurface(Aizuri.surface, radius: 6)
+            let icon = Image(systemName: "info.circle").font(.system(size: 15, weight: .medium))
+                .frame(width: 27, height: 27)
+            if isFlow {
+                icon.foregroundStyle(.secondary).background(.thinMaterial, in: Circle())
+            } else {
+                icon.foregroundStyle(Aizuri.secondary).printSurface(Aizuri.surface, radius: 6)
+            }
         }.buttonStyle(.plain)
             .help(app.t("联系频率", "Contact frequency"))
             .accessibilityLabel(app.t("联系频率", "Contact frequency"))
@@ -386,10 +406,10 @@ struct PeopleMap: View {
                 }.fixedSize(horizontal: false, vertical: true).frame(width: 290).padding(18)
             }
     }
-    private var controls: some View {
+    @ViewBuilder private var controls: some View {
         let limit = PeopleZoom.levels[step]
         let count = min(rows.count, limit)
-        return HStack(spacing: 3) {
+        let buttons = HStack(spacing: 3) {
             Button { setStep(step - 1) } label: {
                 Image(systemName: "minus").frame(width: 26, height: 26)
             }
@@ -407,8 +427,13 @@ struct PeopleMap: View {
             .disabled(step == PeopleZoom.levels.count - 1).help(app.t("放大，聚焦常联系人", "Zoom in on frequent contacts"))
             .accessibilityIdentifier("people.zoom.in")
         }
-        .font(.system(size: 12, weight: .medium)).foregroundStyle(Aizuri.secondary)
-        .buttonStyle(.plain).padding(3).printSurface(Aizuri.surface, radius: 7)
+        .font(.system(size: 12, weight: .medium)).buttonStyle(.plain).padding(3)
+        if isFlow {
+            buttons.foregroundStyle(.secondary).background(.thinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.06)).allowsHitTesting(false))
+        } else {
+            buttons.foregroundStyle(Aizuri.secondary).printSurface(Aizuri.surface, radius: 7)
+        }
     }
     private func setStep(_ next: Int) {
         guard PeopleZoom.levels.indices.contains(next) else { return }
@@ -464,29 +489,43 @@ struct ContactSpoke: Shape {
 }
 
 private struct PeopleSpokes: View {
+    @Environment(\.oddotStyle) private var style
     let layout: ContactLayout
     let ids: [UUID]
     let active: UUID?
     let feedback: PeopleFeedback
     let dark: Bool
 
+    private func stroke(selected: Bool) -> StrokeStyle {
+        if style == .flow {
+            return StrokeStyle(lineWidth: selected ? 1.45 : 1, lineCap: .round, dash: selected ? [] : [2, 5])
+        }
+        return StrokeStyle(lineWidth: selected ? 1.8 : 0.9, lineCap: .butt, dash: selected ? [] : [3, 4])
+    }
+
+    private func lineColor(focused: Bool) -> Color {
+        if style == .flow {
+            return Color.primary.opacity(focused ? 0.52 : (ids.count > 10 ? (dark ? 0.18 : 0.13) : (dark ? 0.23 : 0.20)))
+        }
+        return PeopleInk.current.opacity(focused ? 0.85 : (ids.count > 10 ? (dark ? 0.30 : 0.27) : (dark ? 0.47 : 0.42)))
+    }
+
     var body: some View {
         let focused = feedback.focused
+        let selection = style == .flow ? [FlowPeopleInk.sky, FlowPeopleInk.iris] : [PeopleInk.sky, Aizuri.ink]
         ZStack(alignment: .topLeading) {
             ForEach(Array(ids.enumerated()), id: \.element) { index, id in
                 let target = layout.positions[index]
                 let selected = active == id
-                let color = PeopleInk.current.opacity(
-                    focused == index ? 0.85 : (ids.count > 10 ? (dark ? 0.30 : 0.27) : (dark ? 0.47 : 0.42)))
+                let color = lineColor(focused: focused == index)
                 let endpoint = UnitPoint(
                     x: target.x / max(1, layout.size.width), y: target.y / max(1, layout.size.height))
                 ContactSpoke(center: layout.center, person: target, diameter: layout.diameter)
                     .stroke(
                         LinearGradient(
-                            colors: selected ? [PeopleInk.sky, Aizuri.ink] : [color, color],
+                            colors: selected ? selection : [color, color],
                             startPoint: .center, endPoint: endpoint),
-                        style: StrokeStyle(
-                            lineWidth: selected ? 1.8 : 0.9, lineCap: .butt, dash: selected ? [] : [3, 4]))
+                        style: stroke(selected: selected))
             }
         }
         .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
@@ -495,6 +534,8 @@ private struct PeopleSpokes: View {
 }
 
 private struct PeopleBadge: View {
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduce
     let feedback: PeopleFeedback
     let index: Int
@@ -504,7 +545,7 @@ private struct PeopleBadge: View {
 
     var body: some View {
         let raised = feedback.focused == index
-        PeopleFace(row: row, d: d, chosen: chosen, raised: raised)
+        PeopleFace(row: row, d: d, chosen: chosen, raised: raised, style: style, dark: scheme == .dark)
             .equatable()
             .animation(reduce ? nil : .easeOut(duration: 0.16), value: raised)
     }
@@ -514,8 +555,14 @@ private struct PeopleFace: View, Equatable {
     let row: MemoryRecord
     let d: CGFloat
     let chosen, raised: Bool
+    let style: OddotStyle
+    let dark: Bool
 
     var body: some View {
+        if style == .flow { flowFace } else { printFace }
+    }
+
+    private var printFace: some View {
         let fill = chosen ? Aizuri.action : raised ? Aizuri.selected : Aizuri.surface
         return Circle()
             .fill(fill)
@@ -531,14 +578,46 @@ private struct PeopleFace: View, Equatable {
             }
             .contentShape(Circle())
     }
+
+    private var flowFace: some View {
+        let top = dark ? Color(red: 0.26, green: 0.27, blue: 0.31) : Color.white
+        let bottom = dark ? Color(red: 0.16, green: 0.16, blue: 0.19) : Color(red: 0.92, green: 0.93, blue: 0.97)
+        let rim: [Color] = [
+            .white.opacity(0.88), FlowPeopleInk.sky.opacity(0.36), FlowPeopleInk.graphite.opacity(0.25),
+            FlowPeopleInk.iris.opacity(0.60), .white.opacity(0.7),
+        ]
+        return Circle()
+            .fill(LinearGradient(colors: [top, bottom], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .opacity(dark ? 0.91 : 0.94)
+            .frame(width: d, height: d)
+            .shadow(color: .black.opacity(dark ? 0.22 : 0.08), radius: 8, y: 4)
+            .shadow(color: FlowPeopleInk.iris.opacity(chosen ? 0.30 : raised ? 0.20 : 0.04), radius: chosen ? 16 : 9)
+            .overlay { PersonNameLabel(row: row, diameter: d) }
+            .overlay {
+                Circle().strokeBorder(
+                    AngularGradient(
+                        colors: chosen || raised ? [FlowPeopleInk.sky, FlowPeopleInk.iris, FlowPeopleInk.sky] : rim,
+                        center: .center, angle: .degrees(-120)),
+                    lineWidth: chosen ? 1.85 : raised ? 1.45 : 1.05
+                )
+                .allowsHitTesting(false)
+            }
+            .contentShape(Circle())
+    }
 }
 
 private struct PeopleCenter: View {
     @EnvironmentObject private var app: OddotStore
+    @Environment(\.oddotStyle) private var style
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject private var profile = GitHubIdentity.shared
     var body: some View {
+        if style == .flow { flowCenter } else { printCenter }
+    }
+
+    private var printCenter: some View {
         let name = app.t("我", "Me")
-        ZStack {
+        return ZStack {
             // The radial ticks terminate the spokes at the edge of the center.
             Circle().strokeBorder(Aizuri.accent.opacity(0.62), style: StrokeStyle(lineWidth: 3, dash: [1, 6]))
                 .frame(width: 82, height: 82)
@@ -557,6 +636,39 @@ private struct PeopleCenter: View {
             Circle().fill(Aizuri.seal).frame(width: 10, height: 10)
                 .background(Circle().fill(Aizuri.washi).padding(-2)).offset(x: 23, y: -23)
                 .accessibilityHidden(true)
+        }.allowsHitTesting(false)
+    }
+
+    private var flowCenter: some View {
+        let dark = scheme == .dark
+        let name = app.t("我", "Me")
+        return ZStack {
+            Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 1).frame(width: 87, height: 87)
+            Circle().fill(.primary.opacity(0.045))
+                .overlay(
+                    Circle().strokeBorder(
+                        AngularGradient(
+                            colors: [FlowPeopleInk.sky, .clear, FlowPeopleInk.iris, .clear, FlowPeopleInk.sky], center: .center),
+                        lineWidth: 1)
+                )
+                .frame(width: 73, height: 73)
+            if profile.avatar != nil {
+                IdentityAvatar(size: 58)
+                    .overlay(alignment: .bottom) {
+                        Text(name).font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(.regularMaterial, in: Capsule()).offset(y: 16)
+                    }
+            } else {
+                Circle().fill(
+                    LinearGradient(
+                        colors: dark ? [.white, Color(white: 0.86)] : [Color(white: 0.29), Color(white: 0.10)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing)
+                ).frame(width: 58, height: 58)
+                    .shadow(color: .black.opacity(0.14), radius: 9, y: 5)
+                Text(name).font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .foregroundStyle(dark ? Color.black.opacity(0.8) : Color.white)
+            }
         }.allowsHitTesting(false)
     }
 }

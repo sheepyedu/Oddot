@@ -177,6 +177,9 @@ final class WorkRPC: @unchecked Sendable {
         for key in Array(questions.keys) {invalidateInput(key)}
     }
     func closeQuestions() { lock.withLock {
+        detachedFromClient = true
+        for callback in steering.values { callback(nil) }
+        steering.removeAll()
         clearInputs()
         asyncQuestions.removeAll()
         failedHookCandidates.removeAll()
@@ -293,7 +296,12 @@ final class WorkRPC: @unchecked Sendable {
     private var dshGoalStop: String?
     private var dshGoalStarted = Date()
     private var dshGoalRound = 0
-    private var activePrompt = false
+    private var detachedFromClient = false
+    private var filteringGuidance = false
+    private var promptGeneration = 0
+    private var activePrompt = false {
+        didSet { promptGeneration &+= 1 }
+    }
     private var replacement: String?
     private var awaitingACP = false
     private var acpPromptRequest = 6
@@ -558,7 +566,7 @@ final class WorkRPC: @unchecked Sendable {
                 let i = journal.locate(target)
                 let accepted = obj["result"] != nil && obj["error"] == nil
                 if accepted && steering[id] != nil { guidedText.append(body) }
-                steering.removeValue(forKey: id)?(accepted)
+                steering.removeValue(forKey: id)?(obj["result"] == nil && obj["error"] == nil ? nil : accepted)
                 journal.members[i].record(accepted ? "✓" : "×", body, accepted ? .done : .failed, id: "request-\(id)")
                 return
             }
@@ -926,6 +934,58 @@ final class WorkRPC: @unchecked Sendable {
             }))
         }
     }
+    private func confirmLiveTool(
+        _ wireID: Any, _ args: Obj, _ pending: LiveMCP.PendingAction, _ marker: Obj, _ host: ChatHost
+    ) {
+        guard let destination = inputDestination, let key = Self.requestKey(wireID),
+            let turn = rootTurn, questions[key] == nil
+        else {
+            stream.codex("item/completed", ["item": marker.merging(["status": "failed"]) { _, next in next }])
+            reply(wireID, "Confirmation unavailable in this scope.", success: false)
+            return
+        }
+        let id = UUID()
+        questions[key] = id
+        let field = LiveMCP.confirmationQuestion(pending, en: host.en)
+        Task { @MainActor [weak self] in
+            guard let self, self.lock.withLock({ self.questions[key] == id && !self.closed }) else { return }
+            AgentQuestions.shared.show(.init(id: id, destination: destination, questions: [field], respond: { [weak self] values in
+                guard let self, let answer = values[field.id], field.accepts(answer) else { return false }
+                let approved = LiveMCP.isApproved(answer, for: field)
+                let accepted = self.lock.withLock { () -> Bool in
+                    guard !self.closed, (self.writer != nil || self.isRemote),
+                          self.rootTurn == turn, self.questions[key] == id else { return false }
+                    self.questions[key] = nil
+                    if !approved {
+                        self.stream.codex(
+                            "item/completed",
+                            ["item": marker.merging(["status": "failed", "result": LiveMCP.declinedMessage]) { _, next in next }])
+                        self.reply(wireID, LiveMCP.declinedMessage, success: false)
+                    }
+                    return true
+                }
+                guard accepted else { return false }
+                if approved {
+                    Task.detached(priority: .userInitiated) { [weak self] in
+                        guard let self, self.lock.withLock({ !self.closed }) else { return }
+                        var (value, success) = await host.invokeAsync(LiveMCP.callToolName, args, confirmed: true)
+                        if let hooks = self.inputHooks {
+                            do { value = try await hooks.apply(value, field: .toolResult) }
+                            catch { (value, success) = ("Tool result unavailable", false) }
+                        }
+                        self.lock.withLock {
+                            guard !self.closed else { return }
+                            self.stream.codex(
+                                "item/completed",
+                                ["item": marker.merging(["status": success ? "completed" : "failed", "result": value]) { _, next in next }])
+                            self.reply(wireID, value, success: success)
+                        }
+                    }
+                }
+                return true
+            }))
+        }
+    }
     private func serverRequest(_ id: Any, _ method: String, _ p: Obj) {
         if method == "item/tool/requestUserInput" {
             ask(id,p)
@@ -960,9 +1020,14 @@ final class WorkRPC: @unchecked Sendable {
                 confirmSchedule(id,args,marker,host)
                 return
             }
+            if name == LiveMCP.callToolName,
+               let pending = LiveMCP.requiresConfirmation(root: host.root, allowedSources: host.liveSources, args: args) {
+                confirmLiveTool(id, args, pending, marker, host)
+                return
+            }
             Task.detached(priority: .userInitiated) { [weak self] in
                 guard let self, self.lock.withLock({ !self.closed }) else { return }
-                var (value, success) = host.invoke(name, args)
+                var (value, success) = await host.invokeAsync(name, args)
                 if let hooks = self.inputHooks {
                     do { value = try await hooks.apply(value, field: .toolResult) }
                     catch { (value, success) = ("Tool result unavailable", false) }
@@ -1027,59 +1092,117 @@ final class WorkRPC: @unchecked Sendable {
         ]
         write(["id": id, "result": result])
     }
-    // Home can only steer its own live root. Sending bytes is not an acknowledgement.
-    var canGuide: Bool {
-        lock.withLock {
-            guard questions.isEmpty && asyncQuestions.isEmpty && !waitingForAnswers else { return false }
-            if agent != .codex {return activePrompt && !closed && !goalControlPending && replacement == nil && steering.isEmpty && (writer != nil || isRemote)}
-            return ready && !closed && agent == .codex && rootTurn != nil && journal.primary?.turn == rootTurn
-                && journal.primary?.phase == .running && steering.isEmpty
+    private var canGuideLocked: Bool {
+        guard !closed, !detachedFromClient, !replaying, !filteringGuidance, steering.isEmpty, questions.isEmpty,
+              asyncQuestions.isEmpty, !waitingForAnswers, !goalControlPending else { return false }
+        if agent != .codex {
+            return activePrompt && replacement == nil && (writer != nil || isRemote)
+        }
+        return ready && rootTurn != nil && journal.primary?.turn == rootTurn && journal.primary?.phase == .running
+    }
+    var canGuide: Bool { lock.withLock { canGuideLocked } }
+
+    enum GuidanceResult: Sendable {
+        case accepted, providerDeclined, unconfirmed, blocked
+        var receipt: Bool? {
+            switch self {
+            case .accepted: true
+            case .providerDeclined, .blocked: false
+            case .unconfirmed: nil
+            }
         }
     }
-    func guide(_ text: String, receipt: @escaping SteeringReceipt) -> Bool {
-        lock.withLock {
-            guard questions.isEmpty && asyncQuestions.isEmpty && !waitingForAnswers else { return false }
-            if agent != .codex {
-                guard activePrompt,!closed, !goalControlPending, (writer != nil || isRemote), replacement == nil, steering.isEmpty,
-                      !text.isEmpty, text.utf8.count <= 32000 else {return false}
-                replacement = text
-                steering[-1] = receipt
-                if agent == .dsh {
-                    // DSH has no promptSteers extension. Wait for the old turn's
-                    // cancellation acknowledgement before addressing the same session.
-                    write(["method":"session/cancel","params":["sessionId":acpSession]])
-                } else if agent.usesACP {
-                    // Orca ACP promptSteers keeps active tools alive. The old prompt
-                    // yields to a distinct request instead of being cancelled.
-                    acpSuperseded.insert(acpPromptRequest)
-                    sequence += 1
-                    acpPromptRequest = sequence
-                    let literal = ChatCommand.literalACP(text)
-                    request(acpPromptRequest, "session/prompt",
-                            ["sessionId":acpSession,"prompt":[["type":"text","text":literal]]])
-                } else {
-                    let key = UUID().uuidString.lowercased()
-                    let token = UUID().uuidString.lowercased()
-                    relayID = key
-                    interruptionID = token
-                    write(["type":"control_request","request_id":token,"request":["subtype":"interrupt"]])
-                    write(["type":"user","uuid":key,"message":["role":"user","content":[["type":"text","text":text]]] as Obj])
-                }
-                updates += 1
-                return true
+
+    func guide(_ text: String, validate: @escaping @MainActor @Sendable () -> Bool = { true },
+               receipt: @escaping SteeringReceipt) -> Bool {
+        guideWithResult(text, validate: validate) { receipt($0.receipt) }
+    }
+
+    // Reserve the original turn until its input handlers and authorization finish.
+    // A local refusal must never trigger the voice client's next-turn fallback.
+    func guideWithResult(_ text: String, validate: @escaping @MainActor @Sendable () -> Bool,
+                         result: @escaping @Sendable (GuidanceResult) -> Void) -> Bool {
+        let receipt: SteeringReceipt = { accepted in
+            switch accepted {
+            case true: result(.accepted)
+            case false: result(.providerDeclined)
+            case nil: result(.unconfirmed)
             }
-            guard rootTurn != nil, journal.primary?.turn == rootTurn, steering.isEmpty,
-                  !text.isEmpty, text.utf8.count <= 32000, queue(journal.root, body: text, stop: false)
-            else { return false }
-            steering[sequence] = receipt
+        }
+        return lock.withLock {
+            guard canGuideLocked, !text.isEmpty, text.utf8.count <= 32_000 else { return false }
+            guard let hooks = inputHooks else { return sendGuidanceLocked(text, receipt: receipt) }
+            let turn = rootTurn, prompt = acpPromptRequest, generation = promptGeneration
+            filteringGuidance = true
+            Task { @MainActor [self] in
+                let filtered = try? await hooks.apply(text, limit: 32_000)
+                let authorized = filtered != nil && validate()
+                let sent = lock.withLock {
+                    filteringGuidance = false
+                    guard authorized, let filtered, canGuideLocked, turn == rootTurn,
+                          prompt == acpPromptRequest, generation == promptGeneration else { return false }
+                    return sendGuidanceLocked(filtered) { accepted in
+                        // A transformed utterance may no longer be safe to resubmit verbatim.
+                        if accepted == false && filtered != text { result(.blocked) }
+                        else { receipt(accepted) }
+                    }
+                }
+                if !sent { result(.blocked) }
+            }
             return true
         }
     }
-    func control(_ target: String, body: String, stop: Bool = false) -> Bool {
-        lock.withLock { queue(target, body: body, stop: stop) }
+    private func sendGuidanceLocked(_ text: String, receipt: @escaping SteeringReceipt) -> Bool {
+        if agent != .codex {
+            replacement = text
+            steering[-1] = receipt
+            if agent == .dsh {
+                // DSH has no promptSteers extension. Wait for the old turn's
+                // cancellation acknowledgement before addressing the same session.
+                write(["method":"session/cancel","params":["sessionId":acpSession]])
+            } else if agent.usesACP {
+                // Orca ACP promptSteers keeps active tools alive. The old prompt
+                // yields to a distinct request instead of being cancelled.
+                acpSuperseded.insert(acpPromptRequest)
+                sequence += 1
+                acpPromptRequest = sequence
+                let literal = ChatCommand.literalACP(text)
+                request(acpPromptRequest, "session/prompt",
+                        ["sessionId":acpSession,"prompt":[["type":"text","text":literal]]])
+            } else {
+                let key = UUID().uuidString.lowercased()
+                let token = UUID().uuidString.lowercased()
+                relayID = key
+                interruptionID = token
+                write(["type":"control_request","request_id":token,"request":["subtype":"interrupt"]])
+                write(["type":"user","uuid":key,"message":["role":"user","content":[["type":"text","text":text]]] as Obj])
+            }
+            updates += 1
+            return true
+        }
+        guard queue(journal.root, body: text, stop: false) else { return false }
+        steering[sequence] = receipt
+        return true
+    }
+    func interrupt(_ target: String, turn: String) -> Bool {
+        lock.withLock {
+            guard journal.members.first(where: { $0.id == target })?.turn == turn else { return false }
+            return queue(target, body: "", stop: true)
+        }
+    }
+    // The activity panel may target a child with a different turn ID from the root.
+    func control(_ target: String, turn: String, body: String) async -> Bool {
+        guard !body.isEmpty, body.utf8.count <= 32_000 else { return false }
+        let filtered: String
+        do { filtered = try await inputHooks?.apply(body, limit: 32_000) ?? body }
+        catch { return false }
+        return lock.withLock {
+            guard !Task.isCancelled, journal.members.first(where: { $0.id == target })?.turn == turn else { return false }
+            return queue(target, body: filtered, stop: false)
+        }
     }
     private func queue(_ target: String, body: String, stop: Bool) -> Bool {
-        guard agent == .codex, !closed, ready, let i = journal.members.firstIndex(where: { $0.id == target }),
+        guard agent == .codex, !closed, !detachedFromClient, ready, let i = journal.members.firstIndex(where: { $0.id == target }),
             let turn = journal.members[i].turn, journal.members[i].phase == .running, !turn.isEmpty
         else { return false }
         sequence += 1

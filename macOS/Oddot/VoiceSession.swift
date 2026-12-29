@@ -231,6 +231,7 @@ private final class VoicePipe: @unchecked Sendable {
     private var appOwnedPending = false
     private weak var activeDriver: WorkRPC?
     private var pendingFollowUp: String?
+    private var declinedSteerTurn: UUID?
     private(set) var finishingInChat = false
     private var detachedTimeout: Task<Void, Never>?
     private var inFlightTools = Set<String>()
@@ -1032,7 +1033,7 @@ private final class VoicePipe: @unchecked Sendable {
     }
 
     private func flushPendingFollowUp(_ app: OddotStore) {
-        guard active, activeEngine == .local, stream != nil, reply == nil,
+        guard active, activeEngine == .local, stream != nil, reply == nil, declinedSteerTurn != turn,
               let text = pendingFollowUp, !text.isEmpty,
               let driver = activeDriver, driver.canGuide else { return }
         if OddotEdition.isDeepSeek,
@@ -1047,10 +1048,20 @@ private final class VoicePipe: @unchecked Sendable {
         let chatID = activeChatID
         let origin = client
         pendingFollowUp = nil
-        let sent = driver.guide(Self.localUtterance(text, english: app.english)) { [weak self] accepted in
-            Task { @MainActor [weak self] in
-                guard let self, self.active || self.finishingInChat, self.turn == token else { return }
-                if accepted == true {
+        let sent = driver.guideWithResult(Self.localUtterance(text, english: app.english), validate: { [weak self, weak driver] in
+            guard let self, let driver, self.turn == token, self.activeDriver === driver,
+                  self.active || self.finishingInChat, self.stream != nil, self.reply == nil else { return false }
+            return !OddotEdition.isDeepSeek || (self.client?.deepSeek?.stillSelected == true && self.store?.homeProviderReady == true)
+        }) { [weak self, weak app] outcome in
+            Task { @MainActor [weak self, weak app] in
+                guard let self, self.active || self.finishingInChat, self.turn == token else {
+                    if outcome != .accepted, let chatID, let origin {
+                        app?.retainVoiceFollowUp(text, chat: chatID, client: origin, uncertain: true)
+                    }
+                    return
+                }
+                switch outcome {
+                case .accepted:
                     if let app = self.store, let chatID,
                        let index = app.desk.chats.firstIndex(where: { $0.id == chatID }) {
                         var row = self.makeVoiceEntry(user: true, text: text)
@@ -1058,16 +1069,13 @@ private final class VoicePipe: @unchecked Sendable {
                         self.append(row, chat: index, app: app)
                     }
                     if let app = self.store { self.flushPendingFollowUp(app) }
-                } else if accepted == nil || self.finishingInChat {
-                    if let app = self.store, let chatID, let origin {
-                        app.retainVoiceFollowUp(text, chat: chatID, client: origin, uncertain: accepted == nil)
-                    }
-                } else {
-                    if self.turn == token && self.stream != nil && self.reply == nil {
-                        self.pendingFollowUp = self.pendingFollowUp.map { text + " " + $0 } ?? text
-                    } else if self.stream == nil, let app = self.store {
-                        self.liveUserTranscript = text
-                        self.runLocal(text, app)
+                case .providerDeclined where !self.finishingInChat:
+                    // Protect the original order and do not steer this same turn twice.
+                    self.declinedSteerTurn = token
+                    self.pendingFollowUp = self.pendingFollowUp.map { text + " " + $0 } ?? text
+                case .blocked, .unconfirmed, .providerDeclined:
+                    if let app, let chatID, let origin {
+                        app.retainVoiceFollowUp(text, chat: chatID, client: origin, uncertain: outcome != .providerDeclined)
                     }
                 }
             }
@@ -1352,6 +1360,27 @@ private final class VoicePipe: @unchecked Sendable {
                 complete(ok ? "Saved in Oddot \(job.id)" : "Not saved. Do not retry.", ok)
                 return true
             }))
+        } else if name == LiveMCP.callToolName,
+                  let pending = LiveMCP.requiresConfirmation(root: host.root, allowedSources: host.liveSources, args: args) {
+            let field = LiveMCP.confirmationQuestion(pending, en: host.en)
+            let request = UUID()
+            offered.insert(request)
+            AgentQuestions.shared.show(.init(id: request, destination: .home(id), questions: [field], respond: { [weak self] answers in
+                guard let self, self.turn == token, self.authorized,
+                      let value = answers[field.id], field.accepts(value), self.offered.remove(request) != nil else { return false }
+                let approved = LiveMCP.isApproved(value, for: field)
+                if !approved {
+                    complete(LiveMCP.declinedMessage, false)
+                    return true
+                }
+                Task {
+                    let result = await Task.detached(priority: .userInitiated) {
+                        await host.invokeAsync(name, args, confirmed: true)
+                    }.value
+                    complete(result.0, result.1)
+                }
+                return true
+            }))
         } else if name == "oddot_team" {
             guard let team = client?.team, let action = args["action"] as? String else {
                 complete("Unavailable", false)
@@ -1364,7 +1393,7 @@ private final class VoicePipe: @unchecked Sendable {
             }
         } else {
             Task {
-                let result = await Task.detached(priority: .userInitiated) { host.invoke(name, args) }.value
+                let result = await Task.detached(priority: .userInitiated) { await host.invokeAsync(name, args) }.value
                 complete(result.0, result.1)
             }
         }

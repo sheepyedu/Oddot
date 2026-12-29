@@ -8,8 +8,11 @@
     "claude", "antigravity", "orca", "imap", "eml", "feishu"
   ],
   "extraSourceIDs": [
+    "weread", "dida365", "tencent-docs",
     "apple-reminders", "apple-notes", "apple-weather", "google-workspace",
-    "ms-teams", "linear", "slack"
+    "ms-teams", "linear", "slack",
+    "amap-maps", "caiyun-weather", "mcdonalds", "variflight", "rollinggo-hotel",
+    "cn-bills", "rail-12306"
   ],
   "supportsWeChatImport": false
 }

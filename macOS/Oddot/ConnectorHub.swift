@@ -90,6 +90,8 @@ struct ConnectorInfo: Identifiable, Sendable {
     struct RemoteCodexStatus: Sendable {
         let lastSync: Date?
         let failed: Bool
+        var directory: String = ""
+        var resolvedDirectory: String? = nil
     }
     var remoteCodexServers: [String: RemoteCodexStatus] = [:]
     var wechatPackage: WeChatPackage?
@@ -347,10 +349,11 @@ enum ConnectorBridge {
                 // Derive both the card and each row from the same read. Compare dates, not ISO strings.
                 let servers = rows(
                     base.appendingPathComponent("store.sqlite3"),
-                    "SELECT server_id, last_ok, COALESCE(last_error, '') != '' FROM servers WHERE enabled=1"
+                    "SELECT server_id, last_ok, COALESCE(last_error, '') != '', codex_dir, COALESCE(resolved_dir,'') FROM servers WHERE enabled=1"
                 )
                 for row in servers {
-                    item.remoteCodexServers[row[0]] = .init(lastSync: timestamp(row[1]), failed: row[2] == "1")
+                    item.remoteCodexServers[row[0]] = .init(lastSync: timestamp(row[1]), failed: row[2] == "1",
+                        directory: row[3], resolvedDirectory: row[4].isEmpty ? nil : row[4])
                 }
                 let count = item.remoteCodexServers.count
                 item.connected = count > 0
@@ -906,11 +909,12 @@ enum IMAPSetup {
 enum ConnectorReadFailure: Equatable, Sendable {
     case access, unavailable, missing, busy, schema, damaged, calendar, binding, cache, storage, unknown
     case mailNetwork, mailLogin, mailCertificate, mailOther
+    case remoteFolder, remoteEnvironment, remoteIdentity, remoteProfileChanged
 
     static func isMail(_ id: String) -> Bool {
         ["gmail", "imap"].contains(ConnectorAccount.provider(id))
     }
-    static func supports(_ id: String) -> Bool { localSources.contains(id) || isMail(id) }
+    static func supports(_ id: String) -> Bool { localSources.contains(id) || isMail(id) || id == "codex-remote" }
     static let localSources: Set<String> = ["usage","calendar","messages","browser","whatsapp","tencent-meeting","zoom"]
 
     static func browserIssue(_ codes: [String]) -> Self {
@@ -921,6 +925,15 @@ enum ConnectorReadFailure: Equatable, Sendable {
 
     static func classify(_ raw: String?, for id: String) -> Self? {
         guard let raw else { return nil }
+        if id == "codex-remote" {
+            switch raw {
+            case "invalid_codex_dir", "unsafe_codex_dir", "no_source": return .remoteFolder
+            case "codex_home_unset": return .remoteEnvironment
+            case "root_changed", "host_changed", "host_identity_changed", "server_binding_conflict": return .remoteIdentity
+            case "sync_superseded", "disabled": return .remoteProfileChanged
+            default: return nil
+            }
+        }
         if isMail(id) {
             switch raw {
             case "SSLEOFError", "ConnectionError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError",
@@ -984,6 +997,15 @@ enum ConnectorReadFailure: Equatable, Sendable {
         }
         let detail: (String,String)
         switch self {
+        case .remoteFolder:
+            detail = ("请点「管理远程服务器」，将 CODEX_HOME 改为可读取的远端数据根目录，保存后重新探测。请勿选择符号链接。",
+                      "Open Manage servers, set CODEX_HOME to a readable remote data folder, save and probe again. Avoid symbolic links.")
+        case .remoteEnvironment:
+            detail = ("非交互 SSH 未提供 CODEX_HOME。请在「管理远程服务器」中填写远端绝对路径。","CODEX_HOME is unset in non-interactive SSH. Enter the absolute remote path in Manage servers.")
+        case .remoteIdentity:
+            detail = ("服务器、账号或目录身份与上次验证不符。请核对 SSH 配置和目录。","The server, account or folder identity changed. Check the SSH profile and folder.")
+        case .remoteProfileChanged:
+            detail = ("服务器设置已更改或已停用，请核对后重试。","Server settings changed or were disabled. Review them and retry.")
         case .mailNetwork:
             detail = ("邮箱连接中断。请检查网络后重试。已启用定时同步的邮箱会按计划重试。",
                       "Mail connection interrupted. Check your network and retry. Scheduled sync will retry at the next interval.")
@@ -1057,10 +1079,11 @@ enum ConnectorAction: Sendable {
         var input: Data?
         switch self {
         case .remoteCodex(let profile, let probe):
-            // A failed registration must never run against an older binding for this ID.
-            let register = ConnectorAction.refresh(RemoteCodexSyncBridge.registerArgs(for: profile))
-            guard register.run(project: project, diagnose: "codex-remote") else { return false }
-            task.arguments = ["--connector", "--cli", "codex-remote", probe ? "probe" : "sync", "--server-id", profile.id]
+            // A single process reads the saved host at dispatch, including any edits
+            // made after the card was drawn. Scheduled sync uses the same resolver.
+            guard profile.sshEnabled else { return false }
+            task.arguments = ["--connector", "--cli", "codex-remote", probe ? "probe" : "sync",
+                              "--server-id", profile.id, "--from-settings"]
         case .scheduled(let id):
             guard ConnectorTiming.batch.contains(id) else {return false}
             task.arguments = ["--connector","timed",id]
@@ -1191,7 +1214,8 @@ extension ConnectorHub {
                     notice = english ? "Sync finished. Status updated above." : "同步已完成，上方已更新同步状态。"
                 }
             } else if id == "codex-remote" {
-                notice = english ? "Check SSH access, Codex path and filter status." : "操作未完成，请检查 SSH 连接、Codex 目录和过滤器状态。"
+                notice = lastReadFailure?.hint(english ? "Remote Codex" : "远程 Codex", english: english)
+                    ?? (english ? "Check SSH access, Codex path and filter status." : "操作未完成，请检查 SSH 连接、Codex 目录和过滤器状态。")
             } else if ConnectorReadFailure.supports(id),
                       let source = items.first(where: { $0.id == id }) {
                 lastReadFailure = lastReadFailure ?? source.readFailure ?? (ConnectorReadFailure.isMail(id) ? .mailOther : .unknown)

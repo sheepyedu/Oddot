@@ -51,7 +51,11 @@ class OfficialCLI:
         self.cli = [str(binary), "--profile", profile]
 
     def call(self, *args):
+        rate_hits = 0
+        reason = "cli_error"
         for attempt in range(3):
+            rate_limited = False
+            retry_after = 0
             try:
                 p = subprocess.run(
                     [*self.cli, *args],
@@ -61,11 +65,27 @@ class OfficialCLI:
                     cwd=self.home,
                 )
                 x = json.loads(p.stdout or p.stderr)
+                if not isinstance(x, dict):
+                    raise ValueError("invalid_cli_json")
                 if not p.returncode and x.get("ok", True):
                     return x
                 e = x.get("error", {})
-                kind = str(e.get("subtype", "cli_error"))
-                code = str(e.get("code", ""))
+                if not isinstance(e, dict):
+                    e = {}
+                raw_kind = str(e.get("subtype", "cli_error"))
+                raw_code = str(e.get("code", x.get("code", "")))
+                if raw_code == "21001":
+                    raise Problem("doubao_account_blocked")
+                rate_limited = (
+                    raw_code == "429"
+                    or "rate" in raw_kind.lower()
+                    or "too_many_requests" in raw_kind.lower()
+                )
+                raw_retry = e.get("retry_after")
+                if isinstance(raw_retry, (int, float)) and raw_retry > 0:
+                    retry_after = int(raw_retry)
+                kind = raw_kind
+                code = raw_code
                 if not re.fullmatch(r"[a-z_0-9]+", kind + code):
                     kind, code = "error", ""
                 reason = kind + " " + code
@@ -78,7 +98,16 @@ class OfficialCLI:
                 raise Problem("install_cli_first") from None
             except (subprocess.TimeoutExpired, ValueError, OSError):
                 reason = "timeout_or_cli"
-            time.sleep(2**attempt)
+            if attempt == 2:
+                break
+            if rate_limited:
+                rate_hits += 1
+                if rate_hits > 2:
+                    break
+                delay = min(8, max(2 ** (attempt + 1), retry_after))
+                time.sleep(delay)
+            else:
+                time.sleep(2**attempt)
         raise Problem(reason.strip())
 
     def identity(self):

@@ -164,10 +164,14 @@ struct MobileSettingsView: View {
             HStack {
                 Text(app.t("语音引擎", "Voice engine"))
                 Spacer()
-                Picker(app.t("语音引擎", "Voice engine"), selection: $engine) {
-                    Text("Codex · 24 kHz").tag("codex")
-                    Text(app.t("本地", "Local") + " · 16 kHz").tag("local")
-                }.labelsHidden()
+                if app.data.voiceEngine(preferred: "codex") == .local {
+                    Text(app.t("本地", "Local") + " · 16 kHz").foregroundStyle(.secondary)
+                } else {
+                    Picker(app.t("语音引擎", "Voice engine"), selection: $engine) {
+                        Text("Codex · 24 kHz").tag("codex")
+                        Text(app.t("本地", "Local") + " · 16 kHz").tag("local")
+                    }.labelsHidden()
+                }
             }
         }
     }

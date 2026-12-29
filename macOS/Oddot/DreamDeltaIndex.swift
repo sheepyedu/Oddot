@@ -322,7 +322,9 @@ enum DreamDeltaReader {
         return result
     }
 
-    static let lowSignalSources: Set<String> = ["usage", "apple-weather"]
+    static let lowSignalSources: Set<String> = [
+        "usage", "apple-weather", "amap-maps", "caiyun-weather", "mcdonalds", "variflight", "rollinggo-hotel", "rail-12306",
+    ]
 
     static func unreadHighSignalDeltas(file: URL, readRefs: Set<String>) throws -> (
         unreadBySource: [String: Int], totalBySource: [String: Int], totalUnread: Int, totalHighSignal: Int
@@ -385,7 +387,7 @@ enum DreamDeltaReader {
                        min(CASE WHEN is_delta=1 THEN n END) AS first_n,
                        max(CASE WHEN is_delta=1 THEN n END) AS last_n
                 FROM event
-                WHERE source NOT IN ('usage', 'apple-weather')
+                WHERE source NOT IN ('usage', 'apple-weather', 'amap-maps', 'caiyun-weather', 'mcdonalds', 'variflight', 'rollinggo-hotel', 'rail-12306')
                 GROUP BY topic
                 HAVING delta_cnt > 0
                 ORDER BY delta_cnt DESC, pre_cnt DESC

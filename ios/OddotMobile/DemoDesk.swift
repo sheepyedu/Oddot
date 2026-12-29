@@ -86,7 +86,7 @@ enum DemoDesk {
         let work: [MobileWorkSession] = [
             .init(
                 agent: .codex, title: t("验证弱网下的同步恢复", "Verify sync recovery"), cwd: "~/Projects/Oddot",
-                access: .workspaceWrite, hostName: "Mac Studio", status: "waiting", live: true,
+                access: .workspaceWrite, hostName: "Mac Studio", status: "waiting", live: true, turnID: UUID().uuidString,
                 gates: [
                     .init(
                         question: t("允许写入新的回归测试并重新运行？", "Write and run the new regression tests?"),
@@ -106,11 +106,11 @@ enum DemoDesk {
                 startedAt: ago(12), updated: ago(3), liveText: t("等待确认后继续运行回归测试。", "Waiting to run regression tests.")),
             .init(
                 agent: .antigravity, title: t("优化首页极光动效", "Refine aurora motion"), cwd: "~/Studio", access: .readOnly,
-                hostName: "Studio • 02", isRemote: true, status: "running", live: true, startedAt: ago(9), updated: ago(2),
+                hostName: "Studio • 02", isRemote: true, status: "running", live: true, turnID: UUID().uuidString, startedAt: ago(9), updated: ago(2),
                 liveText: t("正在比对浅色与深色画面…", "Comparing light and dark frames…")),
             .init(
                 agent: .claude, title: t("整理访谈中的产品反馈", "Summarize product interviews"), cwd: "~/Research",
-                status: "running", live: true, startedAt: ago(4), updated: ago(1),
+                status: "running", live: true, turnID: UUID().uuidString, startedAt: ago(4), updated: ago(1),
                 liveText: t("已归纳 8 条建议，正在合并相似项。", "Grouping eight suggestions.")),
             .init(
                 agent: .dsh, title: t("生成本周实验摘要", "Write the weekly lab digest"), cwd: "~/Research", status: "done",
@@ -152,6 +152,7 @@ enum DemoDesk {
     static func transport(_ snapshot: SyncSnapshot) -> LoopbackTransport {
         LoopbackTransport { req in
             switch req.op {
+            case "chat.send": return req.response(body: ["turn_id": .string(UUID().uuidString)])
             case "voice.start":
                 return req.response(body: [
                     "voice_session_id": .string(UUID().uuidString), "turn_id": 1,

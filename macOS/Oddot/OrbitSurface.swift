@@ -14,6 +14,7 @@ struct OrbitCanvas: NSViewRepresentable {
     let seat: CGPoint
     let editing, reduced, dark, english: Bool
     var dreaming = false
+    var style: OddotStyle = .active
     let inspect: (String) -> Void
     let highlight: (OrbitHover?) -> Void
 
@@ -96,9 +97,9 @@ struct OrbitCanvas: NSViewRepresentable {
 
 @MainActor private enum OrbitArt {
     static let cache = NSCache<NSString, CGImage>()
-    static func image(_ id: String?, dark: Bool, dreaming: Bool = false, lit: Bool = false) -> CGImage? {
+    static func image(_ id: String?, dark: Bool, style: OddotStyle, dreaming: Bool = false, lit: Bool = false) -> CGImage? {
         // Store only the artwork, never an activity summary.
-        let key = "\(id ?? "_halo")/\(dark)/\(dreaming)/\(lit)" as NSString
+        let key = "\(style.rawValue)/\(id ?? "_halo")/\(dark)/\(dreaming)/\(lit)" as NSString
         if let saved = cache.object(forKey: key) { return saved }
         let size: OrbitBadgeSize = dreaming ? .dream : .home
         let content = ZStack {
@@ -111,6 +112,7 @@ struct OrbitCanvas: NSViewRepresentable {
         .brightness(lit ? (dark ? 0.10 : 0.025) : 0)
         .frame(width: 60, height: 60)
         .environment(\.colorScheme, dark ? .dark : .light)
+        .environment(\.oddotStyle, style)
         let renderer = ImageRenderer(content: content)
         renderer.scale = 3
         guard let image = renderer.cgImage else { return nil }
@@ -158,7 +160,8 @@ struct OrbitCanvas: NSViewRepresentable {
 
     func configure(_ value: OrbitCanvas) {
         let prior = config
-        let changes = prior?.dreaming != value.dreaming || prior?.items != value.items || prior?.dark != value.dark || prior?.english != value.english
+        let changes = prior?.dreaming != value.dreaming || prior?.items != value.items || prior?.dark != value.dark
+            || prior?.english != value.english || prior?.style != value.style
         let modeChanged = prior?.dreaming != value.dreaming || prior?.editing != value.editing || prior?.reduced != value.reduced
         if prior?.stream !== value.stream {
             prior?.stream.renderOrbit = nil
@@ -193,8 +196,9 @@ struct OrbitCanvas: NSViewRepresentable {
                 node.target.setAccessibilityValue(item.summary(value.english) + "  " + item.moment(value.english))
                 node.target.setAccessibilityHelp(value.english ? "Show connected apps" : "查看已接入的应用")
                 node.muted = item.isMuted
-                node.halo.contents = OrbitArt.image(nil, dark: value.dark, dreaming: value.dreaming)
-                node.badge.contents = OrbitArt.image(item.id, dark: value.dark, dreaming: value.dreaming, lit: hovered === node)
+                node.halo.contents = OrbitArt.image(nil, dark: value.dark, style: value.style, dreaming: value.dreaming)
+                node.badge.contents = OrbitArt.image(item.id, dark: value.dark, style: value.style,
+                                                     dreaming: value.dreaming, lit: hovered === node)
                 return node
             }
             for retired in available.values.joined() { retired.group.removeFromSuperlayer() }
@@ -273,9 +277,9 @@ struct OrbitCanvas: NSViewRepresentable {
         config.stream.inspecting = next != nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let prior { prior.badge.contents = OrbitArt.image(prior.target.id, dark: config.dark) }
+        if let prior { prior.badge.contents = OrbitArt.image(prior.target.id, dark: config.dark, style: config.style) }
         if let next {
-            next.badge.contents = OrbitArt.image(next.target.id, dark: config.dark, lit: true)
+            next.badge.contents = OrbitArt.image(next.target.id, dark: config.dark, style: config.style, lit: true)
             if !config.reduced {
                 let pop = CABasicAnimation(keyPath: "transform.scale")
                 pop.fromValue = next.group.value(forKeyPath: "transform.scale")

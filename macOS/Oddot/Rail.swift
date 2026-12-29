@@ -2,6 +2,9 @@ import SwiftUI
 
 struct Rail: View {
     @EnvironmentObject var app: OddotStore
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    private var flow: Bool { app.visualStyle == .flow }
     @Namespace private var selection
     @ObservedObject private var permissions = SystemPermissionStatus.shared
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -17,14 +20,14 @@ struct Rail: View {
             }
             .frame(height: 43)
             .padding(.trailing, 7)
-            HStack(spacing: 2) {
+            HStack(spacing: flow ? 8 : 2) {
                 Button {
                     app.openChat()
                 } label: {
                     HStack(spacing: 8) {
                         Prism().frame(width: 32, height: 32)
-                        Text(app.t("奇异点", "Oddot")).font(.system(size: 21, weight: .semibold))
-                            .tracking(-0.6).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(Aizuri.ink)
+                        Text(app.t("奇异点", "Oddot")).font(.system(size: flow ? 20 : 21, weight: .semibold, design: flow ? .rounded : .default))
+                            .tracking(flow ? 0 : -0.6).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(Aizuri.ink)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("rail.newChat")
                     .help(app.t("回到首页并新建对话", "Home and new chat"))
@@ -49,13 +52,16 @@ struct Rail: View {
                     Image(systemName: "magnifyingglass")
                     Text(app.t("搜索", "Search"))
                     Spacer()
-                    Text("⌘ K").font(.system(size: 11, weight: .medium, design: .monospaced)).padding(.horizontal, 4)
+                    Text("⌘ K").font(.system(size: 11, weight: .medium, design: flow ? .rounded : .monospaced)).padding(.horizontal, 4)
                         .padding(.vertical, 2)
-                        .background(Aizuri.well, in: .rect(cornerRadius: 4))
-                }.foregroundStyle(Aizuri.secondary).padding(.horizontal, 10).frame(height: 34)
-                    .printSurface(Aizuri.field, radius: 7)
+                        .background(flow ? Color.primary.opacity(0.055) : Aizuri.well, in: .rect(cornerRadius: flow ? 5 : 4))
+                }.foregroundStyle(Aizuri.secondary).padding(.horizontal, flow ? 12 : 10).frame(height: flow ? 33 : 34)
+                    .background {
+                        if flow { RoundedRectangle(cornerRadius: 11).fill(Color.primary.opacity(0.046)) }
+                        else { Color.clear.printSurface(Aizuri.field, radius: 7) }
+                    }
                     .contentShape(Rectangle())
-            }.buttonStyle(.plain).padding(.bottom, 16)
+            }.buttonStyle(.plain).padding(.horizontal, flow ? 5 : 0).padding(.bottom, flow ? 19 : 16)
             ScrollView {
                 VStack(spacing: 0) {
                     VStack(spacing: 2) {
@@ -67,21 +73,21 @@ struct Rail: View {
                                 HStack(spacing: 12) {
                                     Image(systemName: page.symbol).font(.system(size: 16, weight: .medium))
                                         .frame(width: 20).foregroundStyle(
-                                            isActive ? Aizuri.onAction : (page.tint ?? Aizuri.secondary))
+                                            flow ? (page.tint ?? Color.primary.opacity(isActive ? 1 : 0.72)) : (isActive ? Aizuri.onAction : (page.tint ?? Aizuri.secondary)))
                                         .accessibilityHidden(true)
                                     Text(page.name(app.english)).font(
                                         .system(size: 14, weight: isActive ? .semibold : .regular))
                                     Spacer()
                                 }
-                                .foregroundStyle(isActive ? Aizuri.onAction : Aizuri.ink)
-                                .padding(.horizontal, 11).frame(height: 36)
+                                .foregroundStyle(flow ? Color.primary : (isActive ? Aizuri.onAction : Aizuri.ink))
+                                .padding(.horizontal, 11).frame(height: flow ? 34 : 36)
                                 .background {
                                     if isActive {
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(Aizuri.action)
+                                        RoundedRectangle(cornerRadius: flow ? 12 : 7, style: .continuous)
+                                            .fill(flow ? (scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.065)) : Aizuri.action)
                                             .matchedGeometryEffect(id: "rail", in: selection)
                                     } else if hover == page {
-                                        RoundedRectangle(cornerRadius: 7).fill(Aizuri.selected)
+                                        RoundedRectangle(cornerRadius: flow ? 12 : 7).fill(flow ? Color.primary.opacity(0.045) : Aizuri.selected)
                                     }
                                 }.contentShape(Rectangle())
                             }
@@ -101,13 +107,15 @@ struct Rail: View {
                     }
                     .animation(reduce ? nil : .smooth(duration: 0.20), value: app.sidebar.visible)
                     .animation(reduce ? nil : .smooth(duration: 0.20), value: app.sidebarSelection)
-                    Rectangle().fill(Aizuri.outline.opacity(0.65)).frame(height: 1)
-                        .padding(.horizontal, 8).padding(.vertical, 18).accessibilityHidden(true)
+                    if flow { Divider().opacity(0.55).padding(.horizontal, 10).padding(.vertical, 20) }
+                    else { Rectangle().fill(Aizuri.outline.opacity(0.65)).frame(height: 1)
+                        .padding(.horizontal, 8).padding(.vertical, 18).accessibilityHidden(true) }
                     ChatLibraryView(delete: $delete)
                 }.padding(.bottom, 12)
             }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize).overlay(alignment:.trailing){RailIndicator(progress:scroll)}.onScrollGeometryChange(for:RailScroll.self) { RailScroll($0) } action: { _,next in scroll=next }
                 .frame(maxHeight: .infinity)
-            Spacer().frame(height: 6)
+            if flow { Divider().opacity(0.4).padding(.horizontal, 10).padding(.bottom, 5) }
+            else { Spacer().frame(height: 6) }
             Button {
                 app.showSettings = true
             } label: {
@@ -130,18 +138,22 @@ struct Rail: View {
                     Spacer()
                     Image(systemName: "gearshape").font(.system(size: 15)).foregroundStyle(Aizuri.secondary)
                         .overlay(alignment: .topTrailing) { SettingsPermissionBadge().offset(x: 6, y: -5) }
-                }.padding(.horizontal, 10).frame(height: 54)
-                    .printSurface(Aizuri.field, radius: 8).contentShape(Rectangle())
+                }.padding(.horizontal, 10).frame(height: flow ? 50 : 54)
+                    .background { if !flow { Color.clear.printSurface(Aizuri.field, radius: 8) } }.contentShape(Rectangle())
             }.buttonStyle(.plain).help(app.t("个人空间与设置", "Personal space & settings"))
         }
         .padding(.horizontal, 12).padding(.bottom, 12)
         .background {
             // A continuous surface behind the title bar avoids the old floating rim crossing the traffic lights.
-            Aizuri.rail
-                .ignoresSafeArea(.container, edges: .top)
+            ZStack {
+                if flow && !opaque {
+                    Rectangle().fill(.ultraThinMaterial)
+                        .overlay(Color(white: scheme == .dark ? 0.116 : 0.957).opacity(0.87))
+                } else { Aizuri.rail }
+            }.ignoresSafeArea(.container, edges: .top)
         }
         .overlay(alignment: .trailing) {
-            Rectangle().fill(Aizuri.gutter).frame(width: 4).allowsHitTesting(false)
+            Rectangle().fill(flow ? Color.primary.opacity(0.065) : Aizuri.gutter).frame(width: flow ? 1 : 4).allowsHitTesting(false)
         }
         .alert(
             app.t("删除这段对话？", "Delete this chat?"),

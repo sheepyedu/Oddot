@@ -252,14 +252,28 @@ struct IdentityAvatar: View {
             if let image = profile.avatar {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
             } else {
-                Aizuri.indigo
-                Text(String((app.userName.isEmpty ? "J" : app.userName).prefix(1)).uppercased())
-                    .font(.system(size: size * 0.41, weight: .semibold))
-                    .foregroundStyle(Aizuri.washi).lineLimit(1)
+                if app.userName.isEmpty {
+                    Prism().padding(size * 0.05)
+                } else {
+                    if app.visualStyle == .flow {
+                        LinearGradient(colors: [Color(red: 0.44, green: 0.47, blue: 0.68), Color(red: 0.23, green: 0.23, blue: 0.32)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    } else { Aizuri.indigo }
+                    Text(String(app.userName.prefix(1)).uppercased())
+                        .font(.system(size: size * 0.41, weight: .semibold, design: app.visualStyle == .flow ? .rounded : .default))
+                        .foregroundStyle(app.visualStyle == .flow ? Color.white : Aizuri.washi).lineLimit(1)
+                }
             }
         }
-        .frame(width: size, height: size).clipShape(.rect(cornerRadius: size * 0.23))
-        .overlay(RoundedRectangle(cornerRadius: size * 0.23).strokeBorder(Aizuri.outline.opacity(0.45), lineWidth: 0.8))
+        .frame(width: size, height: size)
+        .clipShape(.rect(cornerRadius: size * (app.visualStyle == .flow ? 0.5 : 0.23)))
+        .overlay {
+            if profile.avatar != nil || !app.userName.isEmpty {
+                RoundedRectangle(cornerRadius: size * (app.visualStyle == .flow ? 0.5 : 0.23))
+                    .strokeBorder(app.visualStyle == .flow ? Color.white.opacity(0.27) : Aizuri.outline.opacity(0.45), lineWidth: 0.8)
+            }
+        }
+        .shadow(color: .black.opacity(app.visualStyle == .flow ? 0.09 : 0), radius: 3, y: 1)
         .animation(reduced ? nil : .smooth(duration: 0.22), value: profile.avatar != nil)
         .accessibilityHidden(true)
     }

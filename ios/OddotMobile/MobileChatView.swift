@@ -37,19 +37,22 @@ struct MobileChatView: View {
 
     private var composer: some View {
         @Bindable var app = app
+        let displayed = app.activeChat
         return HStack(alignment: .bottom, spacing: 8) {
             TextField(app.t("有什么想聊的？", "Ask Oddot anything"), text: $app.draft, axis: .vertical)
                 .lineLimit(1...5).focused($focused).padding(.leading, 12).padding(.vertical, 12)
                 .onChange(of: app.draft) { _, _ in kick &+= 1 }
                 .accessibilityIdentifier("chat.input")
-            if app.activeChat?.running == true, let id = app.selectedChat, app.draft.clean.isEmpty {
-                GlyphButton("stop.fill", app.t("停止", "Stop")) { app.submit("chat.stop", ["chat_id": .string(id)]) }
+            if let displayed, displayed.running, app.draft.clean.isEmpty {
+                GlyphButton("stop.fill", app.t("停止", "Stop")) {
+                    app.submit("chat.stop", ["chat_id": .string(displayed.id)], risk: true, turnID: displayed.turnID)
+                }
             } else {
                 VoiceComposerActionButton(
                     ready: !app.draft.clean.isEmpty, routing: app.activeChat?.running == true,
                     busy: false, active: false,
                     onSend: {
-                        app.sendChat()
+                        app.sendChat(displayed: displayed)
                         focused = false
                         following = true
                     },

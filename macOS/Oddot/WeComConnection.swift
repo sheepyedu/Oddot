@@ -17,6 +17,14 @@ enum WeComConnection {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]) else { return false }
         return values.isRegularFile == true && values.isSymbolicLink != true && (values.fileSize ?? 0) > 0
     }
+    static func authorizationAgeDays(_ root: URL, now: Date = Date()) -> Int? {
+        let url = directory(root).appendingPathComponent("credentials.enc")
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let modified = values.contentModificationDate
+        else { return nil }
+        return max(0, Int(now.timeIntervalSince(modified) / 86400))
+    }
     static func hasBinding(_ root: URL) -> Bool {
         let folder = directory(root).deletingLastPathComponent()
         // Include incomplete bindings so a partial write cannot pair a different

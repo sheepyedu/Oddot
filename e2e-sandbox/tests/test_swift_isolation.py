@@ -40,6 +40,8 @@ def _swift_source():
     ]
     return (
         "import Foundation\nimport Darwin\n"
+        + (sources / "OddotEdition.swift").read_text()
+        + "\n"
         + defaults
         + "struct LocalConnector {\n    enum Problem: Error { case missing, size, invalid }\n"
         + reader

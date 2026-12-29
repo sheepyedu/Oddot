@@ -175,7 +175,7 @@ All inner decrypted JSON payloads share a uniform envelope:
 - **Chat (Home)**:
   - `chat.list`, `chat.get` (`chat_id`, `before_seq`, `limit`)
   - `chat.send` (`op_id`, `chat_id` or `new_chat:true`, `text`, `scope`, `attachments`) -> Idempotent by `op_id`! Streams `event: chat.delta` and `event: chat.done`.
-  - `chat.stop` (`chat_id`), `chat.steer` (`op_id`, `chat_id`, `text`)
+  - `chat.stop` (`op_id`, `chat_id`, `turn_id`), `chat.steer` (`op_id`, `chat_id`, `turn_id`, `text`)
 - **Todos**:
   - `todo.create` (`op_id`, `text`, `due`, `priority`)
   - `todo.update` (`op_id`, `todo_id`, `base_rev`, partial patch `{text?, due?, priority?, finished?}`) -> Field-level merge; returns conflict if same field modified concurrently on Mac!
@@ -183,7 +183,8 @@ All inner decrypted JSON payloads share a uniform envelope:
   - `todo.resolve_proposal` (`op_id`, `todo_id`, `accept:bool`)
 - **Memory and legacy private-access compatibility**:
   - The current iPhone app shows non-private memories only. Private memories are viewed on the Mac. The iPhone app provides no private-memory screen, biometric prompt or private-access request. New pairings have private access disabled. Mac settings allow revoking an existing legacy grant.
-  - `memory.list` (`category?`, `query?`, `include_private:false`)
+  - `memory.list` (`category?`, `query?`, `include_private:false`). Oversized records in snapshots, lists, events and conflicts contain a bounded preview marked `truncated:true`. Previews are read-only.
+  - `memory.get` (`memory_id`, `rev`, byte `offset` starting at zero) returns `memory_id`, `rev`, `offset`, a base64 `chunk`, optional `next_offset` and `never_cache:true`. Decode and concatenate the binary chunks before reading the complete UTF-8 JSON record. Each page rechecks visibility, revision and any required private lease. Discard partial reads if the record or pairing changes.
   - Legacy protocol only: `memory.unlock_private` (`biometric_attestation_ts`, `challenge_sig`) requires an existing device grant, a fresh timestamp and a valid signature bound to the current session. A successful request grants a five-minute, in-memory lease (`never_cache:true`). Private reads without a valid lease must fail with `private_locked`. Revocation invalidates access immediately. Keep replay, cross-session isolation, expiration and no-persistence checks in the protocol suites.
   - `memory.create` (`op_id`, `category`, `title`, `body`, `is_private`, `state`, `fields`)
   - `memory.update` (`op_id`, `memory_id`, `base_rev`, partial patch) -> Field-level merge + conflict detection.
@@ -197,8 +198,9 @@ All inner decrypted JSON payloads share a uniform envelope:
   - `work.list` -> All active & recent Work sessions (Codex, Antigravity, Claude, DSH, remote hosts), live status, pending questions/gates.
   - `work.stream` (`session_id`, `direction: "hydrate|older|after"`, `seq`, `limit`) -> Matches Oddot's existing pagination contract!
   - `work.launch` (`op_id`, `agent`, `cwd`, `access`, `memory_scope`, `prompt`, `model?`) -> Enforces Mac's configured `maxMobileAccess` cap!
-  - `work.steer` (`op_id`, `session_id`, `text`), `work.stop` (`session_id`), `work.answer_gate` (`op_id`, `session_id`, `gate_id`, `choice`)
+  - `work.steer` (`op_id`, `session_id`, `turn_id`, `text`), `work.stop` (`op_id`, `session_id`, `turn_id`), `work.answer_gate` (`op_id`, `session_id`, `gate_id`, `choice`)
 - **Full-Duplex Mobile Voice (`kind: "voice"` + RPC)**:
+  - Snapshot capabilities `voice.local` and `voice.codex` list available engines. DeepSeek advertises only `voice.local`. Keep the saved preference for hosts with both engines or legacy hosts without engine capabilities.
   - `voice.start` (`op_id`, `chat_id`, `engine: "codex|local"`, `sample_rate: 16000|24000`, `codec: "pcm16|adpcm"`) -> Returns `voice_session_id`, initial `turn_id = 1`.
   - `voice.audio_up` (`voice_session_id`, `turn_id`, `seq`, `ts_ms`, `pcm_b64`, `rms`) — Client -> Mac
   - `voice.audio_down` (`voice_session_id`, `turn_id`, `seq`, `ts_ms`, `pcm_b64`, `rms`) — Mac -> Client
@@ -212,13 +214,20 @@ All inner decrypted JSON payloads share a uniform envelope:
 
 ### 3.2 Concurrency, Idempotency & Conflict Rules (Solving Mac + Phone Concurrent Edits)
 1. **Idempotency (`op_id`)**: Every mutation carries a client-generated UUID `op_id`. Mac persists recent `op_id -> receipt` (LRU 10,000 entries, 7 days). Weak-network retries with the same `op_id` return the EXACT original receipt with `"deduped": true` — **ZERO duplicate chats, ZERO duplicate Work tasks, ZERO duplicate todos**.
+   - Authenticate the device and verify current authorization, operation and request identity before returning the original receipt. New receipts include a fingerprint of the device and intent. Changing the operation or payload under the same ID fails with `invalid_op_id`. A new execution must validate the current model route. Recovering a prior receipt does not need that route.
 2. **Field-Level Optimistic Merge (`base_rev`)**:
    - Every mutable entity (Todo, Memory) has integer `rev` (incremented on every Mac or iOS write) and `field_revs: [String: Int]`.
    - If Mac edited `todo.due` (rev 5 -> 6) while iOS edited `todo.text` based on `base_rev: 5`: Mac auto-merges BOTH changes cleanly into rev 7 with zero conflict!
    - If BOTH Mac and iOS modified the SAME field (`todo.text`) since `base_rev: 5`: Mac returns `{"conflict": true, "entity": ..., "server_version": ..., "client_patch": ..., "conflicting_fields": ["text"]}` so iOS presents a clean one-tap `SyncConflictSheet` ("保留手机修改" / "采用电脑版本") — never silently clobbering user data!
+   - If `is_private` or `frozen` changed after the base revision, hold all fields of a memory patch for review, even after visibility returns to its prior state. Numeric revisions in `field_revs` are metadata. Live privacy flags still suppress caching.
 3. **High-Risk Offline Hold**:
    - Low-risk offline mutations (`todo.*`, `memory.*`, `dream.action`) drain automatically in FIFO order upon reconnect.
-   - High-risk offline mutations (`work.launch`, `chat.send` with side-effect tools) queued for `> 300s` offline are held as `"needs_confirm"` drafts on reconnect so a delayed network restoration never unexpectedly fires an outdated command on Mac.
+   - High-risk offline mutations (`work.launch`, `chat.send` with side-effect tools, chat and Work stop/steer) queued for `> 300s` offline are held as `"needs_confirm"` drafts on reconnect so a delayed network restoration never unexpectedly fires an outdated command on Mac.
+
+4. **Turn identity and acknowledgements**
+   - Hosts advertise `turn_id` in the snapshot capabilities. For chat and Work the opaque string identifies the active request in summaries, updates and launch/send receipts. Voice uses a separate numeric counter. Bind stop and steer at enqueue time. A locally queued chat send may supply a provisional ID resolved only by its own receipt.
+   - Missing, ended and mismatched turns return `accepted:false`, `needs_confirm:true`, `status:"stale_turn"`. Never retarget these commands. Open the conversation to issue a fresh command. Older clients cannot control a running turn without its ID. New clients with an older host keep unbound commands local. Other RPCs continue to work.
+   - Steering success requires an affirmative driver receipt. On `declined` or `unconfirmed`, retain the draft and stop automatic retries. Check the conversation before explicitly retrying with a fresh operation ID on the same turn.
 
 ---
 

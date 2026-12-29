@@ -21,6 +21,7 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
     var frequency = Repeat.daily
     var work:WorkTimerTarget?
     var homeChat:UUID?
+    var assistantRouteDigest: String?
     var enabled = true
     var web = false
     var todos = false
@@ -103,6 +104,11 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
     func save(_ job:TodoSchedule)->Bool {
         guard jobs.first(where:{$0.id==job.id})?.running != true else{return false}
         var job = job
+        if job.work == nil, job.enabled, !job.running {
+            guard let route = try? AssistantRoute.current(),
+                  job.assistantRouteDigest == nil || job.assistantRouteDigest == route.routeDigest else { return false }
+            job.assistantRouteDigest = route.routeDigest
+        }
         if job.todos { job.web = false }
         return commit(([job]+jobs.filter{$0.id != job.id}).sorted{$0.date<$1.date})
     }
@@ -155,9 +161,10 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
     func submitChat(_ app:OddotStore) {
         guard !composing,chatTask==nil else{return}
         let include=includeTasks
+        let route = try? AssistantRoute.current()
         chatTask=Task { [weak self] in
             guard let self,!Task.isCancelled else{return}
-            await chat(app,includeTasks:include)
+            await chat(app,includeTasks:include,route:route)
         }
     }
     func stopChat() {
@@ -168,7 +175,7 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
         if let asking,input.isEmpty {input=asking}
         asking=nil;composing=false
     }
-    func chat(_ app:OddotStore,includeTasks:Bool) async {
+    func chat(_ app:OddotStore,includeTasks:Bool,route:AssistantRoute? = try? AssistantRoute.current()) async {
         let query=input.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !composing else{return}
         guard !query.isEmpty else{chatTask=nil;return}
@@ -198,7 +205,8 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
         User: \(query)
         """
         do {
-            let raw=try await executor(request,false)
+            guard let route else { throw WorkIssue.authorization }
+            let raw = try await route.withApproval { try await executor(request, false) }
             guard currentRequest==ticket,!Task.isCancelled else{return}
             let json=String(raw.drop(while:{$0 != "{"}).reversed().drop(while:{$0 != "}"}).reversed())
             guard let plan=try? JSONDecoder().decode(Plan.self,from:Data(json.utf8)) else {finish(String(raw.prefix(6000)));return}
@@ -215,7 +223,7 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
             } else if plan.action=="todo" { proposed=JournalTodo(text:prompt,due:date) }
         } catch {
             guard currentRequest==ticket,!Task.isCancelled else{return}
-            finish(app.t("请求未完成，请检查 \(app.homeProviderDestination) 后重试。","Check \(app.homeProviderDestination) and retry."))
+            finish(app.t("请求未完成，请检查模型服务后重试。","Check the model provider and retry."))
             input=query
         }
     }
@@ -243,10 +251,23 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
                     job.result = app.t("当前首页模型不支持定时网页搜索，请修改任务。", "Scheduled web search is unavailable. Edit this task.")
                     throw WorkIssue.failed
                 }
-                let answer = try await executor(request, web)
+                let route = try AssistantRoute.current()
+                if let digest = job.assistantRouteDigest {
+                    guard route.routeDigest == digest else { throw WorkIssue.authorization }
+                } else {
+                    // A pre-upgrade task did not approve sending data to a custom Responses API.
+                    if case .codex(.some) = route { throw WorkIssue.authorization }
+                    job.assistantRouteDigest = route.routeDigest
+                }
+                let answer = try await route.withApproval { try await executor(request, web) }
                 let output = answer.trimmingCharacters(in: .whitespacesAndNewlines)
                 job.result = output.isEmpty ? nil : String(output.prefix(30000))
                 job.failed = job.result == nil
+            } catch WorkIssue.authorization {
+                job.failed = true
+                job.enabled = false
+                job.result = app.t("模型服务已变化或凭据不可用。请编辑任务，核对接收方后重新启用。",
+                                    "The provider changed or credentials are unavailable. Edit the task, check the destination and enable it again.")
             } catch {job.failed=true}
             job.running=false
             guard let i=jobs.firstIndex(where:{$0.id==id}) else{continue}
@@ -266,6 +287,7 @@ struct ScheduleEditor: View {
     var source: WorkSession? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
+    @State private var route: AssistantRoute?
     @FocusState private var editing: Bool
     private var targetChanged: Bool { source != nil && job.work != source.flatMap { WorkTimerTarget($0) } }
     private var validation: String? {
@@ -288,6 +310,14 @@ struct ScheduleEditor: View {
         var saved = job
         let text = job.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        if job.work == nil, job.enabled {
+            guard let approved = route, approved.stillSelected else {
+                route = try? AssistantRoute.current()
+                failure = app.t("请检查模型服务并重新核对接收方。", "Check your model provider and confirm the destination again.")
+                return
+            }
+            saved.assistantRouteDigest = approved.routeDigest
+        }
         if job.enabled && job.frequency == .weekdays && !(2...6).contains(Calendar.current.component(.weekday, from: job.date)),
            let date = job.next(after: job.date) { saved.date = date }
         guard planner.save(saved) else {
@@ -355,7 +385,10 @@ struct ScheduleEditor: View {
             }.sheetControls()
         }
         .padding(22).sheetBounds(width: 536, height: 586).sheetTint(Aizuri.accent)
-        .onAppear { editing = job.prompt.isEmpty }
+        .onAppear {
+            editing = job.prompt.isEmpty
+            if job.work == nil { route = try? AssistantRoute.current() }
+        }
         .onChange(of: job) { _, _ in failure = nil }
     }
 
@@ -372,6 +405,10 @@ struct ScheduleEditor: View {
             }.sheetInset()
         } else {
             VStack(spacing: 10) {
+                Text(route.map { app.t("接收方 · \($0.destination)", "Destination · \($0.destination)") }
+                     ?? app.t("无法读取模型服务配置，请检查设置。", "Cannot read the model provider. Check settings."))
+                    .font(.callout).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                Divider()
                 Toggle(isOn: $job.todos) {
                     HStack {
                         Label(app.t("附上未完成待办（不含私密任务）", "Include open non-private tasks"), systemImage: "checklist")

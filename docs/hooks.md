@@ -8,7 +8,7 @@ Enable **Model input** and select **Run sample** to send the fixed text `Oddot H
 
 | Group | Points | Coverage |
 |---|---|---|
-| Model input | `model.input` | Prompts, explicit goals and their history, supported tool replies |
+| Model input | `model.input` | Prompts, mid-turn text guidance, explicit goals and their history, supported tool replies |
 | Home chat | `chat.started`, `chat.before_send`, `chat.finished` | One start and finish per request and one pre-send per turn, including Work feedback |
 | Home tools | `home.tool.started`, `home.tool.finished` | Declared, deduplicated dynamic calls. Success reflects local execution, even if a later input handler blocks the result |
 | Memory | `memory.changed` | Changes to active, non-private records in the live desktop library. The initial baseline is silent and rapid updates can coalesce |
@@ -18,7 +18,9 @@ Enable **Model input** and select **Run sample** to send the fixed text `Oddot H
 
 Use the existing `OddotHookRegistry.shared.register(point:id:handler:)` in trusted Swift builds. Registering the same ID at the same point replaces its handler. Remove it with `unregister(point:id:)`. See the [sample](hooks.zh-CN.md) for a fixed-text transformation. Newly added points require explicit test opt-in. Existing registrations continue to work. No new access to text or events is exposed over the privacy filter HTTP port.
 
-Model handlers process sensitive UTF-8 text in order. Never log it or send it elsewhere. Throwing, empty or invalid output, excessive size and timeouts block that field. Tool side effects remain in effect. The cooperative deadline is five seconds per field. Results must fit in 512,000 bytes or 489,999 for Dreaming. The text adapter covers Home, memory chat, direct Work text including remote Work, feedback, desktop relay and supported background prompts. Images, file uploads, live voice steering, separate MCP processes, direct paired peers and external Dreaming corpora have separate paths.
+Model handlers process sensitive UTF-8 text in order. Never log it or send it elsewhere. Throwing, empty or invalid output, excessive size and timeouts block that field. Tool side effects remain in effect. The cooperative deadline is five seconds per field. The default limit is 512,000 bytes per result. Dreaming allows 489,999 bytes. The text adapter covers Home, memory chat, direct Work text including remote Work, feedback, desktop relay and supported background prompts. Images, file uploads, live voice steering, separate MCP processes, direct paired peers and external Dreaming corpora have separate paths.
+
+Text guidance from Home and Work, including phone requests, uses the active turn’s original handlers with `field=prompt`. Both the input and the filtered result must fit in 32,000 UTF-8 bytes. Oddot checks the target turn again after filtering. If a handler rejects the message or times out, the queued draft stays available for review and cannot start another turn automatically. The provider must acknowledge delivery before Oddot marks the guidance accepted.
 
 Metadata observations use a bounded queue per subscriber ID with a default capacity of 128. Overflow drops new deliveries and increments a counter. Use these events for diagnostics only.
 

@@ -182,6 +182,8 @@ private struct PaintProbe: View {
             precondition(OddotStyle.stored == style && OddotStyle.active == style)
             precondition(UserDefaults.standard.string(forKey: OddotStyle.storageKey) == style.rawValue)
             let palette = style.palette
+            let corners = [CGFloat(6), 10, 13].map(style.surfaceRadius)
+            precondition(corners == (style == .flow ? [11, 14, 18] : [6, 10, 13]))
             let active = roles
             precondition(active.map(\.0) == roles.map(\.0))
             precondition(zip(original, active).allSatisfy { ($0 == $1.0) == (style == .aizuri) })
@@ -193,6 +195,15 @@ private struct PaintProbe: View {
                     for (index, role) in active.enumerated() {
                         let expected = palette[keyPath: role.1].resolve(appearance)
                         precondition(components(retained[index]) == components(expected), "Wrong color for \(style) \(role.1) \(name)")
+                    }
+                    for tone in Tone.allCases {
+                        let rgb = NSColor(style.nativeTint(tone.color)).usingColorSpace(.sRGB)!
+                        func channel(_ x: CGFloat) -> CGFloat {
+                            x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+                        }
+                        let light = 0.2126 * channel(rgb.redComponent) + 0.7152 * channel(rgb.greenComponent)
+                            + 0.0722 * channel(rgb.blueComponent)
+                        precondition(1.05 / (light + 0.05) >= 4.5, "White label contrast \(style) \(tone) \(name)")
                     }
                     let base = palette.system.resolve(appearance)
                     let blended = base.blended(withFraction: 0.13, of: .controlAccentColor) ?? base
@@ -208,7 +219,7 @@ private struct PaintProbe: View {
             }
         }
         precondition(changes.withLock { $0 } == Array(styles.dropFirst()) + [.aizuri])
-        print("Style persistence, change notifications, \(roles.count) style-specific tokens, system accent and heat ramps passed")
+        print("Style persistence, change notifications, \(roles.count) style-specific tokens, control geometry, white label contrast, system accent and heat ramps passed")
     }
 
     // check-styles.sh's isolated module only extracts Appearance and

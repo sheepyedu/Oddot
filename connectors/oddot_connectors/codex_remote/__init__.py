@@ -15,7 +15,7 @@ from importlib import import_module
 from pathlib import Path
 
 from .. import runtime_env
-from . import reader
+from . import profiles, reader
 
 HOME = runtime_env.data_home() / "codex-remote"
 DIRECTORY_EXAMPLES = {
@@ -173,7 +173,7 @@ class RemoteCodexConnector:
             os.close(fd)
         db = sqlite3.connect(self.dbpath, timeout=15)
         db.row_factory = sqlite3.Row
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + profiles.SCHEMA)
         return closing(db)
 
     def add(
@@ -188,6 +188,7 @@ class RemoteCodexConnector:
         proxy_jump=None,
         codex_dir="~/.codex",
         enabled=True,
+        _desktop=None,
     ):
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", server_id):
             raise ValueError("invalid_server_id")
@@ -197,6 +198,8 @@ class RemoteCodexConnector:
                 or codex_dir.startswith(("/", "~/"))
             )
             or ".." in Path(codex_dir).parts
+            or not codex_dir.strip("/")
+            or re.search(r"[\x00-\x1f\x7f]", codex_dir)
         ):
             raise ValueError("invalid_codex_dir")
         values = (
@@ -231,9 +234,20 @@ class RemoteCodexConnector:
             existing = db.execute(
                 "SELECT * FROM servers WHERE server_id=?", (server_id,)
             ).fetchone()
+            if _desktop is not None:
+                if profiles.read(self.home).get(server_id) != _desktop:
+                    raise RuntimeError("sync_superseded")
+                db.execute(
+                    "INSERT OR IGNORE INTO desktop_hosts(server_id) VALUES(?)",
+                    (server_id,),
+                )
             if existing:
-                if tuple(existing)[2:8] != values[2:]:
+                if tuple(existing)[2:7] != values[2:7]:
                     raise ValueError("server_binding_conflict")
+                if existing["codex_dir"] != codex_dir:
+                    if _desktop is None:
+                        raise ValueError("server_binding_conflict")
+                    profiles.switch_root(db, existing, codex_dir)
                 db.execute(
                     "UPDATE servers SET label=?,enabled=? WHERE server_id=?",
                     (values[1], int(enabled), server_id),
@@ -264,10 +278,43 @@ class RemoteCodexConnector:
             raise ValueError("unknown_server")
         return matches[0]
 
+    def _prepare(self, sid, from_settings):
+        settings = profiles.read(self.home)
+        if (
+            sid in settings
+            or from_settings
+            or self._rows("SELECT 1 FROM desktop_hosts WHERE server_id=?", (sid,))
+        ):
+            config = settings.get(sid)
+            if not config:
+                raise RuntimeError("disabled")
+            self.add(**config, _desktop=config)
+            server = self._server(sid)
+            server["profile"] = config
+            if server["codex_dir"] != config["codex_dir"]:
+                raise RuntimeError("sync_superseded")
+            return server
+        return self._server(sid)
+
+    def _check_profile(self, server):
+        if (
+            "profile" in server
+            and profiles.read(self.home).get(server["server_id"]) != server["profile"]
+        ):
+            raise RuntimeError("sync_superseded")
+
     def forget(self, server_id, *, remove=False):
         with self.open() as db, db:
-            for table in ("messages", "files", "threads", "cursors", "runs"):
-                db.execute(f"DELETE FROM {table} WHERE server_id=?", (server_id,))
+            db.execute("BEGIN IMMEDIATE")
+            if not remove and server_id in profiles.read(self.home):
+                # A pre-migration desktop subscription may not yet have been
+                # probed or synced by this version.
+                db.execute(
+                    """INSERT OR IGNORE INTO desktop_hosts(server_id)
+                       SELECT server_id FROM servers WHERE server_id=?""",
+                    (server_id,),
+                )
+            profiles.forget(db, server_id, remove=remove)
             if remove:
                 for table in ("servers", "bindings"):
                     db.execute(f"DELETE FROM {table} WHERE server_id=?", (server_id,))
@@ -289,6 +336,25 @@ class RemoteCodexConnector:
         if not server["enabled"]:
             raise RuntimeError("disabled")
         try:
+            self._check_profile(server)
+            sid = server["server_id"]
+            if "profile" in server:
+                # Pin the remote OS account separately from the directory. Old builds
+                # only recorded the combined identity. Validate that legacy binding
+                # on the server before accepting data from a different root.
+                pin = self._rows(
+                    "SELECT account FROM desktop_hosts WHERE server_id=?", (sid,)
+                )
+                if pin and pin[0]["account"]:
+                    params["account"] = pin[0]["account"]
+                elif not server["identity"]:
+                    old = self._rows(
+                        """SELECT resolved_dir,identity FROM inactive_roots
+                           WHERE server_id=? AND identity IS NOT NULL LIMIT 1""",
+                        (sid,),
+                    )
+                    if old:
+                        params["previous_root"] = old[0]
             return self.transport(
                 server,
                 dict(
@@ -302,8 +368,36 @@ class RemoteCodexConnector:
         except (OSError, subprocess.TimeoutExpired):
             raise RuntimeError("host_offline") from None
 
-    def probe(self, server_id, *, app_server=False):
-        data = self._remote(self._server(server_id), "scan", app_server=app_server)
+    def _accept_profile(self, db, server, data):
+        self._check_profile(server)
+        if "profile" in server:
+            updated = db.execute(
+                "UPDATE desktop_hosts SET account=? WHERE server_id=? AND (account IS NULL OR account=?)",
+                (data["account"], server["server_id"], data["account"]),
+            )
+            if not updated.rowcount:
+                raise RuntimeError("host_changed")
+
+    def probe(self, server_id, *, app_server=False, from_settings=False):
+        server = self._prepare(server_id, from_settings)
+        data = self._remote(server, "scan", app_server=app_server)
+        if "profile" in server:
+            with self.open() as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                self._accept_profile(db, server, data)
+                changed = db.execute(
+                    """UPDATE bindings SET identity=? WHERE server_id=? AND epoch=?
+                       AND (identity IS NULL OR identity=?)""",
+                    (data["binding"], server_id, server["epoch"], data["binding"]),
+                )
+                if changed.rowcount != 1:
+                    raise RuntimeError("sync_superseded")
+                db.execute(
+                    """UPDATE servers SET resolved_dir=?,last_error=NULL,
+                       last_ok=coalesce(last_ok,(SELECT at FROM runs WHERE server_id=?))
+                       WHERE server_id=?""",
+                    (data["resolved_dir"], server_id, server_id),
+                )
         return {
             "resolved_dir": data["resolved_dir"],
             "threads": len(data["threads"]),
@@ -326,8 +420,8 @@ class RemoteCodexConnector:
             rows = [r for r in rows if predicate(dict(r, kind=table[:-1])) is True]
         return list(rows)
 
-    def sync(self, server_id, *, app_server=False, filter_fn=None):
-        server = self._server(server_id)
+    def sync(self, server_id, *, app_server=False, filter_fn=None, from_settings=False):
+        server = self._prepare(server_id, from_settings)
         try:
             result = self._sync(server, app_server, filter_fn or self.filter_fn)
             gate = sys.modules.get("oddot_connectors.filter_gate")
@@ -338,11 +432,22 @@ class RemoteCodexConnector:
             error = (
                 str(exc) if re.fullmatch("[a-z_]{1,64}", str(exc)) else "sync_failed"
             )
+            if error == "sync_superseded":
+                raise
             with self.open() as db, db:
                 db.execute(
-                    """UPDATE servers SET last_error=? WHERE server_id=? AND EXISTS
-                            (SELECT 1 FROM bindings WHERE server_id=? AND epoch=?)""",
-                    (error, server_id, server_id, server["epoch"]),
+                    """UPDATE servers SET last_error=? WHERE server_id=?
+                       AND last_ok IS ? AND resolved_dir IS ? AND EXISTS
+                       (SELECT 1 FROM bindings WHERE server_id=? AND epoch=? AND identity IS ?)""",
+                    (
+                        error,
+                        server_id,
+                        server["last_ok"],
+                        server["resolved_dir"],
+                        server_id,
+                        server["epoch"],
+                        server["identity"],
+                    ),
                 )
             raise
 
@@ -405,14 +510,21 @@ class RemoteCodexConnector:
         )
         with self.open() as db, db:
             db.execute("BEGIN IMMEDIATE")
+            # A concurrent first probe may bind a different $CODEX_HOME
+            # without modifying either the current epoch or the sync cursor.
             current = db.execute(
-                "SELECT epoch FROM bindings WHERE server_id=?", (sid,)
+                """SELECT 1 FROM bindings JOIN servers USING(server_id)
+                   WHERE server_id=? AND epoch=?
+                     AND (identity IS NULL OR identity=?)
+                     AND (resolved_dir IS NULL OR resolved_dir=?)""",
+                (sid, server["epoch"], data["binding"], data["resolved_dir"]),
             ).fetchone()
             run = db.execute(
                 "SELECT at,cursor_ms FROM runs WHERE server_id=?", (sid,)
             ).fetchone()
-            if not current or current[0] != server["epoch"] or run != previous:
+            if not current or run != previous:
                 raise RuntimeError("sync_superseded")
+            self._accept_profile(db, server, data)
             for uid in rejected:
                 for table, column in (
                     ("threads", "id"),
@@ -482,29 +594,67 @@ class RemoteCodexConnector:
 
     def sync_all(self):
         results = []
+        settings = profiles.read(self.home)
+        managed = {
+            row["server_id"]
+            for row in self._rows("SELECT server_id FROM desktop_hosts")
+        }
         for server in self.list_servers():
-            if server["enabled"]:
-                sid = server["server_id"]
-                try:
-                    results.append(self.sync(sid))
-                except Exception:  # noqa: BLE001 - isolate each remote host
-                    results.append(
-                        {"server_id": sid, "status": self._server(sid)["last_error"]}
-                    )
+            sid = server["server_id"]
+            if not server["enabled"]:
+                continue
+            desktop = sid in settings or sid in managed
+            if desktop and not settings.get(sid):
+                continue
+            try:
+                results.append(self.sync(sid, from_settings=desktop))
+            except Exception as exc:  # noqa: BLE001 - isolate each remote host
+                status = (
+                    str(exc)
+                    if re.fullmatch("[a-z_]{1,64}", str(exc))
+                    else "sync_failed"
+                )
+                # Preflight runs before sync() has a binding token. Do not let
+                # an old last_ok make a failed configuration check look current.
+                if status in {"server_binding_conflict", "invalid_codex_dir"}:
+                    with self.open() as db, db:
+                        db.execute(
+                            """UPDATE servers SET last_error=? WHERE server_id=?
+                               AND codex_dir=? AND last_ok IS ?""",
+                            (status, sid, server["codex_dir"], server["last_ok"]),
+                        )
+                results.append({"server_id": sid, "status": status})
         return results
 
     def status(self, server_id):
         return self._rows(
             """SELECT s.server_id,s.last_ok,s.last_error,s.resolved_dir,
                 r.cursor_ms,r.threads,r.messages,r.files,coalesce(s.last_error,r.status,'new') AS status
-                FROM servers s LEFT JOIN runs r USING(server_id) WHERE s.server_id=?""",
+                FROM servers s LEFT JOIN runs r ON s.server_id=r.server_id
+                AND s.last_ok IS NOT NULL WHERE s.server_id=?""",
             (server_id,),
         )[0]
 
     def _visible(self, table, query, args):
+        sid = args[0]
+        if sid.startswith("@inactive/"):
+            return []
+        # Read the active binding and rows from one database snapshot. A
+        # restored root remains quarantined until a successful probe or sync.
+        with self.open() as cache:
+            cache.execute("BEGIN")
+            server = cache.execute(
+                """SELECT s.*,b.epoch,b.identity,d.server_id IS NOT NULL AS managed
+                   FROM servers s JOIN bindings b USING(server_id)
+                   LEFT JOIN desktop_hosts d USING(server_id)
+                   WHERE s.server_id=? AND s.last_ok IS NOT NULL""",
+                (sid,),
+            ).fetchone()
+            if not server or not profiles.matches(self.home, server):
+                return []
+            rows = [dict(row) for row in cache.execute(query, args)]
         # A newly enabled or tightened policy must not expose an older cache while offline.
         gate = gate_module(self.home)
-        rows = self._rows(query, args)
         if not gate or not rows:
             return rows
         root = gate.root_for(self.home)
@@ -512,8 +662,6 @@ class RemoteCodexConnector:
         policy = gate._config(root, source)
         if not policy:
             return rows
-        sid = args[0]
-        server = self._server(sid)
         binding = [sid, server["epoch"], server["identity"], server["resolved_dir"]]
         kind = table[:-1]
 
@@ -584,7 +732,7 @@ class RemoteCodexConnector:
         )
 
     def fetch_file(self, server_id, ref_id, dest_path):
-        server = self._server(server_id)
+        server = self._prepare(server_id, False)
 
         def lookup():
             matches = self._visible(
@@ -604,6 +752,7 @@ class RemoteCodexConnector:
             or hashlib.sha256(data).hexdigest() != result["sha256"]
         ):
             raise RuntimeError("file_changed")
+        self._check_profile(server)
         if self._server(server_id)["epoch"] != server["epoch"] or lookup() != ref:
             raise RuntimeError("reference_revoked")
         dest = Path(dest_path)

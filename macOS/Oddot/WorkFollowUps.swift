@@ -89,29 +89,43 @@ extension WorkSession {
         }
         if followUps.isEmpty { queuePaused = false }
     }
-    @discardableResult func steer(_ text: String) -> Bool {
+    @discardableResult func steer(_ text: String, validate: @escaping @MainActor @Sendable () -> Bool = { true },
+                                  receipt: WorkRPC.SteeringReceipt? = nil) -> Bool {
         guard let folder, files.isEmpty, followUps.count < 24 else { return false }
         let item = WorkFollowUp(address: address, provider: agent, directory: folder, memoryScope: memoryScope,
                                 access: access, options: options, text: text, files: [],
                                 english: memoryApp?.english ?? OddotLanguage.english)
         followUps.insert(item, at: 0)
-        if steerCard(item.id) { return true }
+        if steerCard(item.id, validate: validate, receipt: receipt) { return true }
         discardCard(item)
         return false
     }
 
-    @discardableResult func steerCard(_ id: UUID) -> Bool {
+    @discardableResult func steerCard(_ id: UUID, validate: @escaping @MainActor @Sendable () -> Bool = { true },
+                                      receipt: WorkRPC.SteeringReceipt? = nil) -> Bool {
         guard let driver = live, canSteer, let index = followUps.firstIndex(where: { $0.id == id }),
-              eligible(followUps[index]), followUps[index].files.isEmpty else { return false }
+              eligible(followUps[index]), followUps[index].files.isEmpty, validate() else { return false }
         let text = followUps[index].text
         guard !text.isEmpty, text.utf8.count <= 32000,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let turn = runID
         followUps[index].guiding = true
-        let started = driver.guide(text) { [weak self] accepted in
-            Task { @MainActor in self?.finishSteer(id, turn: turn, acknowledged: accepted) }
+        let started = driver.guide(text, validate: { [weak self, weak driver] in
+            guard let self, let driver, self.live === driver, self.runID == turn, self.active,
+                  self.incomingGrant == nil, self.peerTurn == nil,
+                  let item = self.followUps.first(where: { $0.id == id && $0.guiding }),
+                  self.eligible(item) else { return false }
+            return validate()
+        }) { [weak self] accepted in
+            Task { @MainActor in
+                self?.finishSteer(id, turn: turn, acknowledged: accepted)
+                receipt?(accepted)
+            }
         }
-        if !started { followUps[index].guiding = false }
+        if !started {
+            followUps[index].guiding = false
+            followUps[index].unconfirmed = true
+        }
         return started
     }
 
