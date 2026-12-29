@@ -273,7 +273,7 @@ CONFIGURATION=Release ./macOS/build.sh
 ./ci/quick.sh
 ```
 
-涉及 Apple 端、产品配置或 CI 的非草稿 PR 通过快检后，另在 Mac 上运行 [Oddot / native](ci/native.sh)，检查两版应用的 Swift 类型，测试更新校验、过滤器、样式和手机核心。可在 Mac 上运行 `./ci/native.sh`，或在 Actions 中选择 **Oddot PR checks → Run workflow** 执行两项检查。发布前可在 **Oddot full checks → Run workflow** 选择单组或全部四组回归。
+涉及 Apple 端、产品配置或 CI 的非草稿 PR 通过快检后，另在 Mac 上运行 [Oddot / native](ci/native.sh)，检查两版应用的 Swift 类型，测试原生连接器、更新校验、过滤器、样式和手机核心。可在 Mac 上运行 `./ci/native.sh`，或在 Actions 中选择 **Oddot PR checks → Run workflow** 执行两项检查。发布前可在 **Oddot full checks → Run workflow** 选择单组或全部四组回归。
 
 新增 Swift 文件和 `connectors/tests/test_*.py` 中的连接器测试会自动纳入检查。Windows 离线回归可添加到 `ci/quick.sh` 已列出的测试文件，也可将新文件加入清单。依赖真实账号、设备或付费模型的测试请单独运行。
 

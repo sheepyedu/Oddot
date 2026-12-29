@@ -253,7 +253,9 @@ def mobile_relay(tmp, env):
     if {p.name for p in server.iterdir()} != expected:
         raise OSError("Bundled relay inventory differs from relay/server")
     for item in server.iterdir():
-        if item.is_symlink() or item.read_bytes() != (source / item.name).read_bytes():
+        original = source / item.name
+        if (any(p.is_symlink() or not p.is_file() for p in (original, item))
+                or item.read_bytes() != original.read_bytes()):
             raise OSError(f"Stale or invalid bundled relay file: {item.name}")
     shutil.copytree(server, relay / "server")
     run("node", "--test", *sorted((relay / "tests").glob("*.test.mjs")), cwd=relay, env=env)

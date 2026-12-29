@@ -59,8 +59,10 @@ def check_argv(argv, path):
 
 
 hub = (mac / "Oddot/ConnectorHub.swift").read_text()
-catalog = hub.split("static let catalog:")[1].split("enum ConnectorBridge")[0]
-known = set(re.findall(r'\.init\(\s*"([a-z][a-z0-9-]*)"', catalog))
+catalog = hub.split("static let allCatalog:", 1)[1].split("\n    ]", 1)[0]
+ids = re.findall(r'\.init\(\s*"([a-z][a-z0-9-]*)"', catalog)
+known = set(ids)
+assert len(known) == len(ids), "Duplicate connector in allCatalog"
 # Match connector identities across both products, not a snapshot of their count.
 shipping = set()
 for edition in ("codex", "deepseek"):

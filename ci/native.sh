@@ -17,6 +17,11 @@ for edition in CODEX DEEPSEEK; do
   xcrun swiftc -typecheck -parse-as-library -whole-module-optimization -swift-version 5 \
     -target "$(uname -m)-apple-macos26.0" -D ODDOT_ZSTD -D "ODDOT_EDITION_$edition" macOS/Oddot/*.swift
 done
+# These fixtures require macOS signing tools or an Apple silicon helper.
+(
+  cd connectors
+  .venv/bin/python -B -m pytest -q -ra -p no:cacheprovider tests/test_calendar_signature.py tests/test_wecom.py
+)
 bash macOS/Tools/feed-check.sh
 bash macOS/Tools/check-filter-server.sh
 bash macOS/Tools/check-styles.sh "$tmp/previews"

@@ -15,6 +15,8 @@ import Foundation
         let manifest = try JSONDecoder().decode(OddotEdition.Catalog.self,
             from: Data(contentsOf: URL(fileURLWithPath: args[2])))
         precondition(manifest.id == edition.rawValue && manifest.bundleID == OddotEdition.bundleID)
+        precondition(manifest.supportsWeChatImport == OddotEdition.isDeepSeek)
+        precondition(Set(manifest.builtInConnectorIDs).isDisjoint(with: manifest.extraSourceIDs))
         precondition(edition.builtInConnectorIDs == manifest.builtInConnectorIDs &&
                      edition.extraSourceIDs == manifest.extraSourceIDs &&
                      edition.supportsWeChatImport == manifest.supportsWeChatImport)
