@@ -5,13 +5,10 @@
 </p>
 
 <!-- DEMO_VIDEO_START -->
-<!-- 在 GitHub 网页上传视频后，可将下方海报段落替换为独占一行的 user-attachments 链接。 -->
-<p align="center">
-  <a href="docs/assets/oddot-demo.mp4"><img src="docs/assets/oddot-demo-poster.png" width="460" alt="播放奇异点产品演示《奇点前夜》"></a>
-</p>
-<p align="center"><strong>奇异点 Oddot 产品演示 · 45 秒 · 720p30</strong><br>
-  <a href="docs/assets/oddot-demo.mp4">▶ 观看或下载 MP4</a>
-</p>
+<p align="center"><strong>奇异点 Oddot 产品演示</strong>　·　45 秒　·　720p30</p>
+
+https://github.com/user-attachments/assets/486eb94e-c040-49df-b2c4-cbd6abea0b8c
+
 <!-- DEMO_VIDEO_END -->
 
 <p align="center">

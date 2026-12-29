@@ -5,13 +5,10 @@
 </p>
 
 <!-- DEMO_VIDEO_START -->
-<!-- For inline playback, replace the poster paragraph below with the standalone user-attachments URL from a GitHub web upload. -->
-<p align="center">
-  <a href="docs/assets/oddot-demo.mp4"><img src="docs/assets/oddot-demo-poster.png" width="460" alt="Play the Oddot demo featuring a mobile design review"></a>
-</p>
-<p align="center"><strong>Oddot Product Demo · 0:45 · 720p30</strong><br>
-  <a href="docs/assets/oddot-demo.mp4">▶ Watch or download the MP4</a> · Chinese on-screen text
-</p>
+<p align="center"><strong>Oddot in action</strong>　·　0:45　·　720p30　·　Chinese on-screen text</p>
+
+https://github.com/user-attachments/assets/486eb94e-c040-49df-b2c4-cbd6abea0b8c
+
 <!-- DEMO_VIDEO_END -->
 
 <p align="center">
