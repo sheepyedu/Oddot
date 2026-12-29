@@ -2,6 +2,11 @@ import SwiftUI
 
 /// A single presentation owner per composer. Compact and full layouts never compete for the same popover.
 extension WorkSession {
+    var usesSettingsModel: Bool { OddotEdition.isDeepSeek && homeEditor }
+    func openModelPicker() {
+        guard !usesSettingsModel else { return }
+        panel = .models
+    }
     var modelScope:WorkCatalogScope {
         WorkCatalogScope(agent:agent, server:remoteServerID,
                          instance:remoteServerID == nil ? nil : remoteProfile?.serverInstanceID,
@@ -17,7 +22,7 @@ extension WorkSession {
         return availableModels.first { $0.id == selected }
     }
     func imageInputIssue(_ files:[URL], english:Bool) -> String? {
-        guard agent == .codex, files.contains(where:WorkFiles.inlineImage) else { return nil }
+        guard !usesSettingsModel, agent == .codex, files.contains(where:WorkFiles.inlineImage) else { return nil }
         // A custom Responses endpoint can reuse a CLI model name with different capabilities.
         if remoteServerID == nil, (homeEditor && ConnectorAI.enabled) || WorkDiscovery.shared.accounts[agent]?.inheritedAPI == true {
             return nil
@@ -27,6 +32,7 @@ extension WorkSession {
             : "当前模型不支持图片输入。请移除图片或选择支持图片的模型，草稿已保留。"
     }
     var modelName: String {
+        if usesSettingsModel { return DeepSeekProviderStore.shared.snapshot.active?.model ?? DeepSeekHarness.defaultModel1214 }
         if agent == .dsh, let currentModel {return currentModel.name}
         if agent == .claude,configurationLocked,let actual=confirmedClaudeModel { return actual }
         if homeEditor, !configurationLocked, agent == .codex, ConnectorAI.enabled, choices[agent] == nil,
@@ -38,6 +44,7 @@ extension WorkSession {
         return currentModel?.name ?? options.model
     }
     func choose(_ model: WorkModel) {
+        guard !usesSettingsModel else { return }
         let old = options
         let value = WorkOptions(
             model: agent == .dsh && !homeEditor ? DSHRuntime.explicitID(model) : model.id,
@@ -71,7 +78,7 @@ extension WorkSession {
         }
     }
     func pickEngine(_ provider: WorkAgent, editor: Binding<String>) {
-        guard !configurationLocked, agent != provider, !active, !sending, pendingTransfers == 0 else { return }
+        guard !usesSettingsModel, !configurationLocked, agent != provider, !active, !sending, pendingTransfers == 0 else { return }
         if homeEditor {
             agent = provider
             installedSkills = []
@@ -118,7 +125,7 @@ struct WorkModelMenu: View {
         let lock = en ? "View locked settings" : "查看已锁定的配置"
         let hint = work.configurationLocked ? (en ? "New chat to switch" : "新建对话可更换配置") : change
         return Button {
-            work.panel = .models
+            work.openModelPicker()
         } label: {
             modelLabel
         }
@@ -128,6 +135,9 @@ struct WorkModelMenu: View {
         .accessibilityValue(detail).help(detail + "\n" + hint)
     }
     var body: some View {
+        if !work.usesSettingsModel { menu }
+    }
+    private var menu: some View {
         let pick = work.options
         let selectedTier = work.currentModel?.tiers.first { $0.id == pick.tier }
         let fast =
@@ -171,7 +181,7 @@ struct WorkModelMenu: View {
                         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(title)
                     } else {
                         Button {
-                            work.panel = .models
+                            work.openModelPicker()
                         } label: {
                             icon
                         }.buttonStyle(.plain).help(en ? "Choose model and speed" : "选择模型和速度")
@@ -206,6 +216,10 @@ struct ChatModelPicker: View {
         }.buttonStyle(.plain).accessibilityIdentifier(id).accessibilityValue(on ? "1" : "0")
     }
     var body: some View {
+        if !work.usesSettingsModel { picker }
+        else { Color.clear.frame(width: 1, height: 1).onAppear { work.panel = nil } }
+    }
+    @ViewBuilder private var picker: some View {
         let currentID=work.options.model
         VStack(alignment: .leading, spacing: 11) {
             HStack {

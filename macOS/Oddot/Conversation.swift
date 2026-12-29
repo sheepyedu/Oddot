@@ -142,6 +142,11 @@ struct Conversation: View {
         }
         .chatDrop(input)
         .chatDialogs(input, editor: $app.draft)
+        .onReceive(input.$panel) { panel in
+            if input.usesSettingsModel && panel == .models {
+                DispatchQueue.main.async { if input.panel == .models { input.panel = nil } }
+            }
+        }
         .onChange(of: input.files) { _, files in if !files.isEmpty && isLanding { app.composing = true } }
         .animation(reduce ? nil : .easeOut(duration: 0.22), value: isLanding)
         .sheet(
@@ -469,8 +474,10 @@ struct Conversation: View {
                 .popover(isPresented: $showScope, arrowEdge: .bottom) {
                     HomeAccessPicker()
                 }
-                WorkModelMenu(work: input, en: app.english, compact: true)
-                    .disabled(busyHere)
+                if !input.usesSettingsModel {
+                    WorkModelMenu(work: input, en: app.english, compact: true)
+                        .disabled(busyHere)
+                }
             }
             if busy && !routing && app.pending == app.chatID {
                 if ready {
@@ -568,6 +575,10 @@ struct Conversation: View {
         let raw = app.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if let (name, rest) = ChatCommand.parts(raw), input.catalog.contains(where: { $0.id == name && !$0.skill }) {
             app.draft = ""
+            if input.usesSettingsModel && ["model", "speed", "effort"].contains(name) {
+                app.flash(app.t("请在设置中更改主对话模型。", "Change the Home model in Settings."))
+                return
+            }
             if input.presentCommand(name) || app.commandNavigation(name, rest) { return }
             switch name {
             case "timer", "schedule":
