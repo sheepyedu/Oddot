@@ -266,6 +266,17 @@ To package both, run `bash macOS/Tools/build-editions.sh`. The separate folders 
 <details>
 <summary><strong>Run offline checks and explore the source</strong></summary>
 
+Every pull request, merge queue entry and push to `main` runs [Oddot / quick](.github/workflows/quick.yml) on Linux. It checks Swift syntax, compiles the two edition selectors against real and mismatched catalogs, builds the Windows UI and runs offline Windows, connector, guide, remote and relay tests. Use a clean checkout with Swift 6, Node 24 and the locked Python environment above.
+
+```sh
+(cd windows && npm ci --ignore-scripts --no-audit --no-fund)
+./ci/quick.sh
+```
+
+For non-draft PRs that touch Apple code, editions or CI, [Oddot / native](ci/native.sh) follows a successful quick check on a Mac. It type-checks both production apps and tests update verification, filters, styles and the mobile core. Run `./ci/native.sh` on a Mac or select **Oddot PR checks → Run workflow** for both jobs. **Oddot full checks → Run workflow** lets you run one suite or all four before release.
+
+New Swift files and connector tests under `connectors/tests/test_*.py` are discovered automatically. Put fast, offline Windows regressions in the test files listed in `ci/quick.sh` or add a new test file to that list. Keep tests requiring credentials, real devices or live model calls out of PR jobs.
+
 After preparing the Python dependencies above, run `./check` at the repository root. It runs the Python and Swift suites by default. Combine suites as needed, or run `./check all` for [all four check groups](.github/workflows/checks.yml).
 
 | Command | Coverage |

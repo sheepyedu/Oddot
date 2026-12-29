@@ -1,41 +1,31 @@
-name: Oddot checks
+name: Oddot full checks
+
 on:
-  pull_request:
-  # Let contributors validate the runner and workflow on a fork before review.
-  push:
-    paths: [check, .github/workflows/checks.yml]
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Choose a regression suite or run all four before release
+        type: choice
+        required: true
+        default: all
+        options: [all, python, swift, gui, build]
 
 permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.workflow }}-${{ github.ref }}
+  group: full-${{ github.ref }}-${{ inputs.suite }}
   cancel-in-progress: true
 
 jobs:
   regression:
-    # The owner's private Mac reports "Oddot / personal Mac" on the exact PR
-    # revision. Never register a personal runner in this public repository.
-    # Keep workflow_dispatch available for an explicit hosted cross-check.
-    if: >-
-      ${{
-        !(github.event_name == 'pull_request' &&
-          github.repository_id == '1508310734' &&
-          github.event.pull_request.user.id == 95859645 &&
-          (github.event.pull_request.head.repo.id == 1509804674 ||
-           github.event.pull_request.head.repo.id == 1508310734)) &&
-        !(github.event_name == 'push' &&
-          github.repository_id == '1509804674' &&
-          github.actor_id == '95859645')
-      }}
     name: Oddot / ${{ matrix.suite }}
     runs-on: macos-26
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        suite: [python, swift, gui, build]
+        suite: ${{ inputs.suite == 'all' && fromJSON('["python","swift","gui","build"]') || fromJSON(format('[{0}]', toJSON(inputs.suite))) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -54,4 +44,7 @@ jobs:
         run: |
           xcodebuild -version
           test -f /opt/homebrew/opt/zstd/lib/libzstd.a || brew install zstd
-      - run: ./check "${{ matrix.suite }}"
+      - name: Run selected regression suite
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: ./check "$SUITE"
