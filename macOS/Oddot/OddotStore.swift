@@ -369,10 +369,10 @@ struct PersonalDesk: Codable {
     /// after it becomes a projection of a task with a different UUID.
     private func privateTaskIDs(for ids: Set<UUID>) -> Set<UUID> {
         guard !ids.isEmpty, let library = assistantLibrary else { return [] }
-        let linked = Set((desk.taskPairs ?? []).lazy.filter { ids.contains($0.todo) }.map(\.task))
+        let linked = desk.linkedTodoIDs(ids)
         return Set(library.allRecords.lazy.filter { row in
-            row.category == .tasks && row.isPrivate && (ids.contains(row.id) || linked.contains(row.id)
-                || row.privateReminder.map { ids.contains($0.id) } == true)
+            row.category == .tasks && row.isPrivate && (linked.contains(row.id)
+                || row.privateReminder.map { linked.contains($0.id) } == true)
         }.map(\.id))
     }
 
@@ -599,6 +599,15 @@ struct PersonalDesk: Codable {
     }
     private var sendTask: Task<Void, Never>?
     private var workChain: WorkChain?
+    // Inspect the request that owns the channel, even if another chat is now
+    // visible. A tool choosing just the first ID cannot disambiguate the user.
+    var ambiguousHomeTodoEdit: Bool {
+        guard let turn = workChain,
+              let question = desk.chats.first(where: { $0.id == turn.chat })?.entries.first(where: {
+                  $0.user && $0.id == turn.question
+              }) else { return false }
+        return desk.ambiguousTodoEdit(in: question.text)
+    }
     private var activeHomeTurn: UUID?
     private(set) weak var guideDriver: WorkRPC?
     private(set) var guideRouteDigest: String?
@@ -1022,6 +1031,9 @@ struct PersonalDesk: Codable {
             else if row.state >= 4 { row.state = 1 }
             if row.privateReminder != nil || item.finished != nil || item.proposedCompletion != nil {
                 var metadata = item
+                // Projection identity is the task UUID, but the saved reminder
+                // can have its own historical UUID used by older conversations.
+                if let prior = row.privateReminder { metadata.id = prior.id }
                 metadata.privateTaskID = nil
                 if let prior = row.privateReminder,prior.text != item.text || prior.due != item.due || item.finished != nil {
                     metadata.plan = nil
@@ -1224,7 +1236,7 @@ struct PersonalDesk: Codable {
         #endif
         client.channelID = channel?.id
         if access == .full {
-            client.recentContext = AssistantChannel.context(liveLibrary?.records ?? records)
+            client.recentContext = AssistantChannel.context(desk.modelMemories(in: liveLibrary?.allRecords ?? records))
             if let history = try? DreamHistory.read(home) {
                 let messages = history.messages.filter { $0.resolved == nil && !$0.replay }.suffix(5).map {
                     [$0.title, $0.text]

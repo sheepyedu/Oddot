@@ -320,11 +320,29 @@ struct MemoryTools {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
 
+    // Do not decode unrelated chats or preferences to discover task bindings.
+    private struct ReminderBindings: Decodable {
+        let taskPairs: [TaskPair]?
+        let todos: [JournalTodo]?
+    }
+
     private func memory(_ name: String, _ args: Arguments) throws -> Object {
+        let home = root.appendingPathComponent("desktop")
+        guard !DreamTransaction.hasPending(home: home) else { throw Issue.unavailable }
         let library = try load("memory/library-v1.json", as: [MemoryRecord].self) ?? []
         guard Set(library.map(\.id)).count == library.count else { throw Issue.unavailable }
+        let bindings = try load("desktop/desk-v1.json", as: ReminderBindings.self)
+        let desk = PersonalDesk(todos: bindings?.todos ?? [], taskPairs: bindings?.taskPairs)
+        let hidden = desk.privateTodoIDs(in: library)
+        guard !DreamTransaction.hasPending(home: home) else { throw Issue.unavailable }
+        if name == "memory_search" {
+            let query = TodoReference(args.query)
+            guard query.privateNumbers.isEmpty, hidden.isDisjoint(with: query.ids) else { return args.page([]) }
+        }
         let includeFrozen = includePrivate && args.values["includeFrozen"] as? Bool == true
-        var rows = library.filter { (includePrivate || !$0.isPrivate) && (includeFrozen || !$0.isFrozen) }
+        var rows = library.filter {
+            !hidden.contains($0.id) && (includePrivate || !$0.isPrivate) && (includeFrozen || !$0.isFrozen)
+        }
         if name == "memory_catalog" {
             let categories: [Object] = MemoryCategory.allCases.map { category in
                 [
@@ -353,7 +371,8 @@ struct MemoryTools {
         }
 
         if let raw = args.values["id"] as? String {
-            guard let id = UUID(uuidString: raw) else { throw Issue.invalidArguments }
+            guard let id = UUID(uuidString: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+            else { throw Issue.invalidArguments }
             guard let row = rows.first(where: { $0.id == id }) else { throw Issue.notFound }
             if name == "memory_get" {
                 var result = Self.metadata(row)
