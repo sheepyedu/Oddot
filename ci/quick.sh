@@ -9,14 +9,10 @@ trap 'rm -rf "$tmp"' EXIT
 # Parse production sources together. Other targets include standalone scripts
 # and files with the same basename, so parse those individually.
 echo "Checking Swift syntax"
-if [[ $(uname) == Darwin ]]; then
-  frontend=$(xcrun --find swift-frontend)
-else
-  frontend=$(command -v swift-frontend)
-fi
-"$frontend" -parse -swift-version 5 macOS/Oddot/*.swift
+swiftc --version
+swiftc -frontend -parse -swift-version 5 macOS/Oddot/*.swift
 git ls-files -z -- '*.swift' ':(exclude,glob)macOS/Oddot/*.swift' |
-  xargs -0 -P 3 -n 1 "$frontend" -parse -swift-version 5
+  xargs -0 -P 3 -n 1 swiftc -frontend -parse -swift-version 5
 
 echo "Checking both production catalogs, namespaces and styles"
 for edition in codex deepseek; do

@@ -36,7 +36,7 @@ jobs:
         run: |
           # Compare the merge result to its base. Include deletions and both sides
           # of a rename. An unavailable base must not suppress native checks.
-          if git diff --quiet --no-renames "$BASE" HEAD -- '*.swift' macOS ios watchOS editions ci check .github/workflows; then
+          if git diff --quiet --no-renames "$BASE" HEAD -- '*.swift' macOS ios watchOS editions mobile-e2e ci check .github; then
             echo "native=false" >> "$GITHUB_OUTPUT"
           else
             echo "native=true" >> "$GITHUB_OUTPUT"
