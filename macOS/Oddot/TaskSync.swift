@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Keep project notes, links and progress on the task. Only the shared fields are shared.
@@ -85,7 +86,97 @@ struct TodoPlan: Codable,Equatable,Sendable {
     var sameAs:UUID?
 }
 
+/// Numbers belong to reminder UUIDs, never to a position, task pair or action
+/// group. Keep reservations when a reminder disappears (including temporary
+/// loss of eligibility) so that neither deletion nor a restart recycles a number.
+struct TodoNumbers: Codable {
+    private var active: [String: Int] = [:]
+    private var reserved: [String: Int] = [:]
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        active = try values.decode([String: Int].self, forKey: .active)
+        reserved = try values.decode([String: Int].self, forKey: .reserved)
+        let count = active.count + reserved.count
+        let numbers = Set(active.values).union(reserved.values)
+        guard numbers.count == count, numbers.allSatisfy({ $0 > 0 && $0 <= count }),
+              Set(active.keys).isDisjoint(with: reserved.keys),
+              active.keys.allSatisfy({ UUID(uuidString: $0)?.uuidString == $0 }),
+              reserved.keys.allSatisfy({ UUID(uuidString: $0)?.uuidString == $0 })
+        else { throw DecodingError.dataCorruptedError(forKey: .active, in: values, debugDescription: "Invalid to-do numbers") }
+    }
+
+    func number(_ id: UUID) -> Int? { active[id.uuidString] }
+    func isReserved(_ id: UUID) -> Bool { reserved[id.uuidString] != nil }
+
+    func updated(for todos: [JournalTodo]) -> Self? {
+        guard active.count != todos.count || todos.contains(where: { number($0.id) == nil || $0.privateTaskID != nil })
+        else { return nil }
+        let live = Set(todos.lazy.filter { $0.privateTaskID == nil }.map { $0.id.uuidString })
+        var next = self
+        for id in active.keys where !live.contains(id) {
+            next.reserved[id] = next.active.removeValue(forKey: id)
+        }
+        // Old files and batches can have identical creation times. Resolve ties
+        // deterministically, independent of filtering, priority and display order.
+        let additions = todos.filter { $0.privateTaskID == nil && number($0.id) == nil }
+        for item in additions.sorted(by: {
+            $0.created == $1.created ? $0.id.uuidString < $1.id.uuidString : $0.created < $1.created
+        }) {
+            let key = item.id.uuidString
+            if next.active[key] == nil {
+                next.active[key] = next.reserved.removeValue(forKey: key) ?? (next.active.count + next.reserved.count + 1)
+            }
+        }
+        return next.active == active ? nil : next
+    }
+}
+
 extension PersonalDesk {
+    func todoNumber(_ id: UUID) -> Int? { todoNumbers?.number(id) }
+    func todoReference(_ id: UUID) -> String? { todoNumber(id).map { "#\($0)" } }
+    func todoReference(_ item: JournalTodo) -> String? { item.privateTaskID == nil ? todoReference(item.id) : nil }
+    /// Tool IDs must be a single canonical token. Never extract a number from
+    /// prose, use a retired reservation, or reinterpret a #P number as public.
+    func todoID(for token: String) -> UUID? {
+        if let id = UUID(uuidString: token) { return id }
+        let value = token.folding(options: .widthInsensitive, locale: nil)
+        guard value.first == "#", let number = Int(value.dropFirst()), number > 0,
+              value == "#\(number)" else { return nil }
+        return todos.first { $0.privateTaskID == nil && todoNumber($0.id) == number }?.id
+    }
+    func updatedTodoNumbers() -> TodoNumbers? { (todoNumbers ?? TodoNumbers()).updated(for: todos) }
+    @discardableResult mutating func assignTodoNumbers() -> Bool {
+        guard let numbers = updatedTodoNumbers() else { return false }
+        todoNumbers = numbers
+        return true
+    }
+
+    /// Check the actual bindings again, including the interval between a
+    /// privacy/freeze change and the next TaskSync transaction. A combined
+    /// action can affect all its members, so a restricted member locks it.
+    func chatTodos(in records: [MemoryRecord]) -> [JournalTodo] {
+        guard Set(todos.map(\.id)).count == todos.count,
+              Set(records.map(\.id)).count == records.count else { return [] }
+        let tasks = Set(records.lazy.filter { $0.category == .tasks && !$0.isPrivate && !$0.isFrozen }.map(\.id))
+        var blocked = Set(records.lazy.filter { $0.isPrivate || $0.isFrozen }.map(\.id))
+        var paired = Set<UUID>()
+        var owners = [UUID: UUID]()
+        for pair in taskPairs ?? [] {
+            if !paired.insert(pair.todo).inserted || pair.muted == true || !tasks.contains(pair.task) {
+                blocked.insert(pair.todo)
+            }
+            if let other = owners.updateValue(pair.todo, forKey: pair.task) {
+                blocked.insert(pair.todo)
+                blocked.insert(other)
+            }
+        }
+        func restricted(_ item: JournalTodo) -> Bool { item.privateTaskID != nil || blocked.contains(item.id) }
+        let groups = Set(todos.filter(restricted).compactMap(\.actionGroup))
+        return todos.filter { !restricted($0) && $0.actionGroup.map(groups.contains) != true }
+    }
+
     mutating func removePlanReferences(to ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         for i in todos.indices {
@@ -93,6 +184,76 @@ extension PersonalDesk {
                 todos[i].plan?.sameAs = nil
             }
         }
+    }
+}
+
+/// Home interprets only labelled references. A bare #N is accepted by an
+/// explicitly scoped to-do lookup, never inferred from a PR or issue number.
+struct TodoReference {
+    let numbers: Set<Int>
+    let ids: Set<UUID>
+    let privateNumbers: Set<Int>
+    var isEmpty: Bool { numbers.isEmpty && ids.isEmpty && privateNumbers.isEmpty }
+
+    init(_ text: String) {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        numbers = Set(Self.mentions(in: input, scoped: true))
+        ids = Set(Self.uuids(in: input))
+        privateNumbers = Set(Self.privateMentions(in: input, scoped: true))
+    }
+
+    func matches(_ item: JournalTodo, in desk: PersonalDesk) -> Bool {
+        ids.contains(item.id) || desk.todoNumber(item.id).map(numbers.contains) == true
+    }
+
+    private static let uuidPattern = #"([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![a-z0-9_-])"#
+    private static let uuidToken = try! NSRegularExpression(pattern: #"(?i)(?<![a-z0-9_-])"# + uuidPattern)
+    private static let uuidLabel = try! NSRegularExpression(
+        pattern: #"(?i)(?:待办(?:事项)?|(?<![a-z0-9_])to[- ]?dos?)\s*"# + uuidPattern)
+
+    /// In Home, leave unrelated memory, project and Work UUIDs alone.
+    static func uuids(in text: String, scoped: Bool = true) -> [UUID] {
+        guard text.utf8.count >= 36, text.contains("-") else { return [] }
+        let pattern = scoped ? uuidToken : uuidLabel
+        var seen = Set<UUID>()
+        return pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            guard let range = Range(match.range(at: 1), in: text), let id = UUID(uuidString: String(text[range])),
+                  seen.insert(id).inserted else { return nil }
+            return id
+        }
+    }
+
+    private static let label = try! NSRegularExpression(
+        pattern: #"(?i)(?:待办(?:事项)?|(?<![a-z0-9_])to[- ]?dos?)\s*#\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
+    private static let localLabel = try! NSRegularExpression(
+        pattern: #"(?i)(?:^|待办(?:事项)?|(?<![a-z0-9_])to[- ]?dos?)\s*#\s*p\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
+    private static let localToken = try! NSRegularExpression(
+        pattern: #"(?i)#\s*p\s*([0-9]+)(?![a-z0-9_]|[./-][0-9])"#)
+
+    static func mentions(in text: String, scoped: Bool = false) -> [Int] {
+        guard text.contains("#") || text.contains("＃") else { return [] }
+        let value = text.folding(options: .widthInsensitive, locale: nil)
+        return numbers(in: scoped && value.first == "#" ? "待办" + value : value, matching: label)
+    }
+
+    static func privateMentions(in text: String, scoped: Bool = false) -> [Int] {
+        guard text.contains("#") || text.contains("＃") else { return [] }
+        return numbers(in: text.folding(options: .widthInsensitive, locale: nil),
+                       matching: scoped ? localToken : localLabel)
+    }
+
+    private static func numbers(in value: String, matching pattern: NSRegularExpression) -> [Int] {
+        var result = [Int]()
+        var seen = Set<Int>()
+        for match in pattern.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
+            guard let range = Range(match.range(at: 1), in: value) else { continue }
+            // An impossible number must remain a failed exact lookup, never
+            // fall through to a substring search or a new to-do.
+            let digits = value[range]
+            let number = digits.first == "0" ? 0 : Int(digits) ?? 0
+            if seen.insert(number).inserted { result.append(number) }
+        }
+        return result
     }
 }
 
@@ -251,6 +412,9 @@ enum TaskSync {
             var value = row.privateReminder ?? project(row,as:row.id)
             value.id = row.id
             value.privateTaskID = row.id
+            // A stale group from a former public reminder must never join
+            // this local projection to a public action or another task.
+            value.actionGroup = nil
             value.text = row.title
             value.priority = row.importance == 2
             value.due = row.taskDeadline
@@ -540,7 +704,95 @@ enum TaskSync {
             changed = true
         }
         changed = unify(&rows,&desk,previous:previousStates,at:now) || changed
+        changed = desk.assignTodoNumbers() || changed
         return clearObsoleteSuggestions(&rows) || changed
+    }
+}
+
+/// Only the live library binds this index. The position of an opaque identity
+/// is its local number forever, even after deletion, hiding or freezing.
+private struct PrivateTodoLedger {
+    private struct Archive: Codable {
+        let keys: [String]
+        let checksum: String
+        init(_ keys: [String]) {
+            self.keys = keys
+            checksum = TodoDiscovery.hash(keys.joined())
+        }
+    }
+    private var issued = [String]()
+
+    mutating func resolve(_ ids: [UUID], file: URL, writable: Bool) throws -> [UUID: Int] {
+        // Pin both directories. Neither an ancestor symlink nor a redirected
+        // ledger can make this code read or replace a file outside Memory.
+        let folder = file.deletingLastPathComponent()
+        let parent = open(folder.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard parent >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        defer { close(parent) }
+        if writable, mkdirat(parent, folder.lastPathComponent, 0o700) != 0, errno != EEXIST {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let dir = openat(parent, folder.lastPathComponent, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        if dir == -1 && errno == ENOENT && !writable { return [:] }
+        guard dir >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        defer { close(dir) }
+        var info = stat()
+        guard fstat(dir, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
+              flock(dir, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileReadNoPermission) }
+        let name = file.lastPathComponent
+        var keys = try Self.read(dir, name)
+        let storedCount = keys.count
+        // Don't start over after a failed read, an external rollback or a
+        // missing file in a running profile.
+        guard keys.starts(with: issued) else { throw CocoaError(.fileReadCorruptFile) }
+        var index = [String: Int]()
+        for (offset, key) in keys.enumerated() {
+            guard key.utf8.count == 64, index.updateValue(offset + 1, forKey: key) == nil
+            else { throw CocoaError(.fileReadCorruptFile) }
+        }
+        var result = [UUID: Int]()
+        for id in ids {
+            let token = TodoDiscovery.hash("oddot.private.todo." + id.uuidString)
+            if index[token] == nil && writable {
+                keys.append(token)
+                index[token] = keys.count
+            }
+            result[id] = index[token]
+        }
+        if keys.count > storedCount {
+            let bytes = try JSONEncoder().encode(Archive(keys))
+            try Self.write(bytes, dir, name)
+        }
+        issued = keys
+        return result
+    }
+
+    private static func read(_ dir: Int32, _ name: String) throws -> [String] {
+        let fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        if fd == -1 && errno == ENOENT { return [] }
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+              info.st_nlink == 1, info.st_mode & 0o777 == 0o600, info.st_size <= 64 << 20,
+              let bytes = try handle.readToEnd(), bytes.count == info.st_size else { throw CocoaError(.fileReadCorruptFile) }
+        let archive = try JSONDecoder().decode(Archive.self, from: bytes)
+        guard !archive.keys.isEmpty, archive.checksum == TodoDiscovery.hash(archive.keys.joined())
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return archive.keys
+    }
+
+    private static func write(_ bytes: Data, _ dir: Int32, _ name: String) throws {
+        let temp = "." + UUID().uuidString
+        let fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        defer { unlinkat(dir, temp, 0) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: bytes)
+        try handle.synchronize()
+        try handle.close()
+        guard renameat(dir, temp, dir, name) == 0, fsync(dir) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 }
 
@@ -551,14 +803,44 @@ enum TaskSync {
             guard let self, !self.syncingTasks, !changes.isEmpty else { return }
             self.desk.record(changes)
         }
-        taskObserver = memory.$memoryIndex.sink { [weak self] _ in self?.queueTaskSync() }
+        var ledger = PrivateTodoLedger()
+        taskObserver = memory.$memoryIndex.sink { [weak self, weak memory] index in
+            guard let self, let memory else { return }
+            self.queueTaskSync()
+            // Reserve future deadlines too: crossing midnight can make a
+            // reminder visible without another memory edit or a view write.
+            let tasks = index.active.filter {
+                $0.category == .tasks && $0.isPrivate && ($0.privateReminder != nil ||
+                    ($0.state < 4 && ($0.importance == 2 || $0.taskDeadline != nil)))
+            }
+            let cached = self.privateTodoNumbers
+            guard tasks.count != cached.count || tasks.contains(where: { cached[$0.id] == nil }) else { return }
+            let live = Set(tasks.map(\.id))
+            var next = cached.filter { live.contains($0.key) }
+            let additions = tasks.filter { cached[$0.id] == nil }.sorted {
+                $0.updated == $1.updated ? $0.id.uuidString < $1.id.uuidString : $0.updated < $1.updated
+            }
+            if !additions.isEmpty {
+                // This publication follows a committed load/save, including
+                // DreamTransaction.adopt while the library is still read-only.
+                // Only the standalone display index is writable here.
+                let writable = !memory.error && !self.storageProblem && !DreamTransaction.hasPending(home: self.home)
+                do {
+                    let assigned = try ledger.resolve(additions.map(\.id), file: memory.privateTodoNumbersFile, writable: writable)
+                    next.merge(assigned, uniquingKeysWith: { old, _ in old })
+                } catch {
+                    self.flash(self.t("无法读取或保存本机待办编号。", "Couldn't read or save local to-do numbers."))
+                }
+            }
+            if next != cached { self.privateTodoNumbers = next }
+        }
         queueTaskSync()
     }
     func queueTaskSync() {
         guard taskObserver != nil, !taskSyncPending, !syncingTasks else { return }
         taskSyncPending = true
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.taskSyncPending else { return }
             self.taskSyncPending = false
             self.syncTasks()
         }
@@ -567,7 +849,12 @@ enum TaskSync {
         guard !memoryReadOnly, let store = assistantLibrary, !syncingTasks, !store.error, !storageProblem else { return }
         syncingTasks = true
         defer { syncingTasks = false }
-        do { try DreamTransaction.syncTasks(app: self, library: store, at: now) } catch {
+        do {
+            try DreamTransaction.syncTasks(app: self, library: store, at: now)
+            // Saving a checkbox also enqueues an observer callback. This
+            // synchronous reconciliation already covered all pending edits.
+            taskSyncPending = false
+        } catch {
             flash(t("任务同步暂未完成，将自动重试", "Task sync pending. Will retry automatically."))
         }
     }

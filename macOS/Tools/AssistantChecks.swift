@@ -24,6 +24,12 @@ import Foundation
         }
         try MultiAccountChecks.run(root: root)
         if CommandLine.arguments.contains("--accounts-only") { return }
+        if CommandLine.arguments.contains("--edits-and-channel") {
+            try EditChecks.run(root: root)
+            try await EditChecks.numberedTodos(root: root)
+            try await ChannelChecks.run(root: root)
+            return
+        }
         if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--recovery-only") || CommandLine.arguments.contains("--hooks-only") {
             try await ModelInputHookChecks.run(root)
             try await HookObservationChecks.run(root)
@@ -105,6 +111,7 @@ import Foundation
         print("PASS managed CLI discovery, npm, nvm versions, mise, Volta, selected, node and mock isolation")
         try DreamInputChecks.run(root: root)
         try EditChecks.run(root: root)
+        try await EditChecks.numberedTodos(root: root)
         try SetupChecks.changes(root)
         try await WorkScopeChecks.run(root: root)
         try await ConsolidationChecks.run(root: root)

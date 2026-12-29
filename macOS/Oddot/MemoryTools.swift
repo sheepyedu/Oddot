@@ -188,7 +188,7 @@ struct MemoryTools {
                 paged(["id": id]), ["id"]),
             tool(
                 "desktop_search",
-                "Search local to-dos, completion summaries and, if allowed, notes and saved review/guide pages. Day refers to created/due/completed date for to-dos.",
+                "Search local to-dos, completion summaries and, if allowed, notes and saved review/guide pages. For exact to-do lookup use kind=todos and query=#N or the to-do UUID, including completed items. Never use a PR or issue number. Day refers to created/due/completed date for to-dos.",
                 paged([
                     "kind": Self.choices(desktopKinds), "query": query, "day": day,
                 ]), ["kind"]),
