@@ -1,246 +1,291 @@
-<p align="center"><strong>English</strong>　 · 　<a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><strong>English</strong>　·　<a href="README.zh-CN.md">简体中文</a></p>
 
-# Oddot · 奇异点
+<h1 align="center">Oddot · 奇异点</h1>
 
-Organize local records, build long-term memory and follow up on tasks with Work. Connect an iPhone over your local network or a self-hosted relay. Sync Apple Watch recordings and tasks over iCloud.
-
-![Oddot · 奇异点 · macOS](docs/assets/en-cover.png)
+<p align="center"><strong>Ahead of the question.</strong><br>
+Oddot turns commitments from email, meetings and chats into to-dos. Check the source, choose what to share and let agents take it from there in Work.</p>
 
 <p align="center">
-  <a href="docs/UPGRADE.zh-CN.md"><strong>Upgrade checklist (中文)</strong></a>　·
-  <a href="#new-in-103">New in 1.03</a>　·
-  <a href="#why-oddot">Highlights</a>　·
-  <a href="#connectors">Connectors</a>　·
-  <a href="#native-audio--video">Native Audio</a>　·
-  <a href="#dreaming">Dreaming</a>　·
-  <a href="#to-dos--work">To-dos &amp; Work</a>　·
-  <a href="#daily--weekly-review">Review</a>　·
-  <a href="#how-to-install-oddot">Install</a>　·
-  <a href="#build-from-source">Build</a>
+  <a href="docs/assets/en-cover.png"><img src="docs/assets/en-cover.png" alt="Oddot Home in Aizuri with an ink landscape and the chat field"></a>
+</p>
+
+<!-- DEMO_VIDEO_START -->
+<!-- For inline playback, replace the poster paragraph below with the standalone user-attachments URL from a GitHub web upload. -->
+<p align="center">
+  <a href="docs/assets/oddot-demo.mp4"><img src="docs/assets/oddot-demo-poster.png" width="460" alt="Play the Oddot demo featuring a mobile design review"></a>
+</p>
+<p align="center"><strong>Oddot Product Demo · 0:45 · 720p30</strong><br>
+  <a href="docs/assets/oddot-demo.mp4">▶ Watch or download the MP4</a> · Chinese on-screen text
+</p>
+<!-- DEMO_VIDEO_END -->
+
+<p align="center">
+  <a href="#install-oddot"><strong>Install</strong></a> ·
+  <a href="#why-oddot">Highlights</a> ·
+  <a href="#new-in-103">New in 1.03</a> ·
+  <a href="#new-in-102">1.02</a> ·
+  <a href="#interface-styles">Interface styles</a> ·
+  <a href="#before-the-gallery-opens">In practice</a> ·
+  <a href="#connectors">Connectors</a> ·
+  <a href="#native-audio-and-video">Audio and video</a><br>
+  <a href="#dreaming-20">Dreaming 2.0</a> ·
+  <a href="#people-and-projects">People and projects</a> ·
+  <a href="#to-dos-and-work">To-dos and Work</a> ·
+  <a href="#daily-review-and-weekly-brief">Review</a> ·
+  <a href="#local-first-and-privacy">Privacy</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="#e2e-sandbox">E2E sandbox</a>
 </p>
 
 > [!IMPORTANT]
-> **The host requires an Apple Silicon Mac running macOS 26 or later.** Oddot uses **Codex CLI** to power its core agent — an active **Codex subscription** is recommended for the best Home chat, background Dreaming, and automation experience.
+> **The Mac app requires Apple silicon and macOS 26 or later.** Check your client and model settings before you start. To use Codex for Home chat, Dreaming and automation, install Codex CLI and sign in. Model and audio access depend on your account.
 
 ## Why Oddot
 
-| Capability | What sets it apart |
+| Your question | How Oddot helps |
 | :--- | :--- |
-| **Proactive before you ask** | Never set a manual reminder. Oddot catches deadlines straight from your mail and chats and surfaces timely alerts automatically. |
-| **All-in-one connectors** | Feishu, Gmail, Notion, GitHub, Calendar, WhatsApp, Messages, meetings, browser history, and Codex / Claude sessions — unified in one place. |
-| **Native audio &amp; video (Astra 6.3)** | Listens directly to raw audio for tone, hesitation, and fleeting ideas — not just rigid transcripts — and files insights straight into your projects. |
-| **Background Dreaming &amp; living memory** | Every 2 hours, Oddot quietly links people, projects, and commitments into editable local memory and an interactive People Map. |
-| **To-dos and Work drafts** | Review tasks in priority order. Click the paper plane to preview your Work draft and choose which links and sources to include. |
-| **Daily &amp; weekly review** | 24-hour cross-source activity heatmap plus automated daily and weekly briefs — all private on your Mac. |
+| **What’s due soon?** | Oddot finds commitments in mail and conversations you’ve connected. It can notify you when a task is important or a deadline is close. |
+| **What did we agree on?** | Search across mail, calendars, meeting notes and agent sessions, then go back to the records behind a decision. |
+| **Was that a final decision?** | Follow a timestamped transcript back to the original audio and flag what still needs confirmation. |
+| **Who worked on this last time?** | Dreaming checks for changes every two hours by default. Browse five memory categories or follow a person’s connections back to a project. |
+| **What can I delegate?** | Preview a Work draft from a to-do and choose the evidence to include. Put two agents side by side so one can check the other’s work. |
+| **What changed this week?** | Revisit activity by hour, completed tasks and daily notes. Use the weekly brief to see what moved forward and what still needs a reply. |
 
 ## New in 1.03
 
-Use chat, tasks, Work and memory on iPhone through your own relay. Oddot Pulse exchanges Watch tasks and recordings with the Mac over iCloud Drive.
+Organize records on your Mac, follow up on your iPhone and capture a new idea on your watch. You can set up the phone and watch independently.
 
-| Platform | Build directory | Guide |
-| --- | --- | --- |
-| Mac | [macOS/](macOS/) | [Install and pair](macOS/RELEASE-1.03.md) |
-| iPhone | [ios/](ios/) | [Launch and sync](ios/RELEASE-1.03.md) |
-| Apple Watch | [watchOS/](watchOS/) | [Tasks and recordings](watchOS/RELEASE-1.03.md) |
-| Relay | [relay/](relay/) | [Deploy and configure push](relay/RELEASE-1.03.md) |
+| Platform | What you can do | Get started |
+| :--- | :--- | :--- |
+| [Mac](macOS/) | Keep your local index and memory, run chats and Work, and control access for paired devices. | [Install, grant access and pair](macOS/RELEASE-1.03.md) |
+| [iPhone](ios/) | Browse memories, chat, update to-dos and check on Work. Keep the Mac awake and online for live actions. | [Pair and sync](ios/RELEASE-1.03.md) |
+| [Apple Watch](watchOS/) | Record a note or check off a task with Oddot Pulse. The watch and Mac sync through iCloud Drive on the same Apple Account. | [Recordings, tasks and widgets](watchOS/RELEASE-1.03.md) |
+| [Relay](relay/) | Host your own relay to reach the Mac from outside your network. You can also allow a direct connection on your LAN. | [Deployment and push notifications](relay/RELEASE-1.03.md) |
+| [Windows preview](windows/) | Run chat, memory, to-dos and Work on an x64 PC and pair an iPhone. Watch sync requires a Mac. | [Setup and platform differences (中文)](windows/README.md) |
 
-Simulator builds run only in simulators. Configure signing and capabilities for physical devices. The default relay queue does not deliver lock screen notifications.
+Simulator builds run only in simulators. Physical devices require an Apple development team, signing and the appropriate capabilities. The relay queues notifications by default. Configure APNs separately for lock screen delivery.
+
+### Interface styles
+
+The Mac app opens in **Aizuri (青摺)**, with warm paper, indigo ink and a vermilion sun. Choose **Flow (流光)** in **Settings → General → Interface Style** for luminous ribbons and frosted glass. The app icon changes with the interface. Light, dark and system appearance are independent of the style.
+
+<table>
+<tr>
+<td width="50%"><a href="docs/assets/en-styles.png"><img src="docs/assets/en-styles.png" alt="Light appearance with Aizuri selected and Flow available"></a></td>
+<td width="50%"><a href="docs/assets/en-styles-dark.png"><img src="docs/assets/en-styles-dark.png" alt="Dark appearance showing both interface styles and their app icons"></a></td>
+</tr>
+<tr><td><strong>Light</strong> · Aizuri and Flow</td><td><strong>Dark</strong> · Matching icons and previews</td></tr>
+</table>
 
 ## New in 1.02
 
-| What you want to do | Where to start |
+| Feature | Where to start |
 | :--- | :--- |
-| **Work on a server** | Add an SSH host in **Settings → Remote Servers**. Pick the host and project folder in Work chat or Terminal. Remote sessions have no access to your Mac’s memory tools. Share task updates through a group and its board. |
-| **Find a remote conversation** | Connect [Remote Codex](macOS/Resources/Guides/codex-remote/en-human.md) separately. Choose `~/.codex` on the host or a custom directory. Oddot syncs conversation text incrementally and keeps remote references for attachments. |
-| **Connect WeCom** | [Scan the bot authorization code](macOS/Resources/SourceGuides/wecom/en-human.md) on your phone. To-dos are selected initially. You can also select calendars, scheduled meetings, document indexes and bot session metadata. Employee chat text stays in WeCom. |
-| **Talk to Oddot** | Choose Codex realtime or local speech in **Settings → Voice**, then start a conversation in Home. Interrupt playback to ask a follow-up. Local speech handles recognition and synthesis on your Mac. Your selected model still generates replies. |
-| **Manage privacy and test hooks** | Open **Connectors → Hook**. Pair a trusted local program under **Privacy filter** to check selected records before storage. **Hook tests** lets you observe events or try a model input sample. Tests are off by default and reset when you quit. |
+| **Remote Work** | Add an SSH host in **Settings → Remote Servers**. Choose a host and project folder in Work chat or Terminal. Remote sessions cannot use the Mac’s local memory tools. Share progress through a group board. |
+| **Remote conversations** | Set up [Remote Codex](macOS/Resources/Guides/codex-remote/en-human.md) separately. Choose the host’s `~/.codex` or a custom directory. Oddot syncs new conversation text and keeps remote references to attachments. |
+| **WeCom** | [Authorize a bot](macOS/Resources/SourceGuides/wecom/en-human.md) from your phone. To-dos are selected initially. You can also allow calendars, scheduled meetings, document indexes and bot session metadata. Employee chat text stays in WeCom. |
+| **Voice follow-ups** | Choose **Native Codex** or **Local Pulse** in **Settings → Voice**. Start a conversation in Home and interrupt playback to ask a follow-up. Local Pulse handles speech recognition and synthesis on the Mac. Your selected model still generates replies. |
+| **Privacy filters and hooks** | Open **Connectors → Hook** to pair a trusted local filter that checks selected records before storage. You can also [test events and model input](docs/hooks.md). Tests are off by default and reset when the app quits. |
 
-## Ahead Before You Ask
+## Before the gallery opens
 
-Skip copying and pasting background context. Ask who’s still blocking tomorrow’s mobile redesign review — Oddot pulls blockers and deadlines across Feishu, Gmail, Notion, GitHub, and Calendar while proactively flagging a supplier contract due at 5 PM today.
+**“What’s left to check before the City Fragments show?”**
 
-[![Reviewing preparations for a gallery opening](docs/assets/en-chat.png)](docs/assets/en-chat.png)
+The printer’s email says signed proofs are due by noon on Wednesday. In a group chat, curator Yi Lin offered to measure the entrance panels. The calendar says to meet at the gallery at 4 PM. Oddot puts those records together and flags what’s holding up the print order. **The team still needs the inside width of both frames.** Take the matte proof along and you can check for glare under the gallery lights on the same trip.
 
-| Use case | Try asking |
+<p align="center">
+  <a href="docs/assets/en-chat.png"><img src="docs/assets/en-chat.png" alt="Oddot brings together the print deadline, the gallery visit and the missing frame measurements"></a>
+</p>
+
+| Next step | Try asking |
 | :--- | :--- |
-| **Unblock a review** | “Before tomorrow’s mobile redesign review, who’s still blocking us? Flag anything unconfirmed.” |
-| **Reconcile memory** | “Do these two notes on the purchasing budget conflict? Show me the differences before merging.” |
-| **Scheduled briefings** | “Every weekday at 9 AM, list everything waiting on someone else in priority order.” |
-| **Ship straight away** | “Build this week’s order dashboard as HTML, and have a second agent independently verify the total.” |
+| Check the evidence | “Which email gave us the deadline? Did Yi send the measurements or just offer to take them?” |
+| Reconcile two records | “How far apart are the widths on the floor plan and in the site notes? Check whether both measurements start at the same edge.” |
+| Schedule a follow-up | “Every weekday at 9 AM, list what’s waiting on a reply, starting with the earliest deadline.” |
+| Divide the work | “Make a print list from the catalogue. Have a second agent count the files independently and flag discrepancies.” |
+
+*The app screenshots on this page show Oddot for Mac in Aizuri with simulated data. Click any screenshot to see it at full resolution.*
 
 ## Connectors
 
-Everything you work in, connected once. Control sync scope per source and configure multiple accounts independently.
+Choose one source under **Connectors → Available**. Read its connection guide and check the account, folder and permissions before syncing. For the exhibition, you could start with mail and calendar and add the design notes when you need to check a decision.
 
-[![Available connectors in dark mode](docs/assets/en-connectors.png)](docs/assets/en-connectors.png)
+<p align="center">
+  <a href="docs/assets/en-connectors.png"><img src="docs/assets/en-connectors.png" alt="Available connectors in dark Aizuri, including Gmail, Notion, GitHub, Calendar and Zoom"></a>
+</p>
 
-| Source family | Examples |
+| Category | Examples |
 | :--- | :--- |
-| Mail &amp; planning | Gmail, IMAP, EML files, Calendar, Reminders |
-| Notes &amp; collaboration | Apple Notes, Notion, Feishu, WeCom, GitHub |
-| Messages &amp; meetings | Messages, WhatsApp, Just Press Record, Zoom, Tencent Meeting |
-| Local activity | Browser history, app usage, X archive |
+| Mail and planning | Gmail, IMAP, EML files, Calendar, Reminders |
+| Notes and collaboration | Apple Notes, Notion, Feishu, WeCom, GitHub, Linear, Slack |
+| Messages and meetings | Messages, WhatsApp, Oddot Pulse, Just Press Record, Zoom, Tencent Meeting |
+| Local activity and archives | Browser history, app usage, X archive |
 | Agent sessions | Codex, Remote Codex, Claude, Antigravity, Orca |
 | Weather | Apple Weather via Shortcuts or a configured forecast source |
 
-[Browse all bilingual setup guides →](connectors/CONNECTORS.md)　·　[Example snapshot template](macOS/Examples/reading-log.json)
+Available sources depend on your connector list and permissions. [Browse bilingual setup guides](connectors/CONNECTORS.md) · [See a reading log import example](macOS/Examples/reading-log.json)
 
-## Native Audio &amp; Video
+## Native audio and video
 
-The best ideas rarely start in a doc. Powered by **Astra 6.3**, Oddot listens directly to original audio — catching tone, pauses, and passing sparks during lunch breaks or meetings — then files them automatically into the right project.
+“Let’s try one matte print” leaves the rest of the print run undecided. Back at your Mac, find the line in a timestamped transcript and replay the few seconds around it before approving the order.
 
-[![Voice conversation in dark mode](docs/assets/en-audio.png)](docs/assets/en-audio.png)
+<p align="center">
+  <a href="docs/assets/en-audio.png"><img src="docs/assets/en-audio.png" alt="Oddot speaking in a Home voice call, with a waveform and controls for muting, interrupting and ending the call"></a>
+</p>
 
-- **Hears tone, not just text** — understands hesitation, emphasis, and excitement straight from raw audio.
-- **Auto-filed to active projects** — a passing remark about rainy-day hot soup automatically lands inside **Kitchen Prep** alongside linked context.
-- **Built for real workflows** — works seamlessly with Just Press Record memos, Zoom, and Tencent Meeting audio/video.
+- **Original audio and transcripts.** Connect [Just Press Record](macOS/Resources/Guides/just-press-record/en-human.md) or Oddot Pulse. With your permission, Oddot sends audio segments through your signed-in Codex account to Astra 6.3 for processing. This requires audio access. The originals stay available locally for comparison.
+- **Project memory.** With separate permission to read and update memory, the recording service can check names and projects, then add or revise memories from the transcript. Review the [scope of full memory access](#local-first-and-privacy) first.
+- **Meeting recordings.** [Zoom](macOS/Resources/Guides/zoom/en-human.md) can supply exported chats, captions and recording details. [Tencent Meeting](macOS/Resources/Guides/tencent-meeting/en-human.md) uses local video files to identify meeting times and durations. Importing a recording doesn’t imply that the model has reviewed every frame.
 
-## Dreaming
+## Dreaming 2.0
 
-While you focus on your work, Oddot dreams in the background — turning scattered chats, emails, memos, and commits into connected long-term memory.
+While you prepare for the show, Dreaming organizes records into a timeline. Open the overview to see the day’s key moments, questions waiting for an answer and the people and projects involved.
 
-![How Oddot Works: Connectors → Local Index → Background Dreaming → Memory, To-do & Multi-Agent Work](docs/assets/en-architecture.png)
+<p align="center">
+  <a href="docs/assets/en-dreaming.png"><img src="docs/assets/en-dreaming.png" alt="Dreaming overview showing the printer’s email, a request for measurements and a gallery visit on one timeline"></a>
+</p>
 
 | Stage | What happens |
 | :--- | :--- |
-| **First Dream** | Indexes records within your selected scope on a unified timeline, highlights recent activity, and links related people, projects, and events. |
-| **Draft and verify** | Saves cards in batches, then runs a verification pass to check evidence, deduplicate, and reconcile conflicting details. |
-| **Ongoing sync** | Checks for new or revised records every two hours by default. Adjust the interval in Dreaming. After a long absence, Oddot prioritizes the last 48 hours. |
-| **Daily &amp; weekly briefs** | Summarizes what moved, what shipped, and what still needs follow-up — with full weekly history. |
+| **First pass** | Confirm which sources to include. Oddot indexes the available history you’ve authorized and highlights the last 30 days. |
+| **Draft and verify** | Oddot extracts facts in batches, checks the underlying evidence, merges duplicates and updates details that have changed. |
+| **Ongoing updates** | Dreaming checks for new or revised records every two hours by default. You can adjust the interval. After a long absence, Oddot prioritizes the last 48 hours, then works through the backlog. |
+| **Evening review** | Oddot summarizes progress and open questions. Late arrivals can trigger a revision to an earlier daily brief. |
 
-**Dreaming** stays in the sidebar. If you skipped setup, review and confirm your sources first. Use ▶ to run a pass now, or open Dreaming from the moon icon when the sidebar is hidden. Browse, search and use Work while memories and to-dos are read-only. Pause the pass to edit.
-
-New imports from authorized sources trigger a check. WeChat snapshots and exports, EML files and X archives also get checked for new or revised records predating your first pass. For a WeChat snapshot, review the chat selection and turn on **Include in Dreaming and Home search** in Connectors.
+New imports trigger a check automatically. Click ▶ beside **Dreaming** in the sidebar to start a pass now. With the sidebar hidden, use the moon in the title bar. You can browse, search and use Work during a pass. Memories and to-dos stay read-only until you pause or the pass finishes.
 
 ### People and projects
 
-In **Memory → People**, find someone on the network map or browse by project. A person counts as a project member if they link directly to the project or share a task with it. Private and frozen memories are excluded from project comparisons.
-
-Select two or three projects and click an overlap on the Venn diagram to see who works on them together. Each person counts once. With A, B and C selected, the AB region includes people in A and B who are outside C. With more projects, expand any combination to see its members. Click a person to open their profile on the right.
+Browse **People, Projects, Tasks, Knowledge and Life**. If you remember the curator’s name but forget the show title, start with Yi Lin in People. Follow the links to City Fragments to check who owns the entrance design and which tasks are still open.
 
 <table>
 <tr>
-<td width="50%"><a href="docs/assets/en-people.png"><img src="docs/assets/en-people.png" alt="People map"></a></td>
-<td width="50%"><a href="docs/assets/en-projects.png"><img src="docs/assets/en-projects.png" alt="Active projects and members"></a></td>
+<td width="40%"><a href="docs/assets/en-people.png"><img src="docs/assets/en-people.png" alt="Network map centered on the user and five sample contacts"></a></td>
+<td width="60%"><a href="docs/assets/en-projects.png"><img src="docs/assets/en-projects.png" alt="Project cards for City Fragments and Riverside zine, with members and progress"></a></td>
 </tr>
-<tr><td><strong>People map</strong> · Re-enter any thread from a person</td><td><strong>Project threads</strong> · Owners &amp; blockers at a glance</td></tr>
+<tr><td><strong>People</strong> · Pick up a thread from a name</td><td><strong>Projects</strong> · Check members, tasks and progress</td></tr>
 </table>
 
-## To-dos &amp; Work
+In **Memory → People → Projects**, select two or three projects and click an overlap in the Venn diagram to see shared members. Someone can belong to a project directly or through a shared task. Each person counts once. Private and frozen memories are excluded from the comparison.
 
-Click a to-do to inspect the task and its sources on the right. Click a highlighted time, person or project to jump to the relevant information. Cards matched by name alone stay out of the draft. Times mentioned in the text leave the scheduled deadline unchanged.
+<details>
+<summary>See all five categories in the memory overview</summary>
 
-**Click the paper plane to preview a Work draft.** Start with the to-do itself, then choose whether to include linked details or sources. The preview updates as you choose. Confirm to open the exact text in a new local Work chat with Oddot memory access off. Existing drafts and attachments stay in place. Click Send in Work when ready. To attach the to-do to an Oddot chat, use the row’s More menu.
+<p align="center">
+  <a href="docs/assets/en-memory.png"><img src="docs/assets/en-memory.png" alt="Memory overview showing five categories, pinned records and search"></a>
+</p>
+
+</details>
+
+## To-dos and Work
+
+Open a to-do to check its timing, related people and sources. Cards matched by name alone stay out of the draft. A time mentioned in the text leaves the scheduled deadline unchanged.
+
+**Click the paper plane to preview a Work draft.** Start with the to-do itself. As you select linked tasks or source excerpts, the preview shows exactly what will be included. Confirm to open a new local Work chat with memory access off. Existing drafts and attachments stay in place. **Click Send in Work to submit the task.**
 
 <table>
 <tr>
-<td width="50%"><a href="docs/assets/en-tasks.png"><img src="docs/assets/en-tasks.png" alt="Tasks by priority"></a></td>
-<td width="50%"><a href="docs/assets/en-handoff.png"><img src="docs/assets/en-handoff.png" alt="A task attached to a conversation"></a></td>
+<td width="59%"><a href="docs/assets/en-tasks.png"><img src="docs/assets/en-tasks.png" alt="Priority list showing the Wednesday print deadline and paper plane buttons"></a></td>
+<td width="41%"><a href="docs/assets/en-handoff.png"><img src="docs/assets/en-handoff.png" alt="Work draft preview with linked tasks and source excerpts unchecked"></a></td>
 </tr>
-<tr><td><strong>To-dos</strong> · Review tasks in priority order</td><td><strong>Oddot chat</strong> · Attach a to-do to a chat draft</td></tr>
+<tr><td><strong>To-dos</strong> · Find the proofs due Wednesday at noon</td><td><strong>Draft preview</strong> · Choose what to share</td></tr>
 </table>
 
 ### Split-pane collaboration
 
-One session checks the gallery layout while a second counts the prints and signs. You can also ask one agent to implement a task and another to review it.
+Ask Codex to compare the layout with the floor plan while Claude Code independently checks the print files. The right pane counts **2 entrance panels, 4 posters and 12 wall labels, for 18 pieces in total**. The left pane flags the missing frame widths. You can confirm the count now and check the widths at the gallery.
 
-[![Two Work panes for checking the exhibition layout and signage](docs/assets/en-work.png)](docs/assets/en-work.png)
+<p align="center">
+  <a href="docs/assets/en-work.png"><img src="docs/assets/en-work.png" alt="Codex checks the layout in the left Work pane while Claude Code counts 18 printed pieces on the right"></a>
+</p>
 
-- **Chat, Terminal &amp; Desktop views** — follow progress conversationally, watch live terminal output, or hand off to desktop apps.
-- **2- or 3-pane split views** — run multiple agents and terminals side by side with resizable dividers.
-- **Collaboration groups &amp; shared board** — linked sessions exchange updates and verification receipts in real time.
-- **Scoped memory controls** — choose **Work**, **Work &amp; life**, **Selected connectors**, or **Off** per thread, separate from file and terminal permissions.
-- **Cross-host teams** · Ask Oddot in Home to create a group, name its members and coordinate work through the board. Share only material intended for the group.
-- **Local clients** · Work also supports a configured DeepSeek Harness (DSH) installation.
+- **Work side by side.** Switch between Chat, Terminal and Desktop. Drag a chat or terminal tab to the edge of another pane to split the view into two or three panes. Drag the dividers to resize them.
+- **Coordinate and verify.** Ask Oddot in Home to create a group and assign members. Use its board to exchange progress and review results. Only post material you want the group to see.
+- **Set access per session.** Choose **Work**, **Work & life**, **Selected connectors** or **Off** for local memory. File and terminal permissions are separate. Work also supports a configured local DeepSeek Harness (DSH) client.
 
-## Daily &amp; Weekly Review
+## Daily review and weekly brief
 
-End every evening knowing what moved, and every weekend seeing how far you came — with hourly cross-source heatmaps, completed tasks, daily notes, and automatic reports kept privately on your Mac.
+The Review heatmap shows how many records arrived from each source by hour. You can’t infer hours worked from those counts. Read the heatmap alongside completed tasks and daily notes to see which decisions you made and whose reply you still need.
 
 <table>
 <tr>
-<td width="50%"><a href="docs/assets/en-review.png"><img src="docs/assets/en-review.png" alt="Hourly activity by source"></a></td>
-<td width="50%"><a href="docs/assets/en-brief.png"><img src="docs/assets/en-brief.png" alt="Sample weekly brief"></a></td>
+<td width="59%"><a href="docs/assets/en-review.png"><img src="docs/assets/en-review.png" alt="Hourly activity counts for six sources across a full day"></a></td>
+<td width="41%"><a href="docs/assets/en-brief.png"><img src="docs/assets/en-brief.png" alt="Weekly report on City Fragments with the proof deadline and three checks"></a></td>
 </tr>
-<tr><td><strong>Daily rhythm</strong> · 24-hour cross-source heatmap</td><td><strong>Daily &amp; weekly briefs</strong> · Auto-generated at 10 PM</td></tr>
+<tr><td><strong>Daily review</strong> · Activity across 24 hours</td><td><strong>Weekly brief</strong> · Progress, deadlines and next steps</td></tr>
 </table>
 
-### Local-first &amp; privacy
+With automatic reviews enabled, daily briefs are scheduled for 10 PM and weekly reports for Sunday at 10 PM. Keep the Mac awake, Oddot running and the model available for on-time generation. You can revisit past reports on the Mac.
 
-- **Your memory store and indexes live locally on your Mac**, ready to inspect, edit, or delete anytime.
-- **Per-source scope controls** decide exactly which accounts, folders, or records each connector reads.
-- **Work memory stays cleanly separated** — private and frozen cards never leak into Work memory tools.
-- **Independent permissions** for files, terminal access, and connectors let you turn access on or off at will.
-- **Model and filter access** · Your selected model may receive task context. A paired filter can read pending records from selected sources. Model input hooks cover supported text paths only. Images, direct file access and realtime audio fall outside that scope.
+## Local-first and privacy
 
-## How to Install Oddot
+**Oddot stores memory, indexes and reports on your Mac.** When you enable models, device sync or collaboration, check which parts of a task can leave the computer.
 
-Use the build from this branch or build from source below. The internal Mac build is 1.03 (74).
+- **Connectors and filters.** Select accounts, folders or records per source. A paired local filter can read the original records before storage. Model input hooks cover supported text paths. Images, direct file reads and live audio take separate paths.
+- **Models and recordings.** Your chosen model may receive task context. Get consent before recording. Full memory access for the recording service includes private and frozen memories. Relevant excerpts may go to the model with audio. Revoke this permission in Connectors.
+- **Work.** Work’s memory tools exclude private and frozen cards. Text you paste, source excerpts you select and files you provide directly can still reach that session.
+- **Paired devices.** Revoke an iPhone pairing from the Mac. An offline phone may retain cached data temporarily. The watch syncs separately via iCloud Drive and excludes private to-dos by default.
 
-1. Save drafts, finish active work, pause scheduled sync and quit the previous app. Back up its entire local data folder.
-2. Verify the distributor’s ZIP checksum and app signature, then move `Oddot.app` to Applications. Public distribution requires release signing and notarization.
-3. First launch imports local history for the same Mac account. Original files stay in place. Preferences and the sidebar start fresh. Check memories, chats and Work before granting access again. Review Dreaming, scheduled jobs and SSH, then pair devices again.
+## Install Oddot
 
-### First use
+Get the source from the [Oddot repository](https://github.com/sheepyedu/Oddot) and [build it locally](#build-from-source). If you already have an app archive, follow the [Mac installation notes](macOS/RELEASE-1.03.md) to verify its origin, SHA-256 checksum and signature. Local builds use ad hoc signing and have no Apple notarization.
 
-1. Make sure **Codex CLI** is installed and signed in on your Mac (an active **Codex subscription** is recommended).
-2. Open Oddot, go to **Connectors → Available**, and connect your first everyday source (such as Codex, Feishu, Gmail, or Notion).
-3. Start your first **Dreaming** run. Within minutes, browse the organized cards in **Memory** and refine anything directly in conversation.
+1. **Back up before upgrading.** Save drafts, let active work and sync finish, pause scheduled jobs and quit the old app. Back up its entire data folder. See the [upgrade and rollback checklist (中文)](docs/UPGRADE.zh-CN.md).
+2. **Install the app.** Move `Oddot.app` into Applications. On first upgrade, Oddot can copy local history from the same Mac and user account. It leaves the original folder in place and won’t automatically merge two existing data sets.
+3. **Get started.** Check your model settings and sign-in. If you upgraded, check memories, chats and Work history before restoring permissions, scheduled jobs and device pairings.
+4. **Start Dreaming.** Add and sync a familiar source in **Connectors → Available**. Review the selected records. The first pass requires **Full access** in Home and can send excerpts to the configured model. Confirm the sources when you’re ready.
 
 ## Build from source
 
-Requires an Apple Silicon Mac, macOS 26 or later, Xcode with the macOS 26 SDK, Homebrew, and Git. The build embeds a standalone Python 3.12 runtime from the checked-in lockfile.
+Use an Apple silicon Mac running macOS 26 or later, full Xcode with the macOS 26 SDK, Homebrew and Git. The build bundles a standalone Python 3.12 runtime using the checked-in lockfile.
 
 ```sh
-# From this checkout’s root directory
+git clone https://github.com/sheepyedu/Oddot.git
+cd Oddot
 brew install uv zstd
-cd connectors
-uv sync --locked --python 3.12 --managed-python
-cd ../macOS
-CONFIGURATION=Release ./build.sh
+(cd connectors && uv sync --locked --python 3.12 --managed-python)
+CONFIGURATION=Release ./macOS/build.sh
 ```
 
-The built app is written to `macOS/.build/Derived/Build/Products/Release/Oddot.app`. Run `./build.sh` once before opening the Xcode project so the embedded connector runtime is ready.
+The default output is `macOS/.build/Derived/Build/Products/Release/Oddot.app`. The build script verifies the app signature and embedded runtime.
 
 <details>
-<summary><strong>Run checks &amp; explore the source</strong></summary>
+<summary><strong>Run offline checks and explore the source</strong></summary>
 
-From the repository root, prepare the Python dependencies once, then run the offline checks with `./check`. No sign-in or previous app build is required.
-
-```sh
-(cd connectors && uv sync --locked --python 3.12 --managed-python)
-./check
-```
+After preparing the Python dependencies above, run `./check` at the repository root. It runs the Python and Swift suites by default. Combine suites as needed, or run `./check all` for [all four check groups](.github/workflows/checks.yml).
 
 | Command | Coverage |
-|---|---|
-| `./check python` | Connectors, interrupted SQLite writes, retries, guide examples and remote protocol checks. Builds a temporary WeChat ZIP from source and checks the Swift index independently of local release archives. |
-| `./check swift` | Update feed, message actions, native connectors, account isolation, linked tasks, transaction recovery Dreaming 2.0 recovery and local filtering. |
-| `./check gui` | Transcript find, first-use tour layout and a to-do created, completed and reopened in three processes. Requires a logged-in macOS desktop session. |
-| `./check build` | A disposable Debug build with full Xcode and zstd, signature verification and an embedded Python runtime check. Also checks remote teams, media and voice. |
-
-The default runs `python swift`. Combine suites with `./check python swift gui`, or use `./check all` for all four [PR checks](.github/workflows/checks.yml). The summary distinguishes passes, failures and unselected checks. Any selected failure returns a nonzero exit code. When Command Line Tools is selected, checks fall back to the full Xcode in /Applications. Set `DEVELOPER_DIR` to select another full Xcode installation.
-
-Checks use temporary home directories and synthetic inputs. Swift and GUI test executables isolate user preferences. The assistant subset covers accounts, transactions, recovery and scheduling. Run `bash macOS/Tools/check-assistant.sh` separately for the full assistant suite. The network-disabled to-do test prefills a title, sends clicks only to its own windows and verifies IDs, counts and completion of both linked records after restart. It excludes typing, live services and production app startup. The separate interactive chat window test uses the system clipboard and stays outside these suites.
+| :--- | :--- |
+| `./check python` | Connectors, write retries, setup guides, remote protocol and mobile relay. |
+| `./check swift` | Update signatures, native sources, linked tasks, transaction recovery, Dreaming 2.0, privacy filters and the mobile gateway. |
+| `./check gui` | Conversation search, first-use tour and reopening a to-do across processes. Requires a logged-in macOS desktop. |
+| `./check build` | Temporary Debug build, signature, embedded Python, remote collaboration, media and voice. |
 
 | Area | Entry points |
 | :--- | :--- |
-| Native app | [SwiftUI shell](macOS/Oddot/OddotApp.swift) · [Store](macOS/Oddot/OddotStore.swift) |
-| Dreaming | [Scheduler](macOS/Oddot/DreamRuntime.swift) · [First-pass index](macOS/Oddot/FirstDreamIndex.swift) · [Batch receipts](macOS/Oddot/FirstDreamBatches.swift) |
-| Agent tools | [MCP](macOS/Oddot/OddotMCP.swift) · [Memory tools](macOS/Oddot/MemoryTools.swift) · [Work access](macOS/Oddot/WorkMemory.swift) |
-| Sources | [Python adapters](connectors/oddot_connectors/) · [Extra sources](macOS/Resources/OddotID/connector_sources.py) · [Directory service](macOS/Tools/Exchange/) |
-| Remote &amp; hooks | [Remote runtime](macOS/Resources/OddotRemote/) · [Hook registry](macOS/Oddot/OddotHooks.swift) · [Privacy filter](connectors/oddot_connectors/filter_gate.py) |
-| Tests | [Connector tests](connectors/tests/) · [macOS tools](macOS/Tools/) |
+| Native app | [SwiftUI window](macOS/Oddot/OddotApp.swift) · [App state](macOS/Oddot/OddotStore.swift) · [Interface styles](macOS/Oddot/StyleSettingsView.swift) |
+| Dreaming | [Scheduler](macOS/Oddot/DreamSchedule2.swift) · [First-pass index](macOS/Oddot/FirstDreamIndex.swift) · [Incremental index](macOS/Oddot/DreamDeltaIndex.swift) |
+| Agent tools | [MCP](macOS/Oddot/OddotMCP.swift) · [Memory tools](macOS/Oddot/MemoryTools.swift) · [Work permissions](macOS/Oddot/WorkMemory.swift) |
+| Sources | [Python adapters](connectors/oddot_connectors/) · [Additional sources](macOS/Resources/OddotID/connector_sources.py) · [Directory service](macOS/Tools/Exchange/) |
+| Remote access and privacy | [Remote runtime](macOS/Resources/OddotRemote/) · [Hook registry](macOS/Oddot/OddotHooks.swift) · [Storage filter](connectors/oddot_connectors/filter_gate.py) |
 
 </details>
 
 ## E2E sandbox
 
-[Run the isolated test app](e2e-sandbox/README.md) with synthetic data, virtual permissions and local simulators. The ten scenarios cover Dreaming, chat, duplex voice, connector privacy, remote collaboration and the release boundary. The test app has its own bundle identifier. Production builds exclude the sandbox controls.
+The [E2E sandbox](e2e-sandbox/README.md) runs the real SwiftUI app with its own bundle identifier, synthetic profiles, virtual permissions and local simulators. From the repository root, open a sample workspace with everyday activity.
+
+```sh
+cd e2e-sandbox
+export ODDOT_SANDBOX_SIGNING=adhoc
+./sandbox build
+./sandbox open --world demo --preset daily-rich
+```
+
+Scenarios cover Dreaming, chat, duplex voice, connector privacy and remote collaboration. Production builds exclude the sandbox controls.
 
 ## License
 
 Oddot is available under the [MIT License](LICENSE). Bundled third-party software retains its own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
-[Mac release notes](macOS/RELEASE-1.03.md) · [Upgrade checklist (中文)](docs/UPGRADE.zh-CN.md) · [简体中文](README.zh-CN.md)
+[Oddot on GitHub](https://github.com/sheepyedu/Oddot) · [Mac release notes](macOS/RELEASE-1.03.md) · [Upgrade checklist (中文)](docs/UPGRADE.zh-CN.md) · [简体中文](README.zh-CN.md)

@@ -1,246 +1,291 @@
-<p align="center"><a href="README.md">English</a>　 · 　<strong>简体中文</strong></p>
+<p align="center"><a href="README.md">English</a>　·　<strong>简体中文</strong></p>
 
-# 奇异点 · Oddot
+<h1 align="center">奇异点 · Oddot</h1>
 
-在 Mac 上整理信息、维护长期记忆和跟进待办，通过 Work 把任务交给协作智能体。iPhone 可通过本机网络或自托管中继连接 Mac，Apple Watch 通过 iCloud 同步录音和待办。
-
-![奇异点 · Oddot · macOS](docs/assets/zh-cover.png)
+<p align="center"><strong>未开口，已着手。</strong><br>
+奇异点把邮件、会议和聊天里的约定整理成待办。你可以回看依据，选好要分享的内容，再交给 Work。</p>
 
 <p align="center">
-  <a href="docs/UPGRADE.zh-CN.md"><strong>升级与签名</strong></a>　·
-  <a href="#103-新功能">1.03 新功能</a>　·
-  <a href="#核心亮点">核心亮点</a>　·
-  <a href="#全渠道连接器">连接器</a>　·
-  <a href="#ai-原生音视频理解">原生音视频</a>　·
-  <a href="#dreaming">Dreaming</a>　·
-  <a href="#待办与-work">待办与 Work</a>　·
-  <a href="#每日复盘与周报">复盘</a>　·
-  <a href="#安装奇异点">安装指南</a>　·
-  <a href="#从源码构建">源码构建</a>
+  <a href="docs/assets/zh-cover.png"><img src="docs/assets/zh-cover.png" alt="奇异点的青摺首页，山影、朱日与对话输入框"></a>
+</p>
+
+<!-- DEMO_VIDEO_START -->
+<!-- 在 GitHub 网页上传视频后，可将下方海报段落替换为独占一行的 user-attachments 链接。 -->
+<p align="center">
+  <a href="docs/assets/oddot-demo.mp4"><img src="docs/assets/oddot-demo-poster.png" width="460" alt="播放奇异点产品演示《奇点前夜》"></a>
+</p>
+<p align="center"><strong>奇异点 Oddot 产品演示 · 45 秒 · 720p30</strong><br>
+  <a href="docs/assets/oddot-demo.mp4">▶ 观看或下载 MP4</a>
+</p>
+<!-- DEMO_VIDEO_END -->
+
+<p align="center">
+  <a href="#安装奇异点"><strong>安装指南</strong></a> ·
+  <a href="#核心亮点">核心亮点</a> ·
+  <a href="#103-多端协作">1.03 多端协作</a> ·
+  <a href="#102-新功能">1.02 新功能</a> ·
+  <a href="#界面风格">界面风格</a> ·
+  <a href="#未开口已理清">使用场景</a> ·
+  <a href="#全渠道连接器">连接器</a> ·
+  <a href="#原生音视频">原生音视频</a><br>
+  <a href="#dreaming-20">Dreaming 2.0</a> ·
+  <a href="#人物与项目">人物与项目</a> ·
+  <a href="#待办与-work">待办与 Work</a> ·
+  <a href="#每日复盘与周报">复盘</a> ·
+  <a href="#本地优先与隐私">隐私</a> ·
+  <a href="#从源码构建">源码构建</a> ·
+  <a href="#端到端测试沙盒">测试沙盒</a>
 </p>
 
 > [!IMPORTANT]
-> **主机需要 Apple 芯片 Mac 和 macOS 26 或更高版本。** 本项目由 **Codex CLI** 驱动智能体，建议具备 **Codex 订阅**，以获得完整的首页对话、后台 Dreaming 与自动化体验。
+> **Mac 端需要 Apple 芯片和 macOS 26 或更高版本。** 首次使用前请检查客户端和模型配置。使用 Codex 驱动首页对话、Dreaming 和自动化时，请先安装并登录 Codex CLI。模型和音频权限取决于账号配置。
 
 ## 核心亮点
 
-| 能力 | 为什么不一样 |
+| 你关心的事 | 奇异点如何帮忙 |
 | :--- | :--- |
-| **先于提问的主动式助手** | 不用手动建提醒。奇异点从往来邮件与聊天里自动识别截止时间，关键事项临期主动弹窗。 |
-| **全渠道连接器** | 飞书、Gmail、Notion、GitHub、日历、WhatsApp、信息、会议、浏览器与 Codex / Claude 会话一站打通。 |
-| **AI 原生音视频理解** | 基于 **Astra 6.3** 直接听原声里的语气、停顿与灵光一闪，不止于死板文字转写，自动归档到对应项目。 |
-| **后台 Dreaming 与活记忆** | 每 2 小时在后台整理人物、项目与口头承诺，沉淀为随时可浏览、可编辑的长期记忆与人物星图。 |
-| **待办与 Work 草稿** | 按优先级查看待办，点纸飞机预览要交给 Work 的文字，自行选择是否附上关联信息和来源。 |
-| **每日与每周工作复盘** | 24 小时跨来源活跃热力图 + 自动日报 / 周报回顾这一周走了多远，记忆与复盘全部留在你的 Mac 本地。 |
+| **哪些事快到期了？** | 从已授权的邮件和对话里提取约定。发现重要或临近截止的待办时，通过系统通知提醒你。 |
+| **当时是怎么定的？** | 一起查邮件、日历、会议记录和智能体会话，沿着来源回看决定经过。 |
+| **会上那句话算定稿吗？** | 对照带时间的逐字稿回听原声，把仍需确认的意见单独列出来。 |
+| **上次和谁做过类似的事？** | Dreaming 默认每两小时整理一次。按人物、项目、任务、知识和生活浏览记忆，也可以从人物关系图找回项目。 |
+| **哪些工作可以交出去？** | 从待办预览 Work 草稿，选择要附上的依据。让两个智能体分屏工作，一个整理结果，一个独立复核。 |
+| **这一周推进了什么？** | 从 24 小时活动分布、已完成的待办和每日手记回看一天，再用周报梳理进展和遗留事项。 |
 
-## 1.03 新功能
+## 1.03 多端协作
 
-一台 Mac，两个随身入口。手机可通过远程中继使用聊天、待办、Work 和记忆。手表通过 iCloud 交换待办和录音。配对信息留在自己的设备上。
+在 Mac 上整理资料，出门时用 iPhone 追问进展，走到现场再用手表记下新发现。手机和手表可以分别启用。
 
-| 端 | 构建目录 | 使用说明 |
-| --- | --- | --- |
-| Mac | [macOS/](macOS/) | [安装、配对与权限](macOS/RELEASE-1.03.md) |
-| iPhone | [ios/](ios/) | [启动、缓存和实时同步](ios/RELEASE-1.03.md) |
-| Apple Watch | [watchOS/](watchOS/) | [小组件、待办与录音](watchOS/RELEASE-1.03.md) |
-| Relay | [relay/](relay/) | [部署和推送](relay/RELEASE-1.03.md) |
+| 平台 | 可以做什么 | 开始使用 |
+| :--- | :--- | :--- |
+| [Mac](macOS/) | 维护本地索引和记忆，运行对话与 Work，管理已配对设备的权限。 | [安装、权限与配对](macOS/RELEASE-1.03.md) |
+| [iPhone](ios/) | 查看记忆、聊天、更新待办或跟进 Work。远程操作需要 Mac 保持唤醒并联网。 | [扫码配对与缓存](ios/RELEASE-1.03.md) |
+| [Apple Watch](watchOS/) | 用奇异点 Pulse 录音、勾选待办。手表与 Mac 通过同一 Apple 账号的 iCloud 云盘同步。 | [录音、待办与小组件](watchOS/RELEASE-1.03.md) |
+| [Relay](relay/) | 在自己的服务器上部署中继，让手机在外网连接 Mac。也可以配置局域网直连。 | [部署中继与推送](relay/RELEASE-1.03.md) |
+| [Windows 预览版](windows/) | 在 x64 电脑上使用聊天、记忆、待办和 Work，也能配对 iPhone。手表同步需要 Mac。 | [安装与功能差异](windows/README.md) |
 
-模拟器产物仅适用于模拟器。真机安装需要配置 Apple 团队及授权。默认中继队列不发送锁屏推送。
+iPhone 和 Apple Watch 的模拟器包只能在模拟器中运行。真机需要配置 Apple 开发团队、签名和相应权限。中继默认使用队列模式，锁屏推送需要另配 APNs。
+
+### 界面风格
+
+Mac 默认使用 **青摺（Aizuri）**，浅色像和纸上的木版画，深色保留靛青底和朱红印记。在 **设置 → 通用 → 界面风格** 选择 **流光（Flow）**，界面和应用图标会一起更新。浅色、深色或跟随系统可以单独设置。
+
+<table>
+<tr>
+<td width="50%"><a href="docs/assets/zh-styles.png"><img src="docs/assets/zh-styles.png" alt="浅色设置，已选青摺，右侧可选流光"></a></td>
+<td width="50%"><a href="docs/assets/zh-styles-dark.png"><img src="docs/assets/zh-styles-dark.png" alt="深色设置，青摺与流光的界面及图标预览"></a></td>
+</tr>
+<tr><td><strong>浅色</strong> · 青摺与流光</td><td><strong>深色</strong> · 两种风格的图标和预览</td></tr>
+</table>
 
 ## 1.02 新功能
 
-| 想做什么 | 从这里开始 |
+| 功能 | 从这里开始 |
 | :--- | :--- |
-| **在服务器上工作** | 到「设置 → 远程服务器」添加 SSH 主机。在 Work 的聊天或终端选择主机和项目目录。远端会话不使用本机记忆，可以通过协作组和公告板交换任务进展。 |
-| **查找服务器上的讨论** | 单独连接[远程 Codex](macOS/Resources/Guides/codex-remote/zh-Hans-human.md)，指定远端的 `~/.codex` 或自定义目录。增量同步对话文本，附件只保留远端引用。 |
-| **接入企业微信** | 在手机上[扫码授权企业微信机器人](macOS/Resources/SourceGuides/wecom/zh-Hans-human.md)。初始只选待办，也可按权限同步日历、会议安排、文档索引和机器人会话信息。员工聊天正文不在读取范围内。 |
-| **用语音继续聊天** | 到「设置 → 语音」选择 Codex 实时语音或本地语音，再从首页开始对话。你可以在播报时打断并追问。本地方案在 Mac 上识别和合成语音，回答仍由所选模型生成。 |
-| **管理隐私与测试 Hook** | 打开「连接器 → Hook」。在「隐私过滤」中配对可信的本机程序，对所选来源先过滤再保存。「Hook 测试」可分项观察事件或运行模型输入样例，默认关闭，退出应用后自动重置。 |
+| **远程 Work** | 在「设置 → 远程服务器」添加 SSH 主机，再从 Work 聊天或终端选择主机与项目目录。远端会话无法调用 Mac 的本地记忆工具，协作组可以通过公告板交换进展。 |
+| **检索远程会话** | 单独接入[远程 Codex](macOS/Resources/Guides/codex-remote/zh-Hans-human.md)，选择远端的 `~/.codex` 或自定义目录。会话正文增量同步，附件保留远端引用。 |
+| **企业微信** | 用手机[扫码授权机器人](macOS/Resources/SourceGuides/wecom/zh-Hans-human.md)。初始只选待办，还可按权限读取日历、会议安排、文档索引和机器人会话信息。员工聊天正文不在读取范围内。 |
+| **语音追问** | 在「设置 → 语音」选择原生 Codex 或本地极速流，再从首页开始对话。可以在播报时插话。本地模式在 Mac 上识别和合成语音，回答仍由所选模型生成。 |
+| **隐私过滤与 Hook** | 在「连接器 → Hook」配对本机过滤程序，对选定来源先过滤再保存。另可[测试事件和模型输入](docs/hooks.zh-CN.md)，测试默认关闭，退出应用后重置。 |
 
 ## 未开口，已理清
 
-你不需要先复制粘贴半天背景。问一句「移动端改版明天评审，谁还有东西没交」，奇异点跨飞书、Gmail、Notion、GitHub 与日历直接汇总阻塞项与截止时间，同时主动提醒你今天五点截止的供应商合同。
+**“「城市切片」开幕前，还有哪些事没定？”**
 
-[![开幕前核对展板和导览安排](docs/assets/zh-chat.png)](docs/assets/zh-chat.png)
+印厂在邮件里说周三中午截稿。策展人林一在群里答应量展板，日历上只写着下午四点去展厅。奇异点把这三条记录放到一起，指出送印前还缺的关键信息是**两块入口展板的内框净宽**。到现场时，顺便带上哑光纸样张，就能在展灯下核对反光情况。
 
-| 场景 | 可以这样问 |
+<p align="center">
+  <a href="docs/assets/zh-chat.png"><img src="docs/assets/zh-chat.png" alt="奇异点汇总签样期限、展厅碰面时间和待确认的展板尺寸"></a>
+</p>
+
+| 接下来 | 可以这样问 |
 | :--- | :--- |
-| **跨来源追进度** | 「移动端改版明天评审，谁还有东西没交？还没确认的单独标出来。」 |
-| **记忆核对** | 「这两条关于采购预算的记录有冲突吗？先告诉我哪里不同再合并。」 |
-| **周期简报** | 「每个工作日上午九点，把今天等别人回复的事按优先级发给我。」 |
-| **直接派活** | 「把本周订单明细做成 HTML 看板，再开一个智能体独立核对总单量。」 |
+| 查证 | 「哪封邮件写了截稿时间？林一说的是会去量，还是已经量好了？」 |
+| 核对记忆 | 「平面图和现场记录的宽度差了多少？看一下两边量的是不是同一个位置。」 |
+| 持续跟进 | 「每个工作日上午九点列出还在等别人回复的事，按截止时间排序。」 |
+| 分工 | 「按作品目录做一份送印清单，再请另一个智能体独立清点文件，把差异列出来。」 |
+
+*本页应用截图均来自奇异点 Mac 端，使用青摺界面和模拟数据。点击图片可查看原图。*
 
 ## 全渠道连接器
 
-散落在各处的日常，连进来就够了。所有连接器按来源精细控制同步范围，支持多账号独立配置。
+从 **连接器 → 可使用** 选一个来源，打开接入指南，核对账号、目录和权限后再同步。你可以先接入邮箱和日历，等需要核对设计稿或讨论记录时再添加其他来源。
 
-[![深色模式下可使用的连接器](docs/assets/zh-connectors.png)](docs/assets/zh-connectors.png)
+<p align="center">
+  <a href="docs/assets/zh-connectors.png"><img src="docs/assets/zh-connectors.png" alt="青摺深色界面的可使用连接器，包括 Gmail、Notion、GitHub、日历和 Zoom"></a>
+</p>
 
-| 类别 | 支持来源举例 |
+| 类别 | 来源举例 |
 | :--- | :--- |
 | 邮件与日程 | Gmail、IMAP 邮箱、EML 文件、日历、提醒事项 |
-| 笔记与协作 | Apple 备忘录、Notion、飞书、企业微信、GitHub |
-| 消息与会议 | 信息、WhatsApp、Just Press Record、Zoom、腾讯会议 |
-| 本地活动 | 浏览器历史、应用使用记录、X 导出文件 |
+| 笔记与协作 | Apple 备忘录、Notion、飞书、企业微信、GitHub、Linear、Slack |
+| 消息与会议 | 信息、WhatsApp、奇异点 Pulse、Just Press Record、Zoom、腾讯会议 |
+| 本机活动与归档 | 浏览器历史、应用使用记录、X 导出文件 |
 | 智能体会话 | Codex、远程 Codex、Claude、Antigravity、Orca |
-| 天气 | 通过快捷指令接入 Apple 天气，或配置预报源 |
+| 天气 | Apple 天气快捷指令或自选预报源 |
 
-[查看全部中英文接入指南 →](connectors/CONNECTORS.md)　·　[阅读清单模板示例](macOS/Examples/reading-log.json)
+具体来源以应用中可用的连接器和已授予的权限为准。[查看中英文接入指南](connectors/CONNECTORS.md) · [阅读清单导入示例](macOS/Examples/reading-log.json)
 
-## AI 原生音视频理解
+## 原生音视频
 
-很多好主意，从来不写在文档里。奇异点接入 **Astra 6.3** 原生音视频理解，直接听原声——连午休闲聊里那半拍犹豫和灵光一闪都不会漏掉，并顺着历史记忆自动归档进对应项目。
+在现场说一句「哑光纸先试一张」，和确认整批印刷是两回事。回到 Mac 后，可以先查看带时间的逐字稿，再回听那几秒原声，判断这次讨论定下了什么。
 
-[![深色模式下的语音对话](docs/assets/zh-audio.png)](docs/assets/zh-audio.png)
+<p align="center">
+  <a href="docs/assets/zh-audio.png"><img src="docs/assets/zh-audio.png" alt="首页语音通话正在播报，波形旁可静音、打断或挂断"></a>
+</p>
 
-- **听原声，不止读逐字稿**：捕捉语气、停顿、情绪与潜台词，准确分辨随口吐槽和真正要落地的点子。
-- **跨场景自动归档**：听完一段录音或会议音视频，自动匹配已有项目卡片（例如「预报有雨时多备热汤」自动落入「门店备货」）。
-- **多来源音视频覆盖**：支持 Just Press Record 录音、Zoom 与腾讯会议音视频资料。
+- **原声与逐字稿**　[Just Press Record](macOS/Resources/Guides/just-press-record/zh-Hans-human.md) 和奇异点 Pulse 可提供录音。经你同意后，奇异点通过已登录的 Codex 将音频片段交给具备音频权限的 Astra 6.3 处理，保留本地原件供核对。
+- **关联项目**　另行授权录音服务读写记忆后，它可以核对人名与项目，并依据逐字稿新增或修订记忆。请先查看[完整记忆访问范围](#本地优先与隐私)。
+- **会议音视频**　[Zoom](macOS/Resources/Guides/zoom/zh-Hans-human.md) 可读取导出的聊天、字幕和录制信息。[腾讯会议](macOS/Resources/Guides/tencent-meeting/zh-Hans-human.md) 可从本地录像核对会议时间和时长。各来源可读取的内容不同，导入录像不代表已分析全部画面。
 
-## Dreaming
+## Dreaming 2.0
 
-你忙着推进工作，奇异点在后台悄悄「做梦」——把零散消息、邮件、录音与代码提交消化成有脉络的长期记忆。
+你忙着准备展览时，Dreaming 会沿着时间线整理资料。打开「整理」就能看到当天有哪些关键节点、哪些问题还在等你回答，以及涉及哪些人和项目。
 
-![奇异点工作流：多源连接器 → 本机统一索引 → 后台 Dreaming → 记忆、待办与 Work 多智能体交付](docs/assets/zh-architecture.png)
+<p align="center">
+  <a href="docs/assets/zh-dreaming.png"><img src="docs/assets/zh-dreaming.png" alt="Dreaming 概览将印厂来信、现场测量和看样安排整理到同一条时间线上"></a>
+</p>
 
-| 阶段 | 发生了什么 |
+| 阶段 | 如何整理 |
 | :--- | :--- |
-| **首次整理** | 按时间线索引已授权范围内的记录，自动标出近期活动，沿着人物、项目与事件建立关联。 |
-| **初稿与复核** | 分批生成记忆卡片，随后自动核对依据、去重合并、补正冲突细节。 |
-| **日常整理** | 默认每两小时检查新增和修订的记录，可在「整理」中调整间隔。长时间离线后优先整理最近 48 小时。 |
-| **日报与周报** | 自动汇总今天推进了什么、完成了什么、还有哪些需要跟进，随时回看历史周报。 |
+| **首次整理** | 先确认要整理的来源。奇异点为已授权的可用历史建立本机索引，标出最近 30 天的记录。 |
+| **起草与复核** | 按批次提取事实，回查依据，合并重复记忆，修订已变化的内容。 |
+| **增量整理** | 默认每两小时检查新增或修订的记录，间隔可调。离线较久时优先处理最近 48 小时的变化，再补查积压记录。 |
+| **晚间复盘** | 汇总当日进展和未决事项。晚到的记录可以触发对已有日报的修订。 |
 
-侧边栏的 **Dreaming** 入口一直保留。首次使用或曾经跳过时，先核对并确认来源。之后点右侧的 ▶ 可以立即整理，收起侧边栏后也可以从标题栏的月亮图标进入。整理期间可继续浏览、搜索和使用 Work，记忆和待办暂时只读。需要编辑时可先暂停。
-
-已授权来源成功导入新记录后会自动检查。微信快照、微信导出、EML 和 X 存档还会补查早于首次整理的记录。只有新增或修订的记录会进入补录。微信快照需先在连接器中核对会话范围，并打开「加入整理与首页检索」。[微信导入与补录说明](connectors/docs/WECHAT_LOCAL.md)
+导入新资料后会自动检查。点侧边栏 **Dreaming** 旁的 ▶ 可立即整理。收起侧边栏后，也可以从标题栏的月亮图标进入。整理期间可以浏览、搜索和使用 Work。记忆和待办暂时只读，需要编辑时可先暂停。
 
 ### 人物与项目
 
-在 **记忆 → 人物** 中，可以从关系图找人，也可以按项目查看成员。人物直接关联某个项目，或通过同一条任务与项目关联时，都会计入该项目。私密和已冻结的记忆不参与统计。
-
-选两个或三个项目，点维恩图的交叠区域就能查看共同成员。每个人在图中只出现一次。例如同时选择 A、B、C 时，AB 区域只显示参与 A 和 B、未参与 C 的人。选择更多项目时，可以按实际出现的组合展开名单。点成员可在右侧查看人物资料。
+记忆库分为**人物、项目、任务、知识、生活**。想不起展览名称时，从「人物」找到林一，就能顺着关联记录回到「城市切片」，再看谁负责入口设计、哪项任务仍待确认。
 
 <table>
 <tr>
-<td width="50%"><a href="docs/assets/zh-people.png"><img src="docs/assets/zh-people.png" alt="人物关系图"></a></td>
-<td width="50%"><a href="docs/assets/zh-projects.png"><img src="docs/assets/zh-projects.png" alt="项目及成员"></a></td>
+<td width="40%"><a href="docs/assets/zh-people.png"><img src="docs/assets/zh-people.png" alt="人物关系图，围绕当前用户显示五位模拟联系人"></a></td>
+<td width="60%"><a href="docs/assets/zh-projects.png"><img src="docs/assets/zh-projects.png" alt="城市切片和河畔小志的项目卡片、成员及进度"></a></td>
 </tr>
-<tr><td><strong>人物关系</strong> · 从某个人找回全部线索</td><td><strong>项目脉络</strong> · 谁负责、卡在哪一目了然</td></tr>
+<tr><td><strong>人物关系</strong> · 从名字找到一起做过的事</td><td><strong>项目卡片</strong> · 回看成员、任务和进度</td></tr>
 </table>
+
+在 **记忆 → 人物 → 项目** 选择两个或三个项目，点击维恩图交叠区域可查看共同成员。直接关联项目或通过同一任务相关的人都会计入，每人只算一次。私密和已冻结的记忆不参与统计。
+
+<details>
+<summary>查看五类记忆的总览</summary>
+
+<p align="center">
+  <a href="docs/assets/zh-memory.png"><img src="docs/assets/zh-memory.png" alt="记忆总览，包含五类记忆的数量、置顶记录和搜索框"></a>
+</p>
+
+</details>
 
 ## 待办与 Work
 
-点待办行，在右侧核对任务和来源。点高亮的时间、人物或项目，可以直接查看对应信息。仅凭名称匹配到的卡片只供本机查看，不会附到草稿。文中提到的时间也不会改动截止日期。
+在待办列表里点开一项，先核对时间、关联人物和来源。仅凭名称匹配的卡片只供本机查看，正文里提到的时间也不会改动截止日期。
 
-**点纸飞机预览 Work 草稿**。默认只带待办本身，可以勾选关联信息或来源，预览会随选择更新。确认后，奇异点在本机的全新 Work 对话中填入预览文字，保留原有草稿和附件。新对话默认关闭奇异点记忆读取，在 Work 中点发送才会提交。要把待办附到奇异点聊天中，请使用该行的更多操作。
+**点纸飞机预览 Work 草稿。** 默认只带待办本身。勾选关联任务或来源摘录时，可以直接看到草稿全文如何变化。确认后，奇异点会新建本机 Work 对话，保留原草稿和附件。新对话默认关闭记忆读取，**在 Work 中点击发送才会提交**。
 
 <table>
 <tr>
-<td width="50%"><a href="docs/assets/zh-tasks.png"><img src="docs/assets/zh-tasks.png" alt="待办清单"></a></td>
-<td width="50%"><a href="docs/assets/zh-handoff.png"><img src="docs/assets/zh-handoff.png" alt="将任务带入对话"></a></td>
+<td width="59%"><a href="docs/assets/zh-tasks.png"><img src="docs/assets/zh-tasks.png" alt="按优先级显示的送印待办，右侧有纸飞机按钮"></a></td>
+<td width="41%"><a href="docs/assets/zh-handoff.png"><img src="docs/assets/zh-handoff.png" alt="Work 草稿预览，关联任务和来源摘录均未勾选"></a></td>
 </tr>
-<tr><td><strong>待办清单</strong> · 按优先级查看任务</td><td><strong>奇异点聊天</strong> · 也可将待办附到聊天草稿</td></tr>
+<tr><td><strong>待办清单</strong> · 找到周三中午到期的签样任务</td><td><strong>草稿预览</strong> · 逐项选择要分享的内容</td></tr>
 </table>
 
 ### Work 分屏协作
 
-一个会话复核展览入口的版式，另一个会话清点展板和标牌。也可以让不同智能体分别实现和复核同一个任务。
+让 Codex 对照平面图检查版式，让 Claude Code 独立清点送印文件。右侧清点出 **2 张入口展板、4 张海报、12 张作品说明牌，共 18 张**。左侧仍在等内框尺寸。现在可以确认数量，尺寸还需要现场复测。
 
-[![两个 Work 会话分屏核对展板与标牌](docs/assets/zh-work.png)](docs/assets/zh-work.png)
+<p align="center">
+  <a href="docs/assets/zh-work.png"><img src="docs/assets/zh-work.png" alt="Work 左栏用 Codex 复核版式，右栏用 Claude Code 清点 18 张印刷品"></a>
+</p>
 
-- **聊天、终端与 Desktop 三种视图**：既能对话推进，也能实时看终端或衔接桌面应用。
-- **双栏 / 三栏分屏**：并排运行多个智能体与终端，拖动分隔线自由调整比例。
-- **协作组与公告板**：多个会话互发消息、实时同步进度与核验结果，避免单模型自说自话。
-- **按会话隔离记忆范围**：支持自由切换「工作」「工作与生活」「指定连接器」或「不使用记忆」，文件与终端权限独立控制。
-- **远端协作** · 可以在首页请奇异点创建协作组、命名成员，并通过公告板分工。仅将允许共享的内容写入公告板。
-- **本机客户端** · Work 也可以使用已配置的 DeepSeek Harness（DSH）。
+- **并排工作**　在聊天、终端和 Desktop 之间切换。将聊天或终端标签拖到另一栏边缘，分成两栏或三栏，拖动分隔线调整宽度。
+- **分工与核验**　在首页创建协作组并指定成员，通过公告板交换进展和核验结果。只把允许组员看到的内容写进公告板。
+- **按会话授权**　本机会话可选择「工作」「工作与生活」「指定连接器」或「不使用记忆」。文件和终端权限单独控制。Work 也支持配置好的本机 DeepSeek Harness（DSH）。
 
 ## 每日复盘与周报
 
-每晚回看今天推进了什么，周末看见这一周走了多远——跨来源活动分布、完成记录、每日手记与自动周报，全部安静地留在你的 Mac 本地。
+「复盘」按小时展示不同来源的活动记录。格子深浅反映记录数量，不能据此推算工时。结合已完成的待办和每日手记，回看今天做了哪些决定、明天还要等谁回复。
 
 <table>
 <tr>
-<td width="50%"><a href="docs/assets/zh-review.png"><img src="docs/assets/zh-review.png" alt="按小时统计各来源的活动"></a></td>
-<td width="50%"><a href="docs/assets/zh-brief.png"><img src="docs/assets/zh-brief.png" alt="周报示例"></a></td>
+<td width="59%"><a href="docs/assets/zh-review.png"><img src="docs/assets/zh-review.png" alt="按小时查看六个来源的活动记录数"></a></td>
+<td width="41%"><a href="docs/assets/zh-brief.png"><img src="docs/assets/zh-brief.png" alt="城市切片周报，列出选片进展、签样期限和三项检查"></a></td>
 </tr>
-<tr><td><strong>每日节奏</strong> · 24 小时跨来源活动分布</td><td><strong>日报与周报</strong> · 每晚 22:00 / 每周日自动总结</td></tr>
+<tr><td><strong>每日复盘</strong> · 24 小时活动分布</td><td><strong>周报</strong> · 进展、截止时间与下一步</td></tr>
 </table>
 
-### 本地优先与隐私
+开启自动整理后，日报安排在每天 22:00，周报安排在每周日 22:00。保持 Mac 唤醒、应用运行且模型可用，便于按时生成。历史报告可以在本机回看。
 
-- **记忆库与索引保存在你的 Mac 本机**，随时查阅、编辑或移除。
-- **按来源精细控制范围**，自由决定每个连接器读取哪些账号、文件夹或记录。
-- **Work 记忆默认隔离**，私密与冷冻卡片不会出现在 Work 的记忆检索工具中。
-- **权限透明可控**，文件、终端与连接器授权彼此独立，随用随开、随时断开。
-- **模型与过滤程序** · 任务所需内容可能发送给所选模型。配对的过滤程序能读取所选来源的待处理原文。模型输入 Hook 只处理支持路径的文本，图片、文件直读和实时音频不在覆盖范围内。
+## 本地优先与隐私
+
+**记忆库、索引和报告保存在 Mac 上。** 启用模型、同步或协作时，请根据任务核对哪些内容会离开这台电脑。
+
+- **连接器与过滤器**　按来源选择账号、目录或范围。配对的本机过滤程序可读取所选来源入库前的原文。模型输入 Hook 只覆盖支持的文本路径，图片、直接读文件和实时音频另行处理。
+- **模型与录音**　所选模型可能收到任务上下文。录音前请征得参与者同意。录音服务的完整记忆授权包括私密和冷冻记忆，相关片段可能随音频发送给模型，可在连接器中撤销该授权。
+- **Work**　Work 的记忆工具排除私密和冷冻卡片。手动粘贴的文字、勾选的来源和直接提供的文件仍会进入对应会话。
+- **随身设备**　可在 Mac 撤销手机配对。设备离线时可能暂时保留缓存。手表使用单独的 iCloud 云盘通道，默认排除私密待办。
 
 ## 安装奇异点
 
-首次升级请先阅读[升级、签名与回退清单](docs/UPGRADE.zh-CN.md)。Mac 内部构建为 1.03（74）。请使用本分支的构建产物，或按下方说明从源码构建。
+可从 [Oddot 仓库](https://github.com/sheepyedu/Oddot) 获取源码，按[下方步骤构建](#从源码构建)。已有安装包时，请先按 [Mac 安装说明](macOS/RELEASE-1.03.md) 核对来源、SHA-256 和签名。本地构建采用临时签名，未经 Apple 公证。
 
-1. 保存草稿，等所有工作结束，暂停旧版后台任务并退出。备份旧版资料目录。
-2. 核对分发方提供的 ZIP 校验值和应用签名，将 `Oddot.app` 放入「应用程序」。对外发布前须由发布者完成签名和公证。
-3. 首次打开时会迁移同一账户的本机历史。旧目录保留，偏好和侧边栏使用默认值。先核对记忆、聊天和 Work，再重新确认同步与权限。
-
-### 首次使用
-
-1. 确保本机已安装并登录 **Codex CLI**（建议搭配 **Codex 订阅**）。
-2. 打开奇异点，前往 **连接器 → 可使用**，先接入你最常用的一个来源（例如 Codex、飞书、Gmail 或 Notion）。
-3. 启动首次 **Dreaming**。完成后，你就可以在「记忆」里浏览卡片，并随时用自然语言补充或修正。
+1. **升级前先备份。** 保存草稿，等 Work 和同步结束，暂停定时任务并退出旧应用。按[升级与回退清单](docs/UPGRADE.zh-CN.md)备份完整资料目录。
+2. **安装。** 将 `Oddot.app` 拖到「应用程序」。首次升级时，应用可复制同一台 Mac、同一系统账户下的旧资料，原目录会保留。已有两套资料时不会自动合并。
+3. **开始使用。** 确认模型配置和登录状态。升级用户请先抽查记忆、聊天和 Work 历史，再重新确认权限、定时任务和设备配对。
+4. **启动 Dreaming。** 到「连接器 → 可使用」接入并同步一个常用来源，核对记录。首次整理要求首页设为「完全访问」，资料片段可能发送给所选模型。了解权限后，再确认要整理的来源。
 
 ## 从源码构建
 
-需要 Apple 芯片 Mac、macOS 26 及以上、包含 macOS 26 SDK 的 Xcode、Homebrew 和 Git。构建脚本会按依赖锁文件自动打包独立的 Python 3.12 运行环境。
+准备 Apple 芯片 Mac、macOS 26 或更高版本、含 macOS 26 SDK 的完整 Xcode、Homebrew 和 Git。构建脚本会按锁文件打包独立的 Python 3.12 运行环境。
 
 ```sh
-# 在本仓库根目录执行
+git clone https://github.com/sheepyedu/Oddot.git
+cd Oddot
 brew install uv zstd
-cd connectors
-uv sync --locked --python 3.12 --managed-python
-cd ../macOS
-CONFIGURATION=Release ./build.sh
+(cd connectors && uv sync --locked --python 3.12 --managed-python)
+CONFIGURATION=Release ./macOS/build.sh
 ```
 
-构建产物位于 `macOS/.build/Derived/Build/Products/Release/Oddot.app`。建议先执行一次 `./build.sh` 生成嵌入式连接器运行环境，再用 Xcode 打开工程。
+默认产物为 `macOS/.build/Derived/Build/Products/Release/Oddot.app`。构建脚本会验证应用签名和内嵌运行环境。
 
 <details>
-<summary><strong>运行检查，按模块阅读源码</strong></summary>
+<summary><strong>离线检查与源码入口</strong></summary>
 
-在仓库根目录准备一次 Python 依赖，之后用 `./check` 跑离线回归。无需登录账号或先构建应用。
+准备好上面的 Python 依赖后，在仓库根目录运行 `./check`。默认执行 Python 和 Swift 检查，可按需组合，也可以用 `./check all` 运行[全部四组检查](.github/workflows/checks.yml)。
 
-```sh
-(cd connectors && uv sync --locked --python 3.12 --managed-python)
-./check
-```
-
-| 命令 | 检查内容 |
-|---|---|
-| `./check python` | 连接器、写库中断与重试、指南示例及远程协议检查。每次从源码生成临时微信样本 ZIP 并核对 Swift 索引，不依赖本地发布包。 |
-| `./check swift` | 更新包、消息操作、原生连接器、多账号隔离、任务关联、事务恢复、Dreaming 2.0 和本地过滤。 |
-| `./check gui` | 在已登录的 macOS 桌面上检查聊天查找和首次引导布局，分三个进程新建、完成并重新打开待办。 |
-| `./check build` | 用完整 Xcode 和 zstd 在临时目录构建 Debug 版，验证签名和内嵌 Python 环境，同时检查远程协作、媒体与语音。 |
-
-默认执行 `python swift`。可组合运行，如 `./check python swift gui`。用 `./check all` 运行 [PR 自动检查](.github/workflows/checks.yml)的全部四组。每项标明通过、失败或未选择，任何选中项失败都会返回非零退出码。当系统选择 Command Line Tools 时，检查会自动使用 /Applications 中的完整 Xcode。其他安装路径可通过 `DEVELOPER_DIR` 指定。
-
-检查使用临时用户目录和合成数据。Swift 和 GUI 测试程序隔离用户偏好设置。助手回归只运行多账号、事务、恢复和调度检查，完整助手套件可单独运行 `bash macOS/Tools/check-assistant.sh`。待办测试在断网沙箱内预填标题，只向测试窗口发送点击，重启后检查待办及关联任务的 ID、数量和状态。它不测试键盘输入、真实服务或正式应用启动。手动聊天窗口测试涉及系统剪贴板，未纳入上述命令。
-
-| 模块 | 源码入口 |
+| 命令 | 覆盖范围 |
 | :--- | :--- |
-| 原生应用 | [SwiftUI 窗口](macOS/Oddot/OddotApp.swift) · [状态管理](macOS/Oddot/OddotStore.swift) |
-| Dreaming | [运行调度](macOS/Oddot/DreamRuntime.swift) · [首次索引](macOS/Oddot/FirstDreamIndex.swift) · [批次回执](macOS/Oddot/FirstDreamBatches.swift) |
-| 智能体工具 | [MCP](macOS/Oddot/OddotMCP.swift) · [记忆工具](macOS/Oddot/MemoryTools.swift) · [Work 权限](macOS/Oddot/WorkMemory.swift) |
+| `./check python` | 连接器、写入重试、指南、远程协议和手机中继。 |
+| `./check swift` | 更新签名、原生来源、任务关联、事务恢复、Dreaming 2.0、隐私过滤和手机网关。 |
+| `./check gui` | 聊天查找、首次引导、待办创建与跨进程重开。需要登录 macOS 桌面。 |
+| `./check build` | 在临时目录构建 Debug 应用，核对签名、内嵌 Python、远程协作、媒体和语音。 |
+
+| 模块 | 源码 |
+| :--- | :--- |
+| 原生应用 | [SwiftUI 窗口](macOS/Oddot/OddotApp.swift) · [应用状态](macOS/Oddot/OddotStore.swift) · [界面风格](macOS/Oddot/StyleSettingsView.swift) |
+| Dreaming | [调度](macOS/Oddot/DreamSchedule2.swift) · [首次索引](macOS/Oddot/FirstDreamIndex.swift) · [增量索引](macOS/Oddot/DreamDeltaIndex.swift) |
+| 智能体工具 | [MCP](macOS/Oddot/OddotMCP.swift) · [记忆工具](macOS/Oddot/MemoryTools.swift) · [Work 授权](macOS/Oddot/WorkMemory.swift) |
 | 数据来源 | [Python 适配器](connectors/oddot_connectors/) · [扩展来源](macOS/Resources/OddotID/connector_sources.py) · [目录服务](macOS/Tools/Exchange/) |
-| 远端与 Hook | [远端运行服务](macOS/Resources/OddotRemote/) · [Hook 注册](macOS/Oddot/OddotHooks.swift) · [隐私过滤](connectors/oddot_connectors/filter_gate.py) |
-| 自动化检查 | [连接器测试](connectors/tests/) · [macOS 工具](macOS/Tools/) |
+| 远程与隐私 | [远端服务](macOS/Resources/OddotRemote/) · [Hook 注册](macOS/Oddot/OddotHooks.swift) · [入库过滤](connectors/oddot_connectors/filter_gate.py) |
 
 </details>
 
-## 端到端测试
+## 端到端测试沙盒
 
-[查看 E2E 沙盒使用说明](e2e-sandbox/README.md)。测试应用使用独立的应用标识、合成数据、虚拟权限和本机模拟服务。十个场景覆盖 Dreaming、聊天、全双工语音、连接器隐私、远程协作和发布包检查。正式构建不包含沙盒控制接口。
+[E2E 沙盒](e2e-sandbox/README.md)用独立应用标识、模拟资料、虚拟权限和本机模拟服务运行真实 SwiftUI 界面。在仓库根目录执行以下命令，打开带有日常工作数据的示例环境。
+
+```sh
+cd e2e-sandbox
+export ODDOT_SANDBOX_SIGNING=adhoc
+./sandbox build
+./sandbox open --world demo --preset daily-rich
+```
+
+测试覆盖 Dreaming、聊天、双向语音、连接器隐私和远程协作。正式应用不包含沙盒控制接口。
 
 ## 开源许可
 
-奇异点基于 [MIT 许可证](LICENSE) 开源。随附的第三方软件保留各自许可条款，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+奇异点以 [MIT 许可证](LICENSE) 开源。随附的第三方软件保留各自许可条款，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-[Mac 版本说明](macOS/RELEASE-1.03.md) · [升级清单](docs/UPGRADE.zh-CN.md) · [English](README.md)
+[Oddot 仓库](https://github.com/sheepyedu/Oddot) · [Mac 版本说明](macOS/RELEASE-1.03.md) · [升级清单](docs/UPGRADE.zh-CN.md) · [English](README.md)
