@@ -12,6 +12,11 @@ enum DeepSeekHarness {
     static let defaultModel1214 = "deepseek-v4-1-flash-261214"
     static let defaultModel1017 = "deepseek-v4-1-flash-261017"
 
+    static var dreamMCPServerName: String { OddotEdition.isDeepSeek ? "oddot_ds_dream" : "oddot_dream" }
+    static var memoryMCPServerName: String { OddotEdition.isDeepSeek ? "oddot_ds_memory" : "oddot_memory" }
+    static var dreamToolPrefix: String { "mcp__\(dreamMCPServerName)__" }
+    private static var scratchPrefix: String { OddotEdition.isDeepSeek ? "Oddot-DS-Claude-" : "Oddot-DeepSeek-" }
+
     static let enabledKey = "oddot.deepseek.harness.enabled.v1"
     static let baseURLKey = "oddot.deepseek.harness.baseURL.v1"
     static let modelKey = "oddot.deepseek.harness.model.v1"
@@ -24,7 +29,13 @@ enum DeepSeekHarness {
         let apiKey: String
         let model: String
         let tunedPrompt: Bool
-        let source: String  // "env", "dsh", "keychain"
+        let source: String
+        var wireFormat: DeepSeekWireFormat = .anthropicMessages
+
+        func routed(through bridge: DeepSeekProtocolBridge?) -> Self {
+            guard let bridge else { return self }
+            return Self(baseURL: bridge.baseURL, apiKey: bridge.token, model: model, tunedPrompt: tunedPrompt, source: source)
+        }
     }
 
     static var isActive: Bool {
@@ -32,7 +43,7 @@ enum DeepSeekHarness {
         if let raw = env["ODDOT_DREAM_PROVIDER"]?.lowercased() {
             return raw == "claude-deepseek" || raw == "deepseek"
         }
-        return UserDefaults.standard.bool(forKey: enabledKey)
+        return OddotEdition.isDeepSeek || UserDefaults.standard.bool(forKey: enabledKey)
     }
 
     static var isConfigured: Bool {
@@ -51,6 +62,10 @@ enum DeepSeekHarness {
         guard !cleanURL.isEmpty, !cleanKey.isEmpty, !cleanModel.isEmpty else {
             throw WorkIssue.authorization
         }
+        #if ODDOT_MEMORY_TEST || ODDOT_SANDBOX
+        try DeepSeekProviderStore.shared.save(.init(name: "DeepSeek", baseURL: cleanURL, wireFormat: .anthropicMessages,
+                                                  keySource: .custom, model: cleanModel), apiKey: cleanKey, activate: true)
+        #else
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
@@ -62,6 +77,7 @@ enum DeepSeekHarness {
             status = SecItemAdd(query.merging(payload) { _, v in v } as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw WorkIssue.authorization }
+        #endif
         UserDefaults.standard.set(cleanURL, forKey: baseURLKey)
         UserDefaults.standard.set(cleanModel, forKey: modelKey)
         UserDefaults.standard.set("custom", forKey: modeKey)
@@ -69,6 +85,9 @@ enum DeepSeekHarness {
     }
 
     private static func readKeychainKey() -> String? {
+        #if ODDOT_MEMORY_TEST || ODDOT_SANDBOX
+        return nil
+        #else
         let context = LAContext()
         context.interactionNotAllowed = true
         let query: [String: Any] = [
@@ -84,24 +103,14 @@ enum DeepSeekHarness {
               let key = String(data: data, encoding: .utf8), !key.isEmpty
         else { return nil }
         return key
+        #endif
     }
 
     /// Read VOLCENGINE_API_KEY from local DeepSeek Harness (~/.dsh/.credentials.yaml)
     /// when running in default DSH API mode. Never logs or returns raw file content.
     private static func readDSHCredentialKey() -> String? {
-        let home = URL(fileURLWithPath: String(cString: getpwuid(getuid()).pointee.pw_dir))
-        let cred = home.appendingPathComponent(".dsh/.credentials.yaml")
-        guard let text = try? String(contentsOf: cred, encoding: .utf8) else { return nil }
-        for line in text.split(whereSeparator: \.isNewline) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("VOLCENGINE_API_KEY:") {
-                let raw = trimmed.dropFirst("VOLCENGINE_API_KEY:".count)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                if !raw.isEmpty { return raw }
-            }
-        }
-        return nil
+        guard let home = DeepSeekProviderStore.localHome else { return nil }
+        return DeepSeekProviderStore.usableKey(DeepSeekProviderStore.dshValues(home: home)["VOLCENGINE_API_KEY"])
     }
 
     static func resolveConfig() throws -> Config {
@@ -114,6 +123,17 @@ enum DeepSeekHarness {
 
         if let envKey = env["ODDOT_DEEPSEEK_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envKey.isEmpty {
             return Config(baseURL: base, apiKey: envKey, model: model, tunedPrompt: tuned, source: "env")
+        }
+        if OddotEdition.isDeepSeek {
+            do {
+                if let (profile, key) = try DeepSeekProviderStore.shared.activeCredentials() {
+                    return Config(baseURL: profile.baseURL, apiKey: key, model: profile.model,
+                                  tunedPrompt: tuned, source: "profile", wireFormat: profile.wireFormat)
+                }
+            } catch {
+                // A locked or missing profile credential must not silently route to another provider.
+                throw WorkIssue.authorization
+            }
         }
         if let saved = readKeychainKey() {
             return Config(baseURL: base, apiKey: saved, model: model, tunedPrompt: tuned, source: "keychain")
@@ -134,23 +154,23 @@ enum DeepSeekHarness {
             return english
                 ? """
                 You are Oddot's local daily/weekly review writer. You are NOT a coding assistant.
-                Only use the provided `mcp__oddot_dream__*` tools (never attempt shell or file tools).
+                Only use the provided `\(dreamToolPrefix)*` tools (never attempt shell or file tools).
                 Write a crisp, natural, grounded review directly for the user (350–500 words) in second person ("you"):
                 - Open with 1 crisp sentence naming the single most notable thing that happened.
                 - Organize the body into 2–3 concrete event-themed sections (`## ...`) with short, readable prose paragraphs (avoid mechanical headings like "Verified Progress / Observations / Uncertain" and avoid long bullet dumps).
                 - NEVER expose internal memory/todo IDs (like `m1`, `m62`, `t3`) or write meta-logs about how many cards the memory store merged or created.
                 - Weave uncertainties and concrete next-step suggestions naturally into the relevant sections.
-                - ALWAYS submit the full report through `mcp__oddot_dream__dream_complete` (putting the full markdown report in `body`) and wait for `received: true`. Plain text alone does NOT complete the task.
+                - ALWAYS submit the full report through `\(dreamToolPrefix)dream_complete` (putting the full markdown report in `body`) and wait for `received: true`. Plain text alone does NOT complete the task.
                 """
                 : """
-                你是奇异点（Oddot）的本地复盘撰写助手，不是代码开发助手。你只能使用已挂载的 `mcp__oddot_dream__*` 工具，绝不要尝试任何终端或文件读写命令。
+                你是奇异点（Oddot）的本地复盘撰写助手，不是代码开发助手。你只能使用已挂载的 `\(dreamToolPrefix)*` 工具，绝不要尝试任何终端或文件读写命令。
 
                 日报/复盘写作规范（直接面向用户本人阅读）：
                 1. **严格篇幅与自然精炼**：全文**严格控制在 400–520 字（含标点与标题绝不超过 550 字，超限会被系统拒收）**；每个小节写 2–3 句精华，省去琐碎时间戳和重复背景，用第二人称「你」像一位清醒克制的私人幕僚口头复盘。
                 2. **叙事型主题小标题**：开头 1 句话点出今天最核心的一件事；主体按当天 **2–3 个真实事件主题**起具体小标题（例如 `## 返校与班务收尾`、`## 科研周报与项目讨论`），用凝练的自然段落叙述，**严禁**使用「有证据的进展」「观察」「仍不确定」这类工程模板标题，也不要堆砌冗长的项目符号清单。
                 3. **绝不泄露内部系统信息**：**严禁**在正文中出现内部编号（如 `m1`、`m62`、`t3`），也不要汇报「记忆库合并了几张卡、新增了几条待办」这类系统运维日志。
                 4. **有据可查、平台/主语/工作线严格自洽**：所有时间均以 `local_time`（北京时间）为准；提及微信群、飞书群时明确区分平台与群名，**绝不把微信群和飞书群混写成「同群」**；严格区分不同工作线的归属（例如科研实验/论文进展与个人工具/副业项目各自归属对应线程，切勿张冠李戴）以及动作主语（谁赴约、谁出发/离开、哪笔款项对应哪个项目，避免指代歧义）；全文控制在 **420–525 字** 内，提交前核对时间线前后自洽。来源缺口在末尾一句如实说明即可。
-                5. **必须通过工具提交**：将完整 Markdown 复盘填入 `mcp__oddot_dream__dream_complete` 的 `body` 参数提交，直到返回 `received: true` 后再简短确认结束。仅输出文字不会完成任务。
+                5. **必须通过工具提交**：将完整 Markdown 复盘填入 `\(dreamToolPrefix)dream_complete` 的 `body` 参数提交，直到返回 `received: true` 后再简短确认结束。仅输出文字不会完成任务。
                 """
         }
 
@@ -158,7 +178,7 @@ enum DeepSeekHarness {
             return english
                 ? """
                 You are Oddot's Agentic Dreaming 2.0 memory organizer running on DeepSeek. You are NOT a coding assistant.
-                All Dreaming tools are exposed under `mcp__oddot_dream__*`.
+                All Dreaming tools are exposed under `\(dreamToolPrefix)*`.
 
                 Strict execution & quality discipline:
                 1. **Full high-signal coverage**: Start with `timeline_overview(scope="delta")`. Notice the returned `required_cards` list! Cover EVERY substantive source bucket (`wechat-export`, `feishu`, `just-press-record`, `codex`/`claude`/`antigravity`, `notion`, `calendar`, `github`) with at least one `timeline_search` + batched `evidence_get(ids=[...])` (8–15 IDs per call). Skip repetitive app-switching noise (`usage`) unless relevant.
@@ -169,11 +189,11 @@ enum DeepSeekHarness {
                 4. **High bar for creating cards & safe cleanup**:
                    - Fold project discussions, design tweaks, or unverified chat handles into existing project/task cards instead of creating fragmented `knowledge`/`people` cards. Never create duplicate titles.
                    - Actively merge clearly overlapping same-category cards via `merges(keep, from, body, reason)` (with clean prose `body`). Only delete truly obsolete/completed fragments; NEVER batch-delete frozen incomplete task cards (`state < 4`).
-                5. **Strict evidence & guaranteed completion**: ONLY cite event IDs actually returned in this session (finish `next_text_offset` if truncated). Stage edits incrementally, fix any tool error immediately, and ALWAYS finish via `mcp__oddot_dream__dream_complete` until `received: true`.
+                5. **Strict evidence & guaranteed completion**: ONLY cite event IDs actually returned in this session (finish `next_text_offset` if truncated). Stage edits incrementally, fix any tool error immediately, and ALWAYS finish via `\(dreamToolPrefix)dream_complete` until `received: true`.
                 """
                 : """
                 你是奇异点（Oddot）的 Agentic Dreaming 2.0 长期记忆整理引擎（DeepSeek 驱动），不是代码开发助手。
-                所有工具均挂载在 `mcp__oddot_dream__*` 命名空间下。
+                所有工具均挂载在 `\(dreamToolPrefix)*` 命名空间下。
 
                 严格执行与写作纪律（3 波分阶段暂存工作流，对标 Codex 最高质量与精简 Token）：
                 【Wave 1：全景发现 + 全库一次通览 + 小体量高信号源 -> 立即暂存】
@@ -208,7 +228,7 @@ enum DeepSeekHarness {
 
         return """
             你是奇异点（Oddot）的本地记忆整理引擎，不是代码开发助手。
-            只使用 `mcp__oddot_dream__*` 工具查阅资料与提交结果。body 只写纯净精炼的自然语言现状摘要，绝不包含元数据前缀或 JSON；先查阅相关卡片与证据，遇到工具校验错误立即修正，并始终以 `mcp__oddot_dream__dream_complete` 返回 `received: true` 作为任务完成标志。
+            只使用 `\(dreamToolPrefix)*` 工具查阅资料与提交结果。body 只写纯净精炼的自然语言现状摘要，绝不包含元数据前缀或 JSON；先查阅相关卡片与证据，遇到工具校验错误立即修正，并始终以 `\(dreamToolPrefix)dream_complete` 返回 `received: true` 作为任务完成标志。
             """
     }
 
@@ -250,7 +270,8 @@ enum DeepSeekHarness {
             directory: URL,
             environment: [String: String],
             input: String,
-            timeout: Double?
+            timeout: Double?,
+            driver: WorkRPC? = nil
         ) throws -> Output {
             let stdoutPipe = Pipe()
             let stderrPipe = Pipe()
@@ -304,28 +325,51 @@ enum DeepSeekHarness {
                 }
             }
 
-            DispatchQueue.global().async {
-                try? writer.write(contentsOf: Data(input.utf8))
-                try? writer.close()
+            if let driver {
+                driver.openClaude(writer, line: input)
+            } else {
+                DispatchQueue.global().async {
+                    try? writer.write(contentsOf: Data(input.utf8))
+                    try? writer.close()
+                }
             }
 
             var out = Output()
             var pending = Data()
 
+            var thinkingID = UUID().uuidString
+            var thinking = ""
             func parseLine(_ line: Data) {
                 guard !line.isEmpty,
                       let obj = try? JSONSerialization.jsonObject(with: line) as? Object,
                       let type = obj["type"] as? String
                 else { return }
 
+                if let driver {
+                    driver.accept(obj)
+                    // The common Claude parser handles text, tools, questions and journal updates.
+                    // Map provider reasoning summaries onto the existing ChatActivity summary rows.
+                    if type == "stream_event", obj["parent_tool_use_id"] as? String == nil,
+                       let event = obj["event"] as? Object {
+                        if let delta = event["delta"] as? Object, let part = delta["thinking"] as? String {
+                            thinking += part
+                            driver.stream.codex("item/reasoning/summaryTextDelta", ["itemId": thinkingID, "delta": part])
+                        } else if event["type"] as? String == "content_block_stop", !thinking.isEmpty {
+                            let item: Object = ["type": "reasoning", "id": thinkingID, "summary": [thinking]]
+                            driver.stream.codex("item/completed", ["item": item])
+                            thinkingID = UUID().uuidString
+                            thinking = ""
+                        }
+                    }
+                }
                 if type == "assistant",
                    let message = obj["message"] as? Object,
                    let content = message["content"] as? [Object]
                 {
                     for block in content where block["type"] as? String == "tool_use" {
                         if let rawName = block["name"] as? String {
-                            let stripped = rawName.hasPrefix("mcp__oddot_dream__")
-                                ? String(rawName.dropFirst("mcp__oddot_dream__".count))
+                            let stripped = rawName.hasPrefix(DeepSeekHarness.dreamToolPrefix)
+                                ? String(rawName.dropFirst(DeepSeekHarness.dreamToolPrefix.count))
                                 : rawName
                             out.tools.append(stripped)
                         }
@@ -379,13 +423,12 @@ enum DeepSeekHarness {
     }
 
     private static func writeClaudeConfig(in dir: URL, config: Config) throws -> URL {
-        let cfgDir = dir.appendingPathComponent("claude-cfg", isDirectory: true)
+        let cfgDir = dir.appendingPathComponent(OddotEdition.isDeepSeek ? "Oddot-DS-Claude-cfg" : "claude-cfg", isDirectory: true)
         try FileManager.default.createDirectory(
             at: cfgDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let settings: Object = [
             "env": [
                 "ANTHROPIC_BASE_URL": config.baseURL,
-                "ANTHROPIC_AUTH_TOKEN": config.apiKey,
                 "ANTHROPIC_MODEL": config.model,
                 "ANTHROPIC_DEFAULT_SONNET_MODEL": config.model,
                 "ANTHROPIC_DEFAULT_OPUS_MODEL": config.model,
@@ -412,7 +455,7 @@ enum DeepSeekHarness {
             env[name] = inherited[name]
         }
         #endif
-        let isolatedHome = dir.appendingPathComponent("claude-home", isDirectory: true)
+        let isolatedHome = dir.appendingPathComponent(OddotEdition.isDeepSeek ? "Oddot-DS-Claude-home" : "claude-home", isDirectory: true)
         try? FileManager.default.createDirectory(
             at: isolatedHome, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         env["HOME"] = isolatedHome.path
@@ -467,11 +510,14 @@ enum DeepSeekHarness {
         makeTrace: () -> DreamTrace
     ) async throws -> DreamHarness.Reply {
         guard let claudePath = WorkBridge.resolve("claude") else { throw DreamInterruption.startup }
-        let config = try resolveConfig()
+        let upstream = try resolveConfig()
+        let bridge = try await DeepSeekProtocolBridge.start(upstream)
+        defer { bridge?.stop() }
+        let config = upstream.routed(through: bridge)
         let cfgDir = try writeClaudeConfig(in: dir, config: config)
         let mcpConfig: Object = [
             "mcpServers": [
-                "oddot_dream": [
+                dreamMCPServerName: [
                     "type": "stdio",
                     "command": binary.path,
                     "args": ["--dream-mcp", jobID.uuidString],
@@ -493,7 +539,7 @@ enum DeepSeekHarness {
             "--strict-mcp-config",
             "--mcp-config", mcpFile.path,
             "--permission-mode", "bypassPermissions",
-            "--allowedTools", "mcp__oddot_dream__*",
+            "--allowedTools", "\(dreamToolPrefix)*",
         ]
         if config.tunedPrompt {
             args += ["--system-prompt", systemPrompt(for: contract, delta: delta, english: OddotLanguage.english)]
@@ -577,12 +623,44 @@ enum DeepSeekHarness {
         return DreamHarness.Reply(text: output.resultText, trace: trace)
     }
 
+    static func runHomeChat(_ upstream: Config, driver: WorkRPC, arguments: [String], input: String, cwd: URL) async throws {
+        guard let claudePath = WorkBridge.resolve("claude") else { throw WorkIssue.notInstalled }
+        let bridge = try await DeepSeekProtocolBridge.start(upstream)
+        defer { bridge?.stop() }
+        let config = upstream.routed(through: bridge)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(scratchPrefix + "Home-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cfgDir = try writeClaudeConfig(in: dir, config: config)
+        let env = childEnvironment(dir: dir, cfgDir: cfgDir, config: config, claudePath: claudePath)
+        let runner = Runner()
+        defer { driver.closeQuestions() }
+        let output: Runner.Output = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(with: Result {
+                        try runner.run(executable: claudePath, arguments: arguments, directory: cwd,
+                                       environment: env, input: input, timeout: nil, driver: driver)
+                    })
+                }
+            }
+        } onCancel: {
+            runner.abort(CancellationError())
+        }
+        try Task.checkCancellation()
+        if output.exitCode != 0 || output.isError { throw classifyError(output) }
+    }
+
     static func ask(prompt: String) async throws -> String {
         guard !prompt.isEmpty, prompt.utf8.count <= 512_000 else { throw WorkIssue.tooLarge }
         guard let claudePath = WorkBridge.resolve("claude") else { throw WorkIssue.notInstalled }
-        let config = try resolveConfig()
+        let upstream = try resolveConfig()
+        let bridge = try await DeepSeekProtocolBridge.start(upstream)
+        defer { bridge?.stop() }
+        let config = upstream.routed(through: bridge)
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Oddot-DeepSeek-QA-" + UUID().uuidString, isDirectory: true)
+            .appendingPathComponent(scratchPrefix + "QA-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
