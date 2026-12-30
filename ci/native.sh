@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oddot-native.XXXXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+trap '/usr/bin/python3 -I -B ci/cleanup_native.py "$tmp"' EXIT
 mkdir "$tmp/home"
 DEVELOPER_DIR="$(bash macOS/Tools/developer-dir.sh)"
 export DEVELOPER_DIR

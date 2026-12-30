@@ -6,6 +6,8 @@ umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oddot-quick.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
+python3 -B -m unittest discover -s ci -p 'test_cleanup_native.py'
+
 # Parse production sources together. Other targets include standalone scripts
 # and files with the same basename, so parse those individually.
 echo "Checking Swift syntax"
