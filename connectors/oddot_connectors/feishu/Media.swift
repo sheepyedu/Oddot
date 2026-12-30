@@ -7,7 +7,7 @@ import Speech
 import Vision
 
 @main
-enum FeishuMedia {
+enum OddotMedia {
     static func vision(_ image: CGImage) throws -> String {
         let ocr = VNRecognizeTextRequest()
         ocr.recognitionLanguages = ["zh-Hans", "en-US"]
@@ -83,13 +83,14 @@ enum FeishuMedia {
             frames.maximumSize = CGSize(width: 1600, height: 1600)
             for fraction in [0.05, 0.5, 0.9] {
                 let time = CMTime(seconds: duration * fraction, preferredTimescale: 600)
-                if let frame = try? await frames.image(at: time),
-                   let text = try? vision(frame.image), !text.isEmpty {
-                    lines.append(String(format: "[%.1fs] ", frame.actualTime.seconds) + text)
+                if let frame = try? await frames.image(at: time) {
+                    let text = ProcessInfo.processInfo.environment["ODDOT_FRAME_OCR"] == "1"
+                        ? (try? vision(frame.image)) ?? "" : ""
+                    lines.append(String(format: "[%.1fs] ", frame.actualTime.seconds) + (text.isEmpty ? "[关键帧]" : text))
                 }
             }
         }
-        if let transcript = try? await speech(asset, directory: url.deletingLastPathComponent()), !transcript.isEmpty {
+        if kind == "audio", let transcript = try? await speech(asset, directory: url.deletingLastPathComponent()), !transcript.isEmpty {
             lines.append("[语音转写] " + transcript)
         }
         return lines.joined(separator: "\n")
@@ -97,6 +98,32 @@ enum FeishuMedia {
 
     static func main() async {
         guard CommandLine.arguments.count == 3 else { return }
+        if CommandLine.arguments[1] == "prepare" || CommandLine.arguments[1] == "check" {
+            do {
+                switch CommandLine.arguments[2] {
+                case "transcribe":
+                    guard SpeechTranscriber.isAvailable,
+                          let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: Locale.preferredLanguages.first ?? "zh-CN")) else { exit(2) }
+                    let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+                    if let task = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                        guard CommandLine.arguments[1] == "prepare" else { exit(2) }
+                        try await task.downloadAndInstall()
+                    }
+                    guard await SpeechTranscriber.installedLocales.contains(where: {
+                        $0.language.languageCode == locale.language.languageCode
+                    }) else { exit(2) }
+                case "ocr":
+                    guard try !VNRecognizeTextRequest().supportedRecognitionLanguages().isEmpty else { exit(2) }
+                case "frames":
+                    guard !AVURLAsset.audiovisualTypes().isEmpty else { exit(2) }
+                case "document":
+                    guard PDFDocument().pageCount == 0 else { exit(2) }
+                default: exit(2)
+                }
+                print("ready")
+            } catch { exit(2) }
+            return
+        }
         let url = URL(fileURLWithPath: CommandLine.arguments[2])
         if let text = try? await read(CommandLine.arguments[1], url) {
             print(text.prefix(16000))

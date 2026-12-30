@@ -36,7 +36,7 @@ def due(root, source, attempts, now):
     item = preference(root, source)
     if source == "orca" and item.get("orcaLink") is not True:
         return False
-    minutes = item.get("minutes", DEFAULT_MINUTES)
+    minutes = item.get("minutes", 1440 if source in {"apple-weather","qweather","caiyun-weather"} else DEFAULT_MINUTES)
     if not item.get("enabled", True) or minutes <= 0:
         return False
     last = max(attempts.get(source, 0), item.get("manualAt", 0))

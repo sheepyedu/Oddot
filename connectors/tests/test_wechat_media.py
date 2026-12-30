@@ -250,3 +250,9 @@ def test_video_frames_and_silk_transcription_use_pipes(tmp_path, monkeypatch):
         "语音", "test.silk"
     )
     assert any("s16le" in cmd for cmd in calls)
+
+
+@pytest.fixture(autouse=True)
+def installed_media_packs(monkeypatch):
+    from oddot_connectors import media
+    monkeypatch.setattr(media, "installed", lambda *a: set(media.PINS))

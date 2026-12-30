@@ -50,6 +50,7 @@ def init(db, uid):
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,name TEXT,mode TEXT,external INTEGER,active INTEGER,synced INTEGER DEFAULT 0,members INTEGER DEFAULT 0,error TEXT);
     CREATE TABLE IF NOT EXISTS people(id TEXT PRIMARY KEY,name TEXT);
     CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat TEXT,ts INTEGER,updated INTEGER,sender TEXT,mine INTEGER,kind TEXT,text TEXT,deleted INTEGER,parent TEXT,thread TEXT);
+    CREATE TABLE IF NOT EXISTS media_pending(id TEXT PRIMARY KEY, chat TEXT, rev INTEGER, status TEXT, retry_at INTEGER);
     CREATE TABLE IF NOT EXISTS checked(id TEXT PRIMARY KEY,at INTEGER);
     CREATE TABLE IF NOT EXISTS quotes(wrapper TEXT, ref TEXT, ts INTEGER, sender TEXT, kind TEXT, text TEXT, PRIMARY KEY(wrapper,ref));
     CREATE INDEX IF NOT EXISTS by_chat ON messages(chat,ts);
@@ -251,6 +252,27 @@ class FeishuConnector(Reader):
                         (c["p2p_target_id"], c["name"]),
                     )
             db.execute("INSERT OR REPLACE INTO people VALUES(?,?)", (uid, name))
+            # Retry only through the authorized message API. Never persist raw
+            # attachment keys, credentials or bodies in the work queue.
+            db.execute("""DELETE FROM media_pending WHERE NOT EXISTS (
+                SELECT 1 FROM messages m JOIN chats c ON m.chat=c.id WHERE m.id=media_pending.id
+                AND m.updated=media_pending.rev AND c.active AND NOT m.deleted)""")
+            if self.enrichment.capabilities:
+                due = db.execute("""SELECT id,chat FROM media_pending
+                    WHERE retry_at<=? AND status IN ('deferred','retry')
+                    ORDER BY retry_at,id LIMIT 12""", (end,)).fetchall()
+                for mid, cid in due:
+                    try:
+                        items = self.transport.get("messages/" + mid).get("items") or []
+                        if items and items[0].get("message_id")==mid and items[0].get("chat_id")==cid:
+                            self.save_batch(db,[items[0]],cid,uid)
+                        else:
+                            db.execute("UPDATE media_pending SET retry_at=? WHERE id=?", (end+3600,mid))
+                    except Problem as error:
+                        if str(error) in ("http_403","http_404","permission_denied"):
+                            db.execute("UPDATE media_pending SET status='denied' WHERE id=?", (mid,))
+                        else:
+                            db.execute("UPDATE media_pending SET retry_at=? WHERE id=?", (end+3600,mid))
             db.commit()
             db.execute(
                 "CREATE TABLE IF NOT EXISTS audits(id TEXT PRIMARY KEY,at INTEGER)"
@@ -327,6 +349,7 @@ class FeishuConnector(Reader):
             db.executemany("DELETE FROM messages WHERE id=?", ((key,) for key in dropped))
             db.executemany("DELETE FROM quotes WHERE wrapper=? OR ref=?",
                            ((key, key) for key in dropped))
+            db.executemany("DELETE FROM media_pending WHERE id=?", ((key,) for key in dropped))
             db.executemany("DELETE FROM checked WHERE id=?", ((key,) for key in dropped))
         for m in kept:
             save(db, m, cid, uid)
