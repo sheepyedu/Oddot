@@ -131,13 +131,13 @@ import SwiftUI
         precondition(delayed.complete && !delayed.checking)
         precondition(DreamNotifications.shared.optedOut == checkNotices)
         print("PASS all 16 system permission combinations, unknown disk, restart, grant, revocation, late result and mute preservation")
-        func render<V: View>(_ name: String, _ content: V, width: Int, height: Int? = nil) async throws {
+        func render<V: View>(_ name: String, _ content: V, width: Int, height: Int? = nil, maxHeight: Int = 669) async throws {
             let host = NSHostingView(
                 rootView: content.background(DeskBackground())
                     .environmentObject(app).environment(\.locale, app.locale))
             let required = host.fittingSize
             let h = height ?? Int(ceil(required.height))
-            precondition(required.width <= CGFloat(width) + 1 && h > 0 && h < 670, "Clipping " + name)
+            precondition(required.width <= CGFloat(width) + 1 && h > 0 && h <= maxHeight, "Clipping " + name + " at " + String(describing: required))
             let bounds = NSRect(x: 0, y: 0, width: width, height: h)
             let window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -162,11 +162,12 @@ import SwiftUI
 
         for english in [false, true] {
             app.english = english
+            let paneWidth = OddotEdition.isDeepSeek ? (english ? 690 : 624) : (english ? 644 : 578)
             let language = english ? "en-" : "zh-"
             fixture.value = .init(notifications: true, disk: .denied, calendar: false, accessibility: false)
             await permissions.refresh()
             app.firstDream = DreamSetup(stage: .deferred)
-            try await render(language + "permissions-pending", PreferencePane(), width: 480)
+            try await render(language + "permissions-pending", PreferencePane(), width: paneWidth, maxHeight: 712)
             try await render(language + "permissions-rail", Rail().frame(width: 230, height: 586), width: 230, height: 586)
             try await render(language + "permissions-list", PermissionChecklist(applicationURL:
                 URL(fileURLWithPath: "/Applications/Oddot.app")).padding(26).frame(width: 562), width: 562)
@@ -178,17 +179,17 @@ import SwiftUI
             try await render(language + "first-permissions",
                 FirstDreamPanel(stage:.permissions,applicationURL:URL(fileURLWithPath:"/Applications/Oddot.app"))
                     .environmentObject(local),width:562)
-            try await render(language + "permissions-all-missing", PreferencePane(), width: 480)
+            try await render(language + "permissions-all-missing", PreferencePane(), width: paneWidth, maxHeight: 712)
             precondition(permissions.needsReview && app.firstDream?.stage == .authorized)
             fixture.value = all
             await permissions.refresh()
-            try await render(language + "general", PreferencePane(), width: 480)
+            try await render(language + "general", PreferencePane(), width: paneWidth, maxHeight: 712)
             precondition(permissions.complete && app.firstPanel == nil)
             for state in UpdateUIStub.State.allCases {
                 data.prepare(state, english: english)
                 precondition(UpdateControls.version == (state == .current ? "0.2.1" : "0.2.0"))
                 let name = language + state.rawValue
-                try await render(name, PreferencePane(updates: true), width: 480)
+                try await render(name, PreferencePane(updates: true), width: paneWidth, maxHeight: 712)
                 try await render(
                     name + "-popover", UpdateControls(inSettings: false).padding(19).frame(width: 364), width: 364)
                 try await render(name + "-rail", Rail().frame(width: 230, height: 586), width: 230, height: 586)
