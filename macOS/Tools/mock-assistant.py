@@ -462,7 +462,18 @@ def work_rpc(calls, only=None):
     return [json.loads(row["content"][0]["text"]) for row in items[1:]]
 
 
-if 'Current question (JSON): "WORKER_CODEX"' in prompt:
+if any("Current question (JSON): " + json.dumps(q, ensure_ascii=False) in prompt for q in (
+    "今天有哪些需要跟进的事？", "还有哪些事项没有完成？", "请查看私密任务 #P1"
+)):
+    assert "--home-private-tasks" in setting("args")
+    # The first two questions deliberately have no private reference or attachment.
+    direct = 'Current question (JSON): "请查看私密任务 #P1"' in prompt
+    assert ("Zulu42" in prompt) == direct
+    tasks, = work_rpc([("desktop_search", {"kind": "todos", "query": "#P1" if direct else ""})])
+    assert any(t.get("private") and t["reference"] == "#P1" and "Demo access check" in t["excerpt"]
+               for t in tasks["items"])
+    reply("PRIVATE_LOOKUP_OK")
+elif 'Current question (JSON): "WORKER_CODEX"' in prompt:
     reply("HOME_FIXTURE")
 elif prompt.strip().startswith("WORKER_"):
     if prompt.strip()=="WORKER_FAILURE":

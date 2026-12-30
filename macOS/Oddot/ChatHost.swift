@@ -47,6 +47,7 @@ struct ChatHost: Sendable {
             root: root, includePrivate: flags.contains("--include-private"), sources: Set(sources))
         if server.includePrivate, let id = client.channelID { server.channel = AssistantChannel(root: root, id: id) }
         server.memoryOnly = client.memoryOnly
+        server.mainChat = client.canReadPrivateTasks
         server.callbackOnly = client.workFeedback != nil
         server.statusOnly = client.workClosed
         if server.callbackOnly && server.channel == nil { throw WorkIssue.authorization }

@@ -12,13 +12,25 @@ struct AssistantChannel: Sendable {
         self.id = id
         directory = root.appendingPathComponent("desktop/assistant-turns/" + id.uuidString, isDirectory: true)
     }
-    func open() throws {
+    // Only the desktop main chat creates this turn-scoped grant. A full-access
+    // memory, voice or callback channel alone must not expose private tasks.
+    private var privateTaskGrant: URL { directory.appendingPathComponent(".read-private-tasks") }
+    var permitsPrivateTaskRead: Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: privateTaskGrant.path) else { return false }
+        return attrs[.type] as? FileAttributeType == .typeRegular
+    }
+
+    func open(readPrivateTasks: Bool = false) throws {
         try FileManager.default.createDirectory(
             at: directory.deletingLastPathComponent(),
             withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: false,
             attributes: [.posixPermissions: 0o700])
+        if readPrivateTasks {
+            do { try Data().write(to: privateTaskGrant, options: .withoutOverwriting) }
+            catch { close(); throw error }
+        }
     }
     func close() { try? FileManager.default.removeItem(at: directory) }
 

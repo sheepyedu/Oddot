@@ -177,7 +177,7 @@ enum DeepSeekHarness {
                 【Wave 3：Moments-to-Memory 同步 + 主动去重合并 + 克制清理 -> 一次过关】
                 - **`moments` 与记忆卡双向同步 + 必看卡复核**：① `moments` 仅作时间线摘要，**绝不能替代记忆卡更新**！凡写入 `moments` 的本人科研/项目进展、任务状态变化、人际约定或身份/规则更新，必须同步对照 `memory_catalog` 用 `memory_update` 写入对应既有主卡（并顺带复核 `required_memory_ids` 中临近/已过截止日期的开放任务与活跃项目，及时刷新最新状态）；② **只要本窗口有实质进展或更新，第 1 次调用 `dream_complete` 就必须填写 2–5 条精炼准确的 `moments`（含准确 `local_time` 与已读 `evidence`，绝不可留空数组 `[]`）**！
                 - **时间、金额与事实零出错**：一律直接采用工具返回的 `local_time`（北京时间）；仔细核对出发地与目的地方向、真实发言人、所属年级/群体、以及不同款项/项目的金额对应关系（绝不把两笔不同款项或两个不同工作线混为一谈）。
-                - **隐私与字段合规**：个人/微信/飞书/录音/私聊来源的新建卡一律 `isPrivate: true`。分类字段索引上限：`people/life` 仅 `0..3`、`projects/knowledge` 仅 `0..4`、`tasks` 仅 `0..5`；不要传空字符串 `""`；`tasks` 传了 `due` 就不要再传 `fields["3"]`；`projects`/`people`/`life` 不要传 `importance` 或 `due`。
+                - **隐私与字段合规**：常规工作、研究和教学任务只提炼可分享的行动，明确填 `taskDomain: work`、`memoryDomain: work`、`isPrivate: false`。微信、飞书和录音等沟通渠道本身不决定任务私密性。敏感、保密或无法安全分离的内容保持私密。不得转换已有私密记录。分类字段索引上限：`people/life` 仅 `0..3`、`projects/knowledge` 仅 `0..4`、`tasks` 仅 `0..5`；不要传空字符串 `""`；`tasks` 传了 `due` 就不要再传 `fields["3"]`；`projects`/`people`/`life` 不要传 `importance` 或 `due`。
                 - **纯净简洁现状卡 + 每次实质更新必刷新 `body`**：
                   - `body`/`merges.body` 绝不含元数据前缀、`{"0":...}` JSON 或内部编号（如 `m70`、`t3`）；**凡卡片有新进展/更正/结论，必须直接重写精炼的 `body` 现状摘要**（60–170 字，项目卡 ≤ 240 字，**严禁把核心变化只塞进 `fields` 却让 `body` 停留在旧状态**，也切勿堆叠 `appendBody` 超过 280 字）；新建卡 `body` 严格 **60–150 字**（项目卡 ≤ 200 字）。
                   - **新建卡前必先对照 `memory_catalog`**：围绕已有项目/合同/任务/学分的讨论、款项核对或细则补充，**直接更新既有主卡**，严禁另建碎片化重复卡；未证实影响本人的外部群聊八卦/传闻只记 `moments`，严禁建卡；长期规范/投稿要求建为 `knowledge` 而非 `tasks`；不轻易为单次露面的人另建 `people` 卡。

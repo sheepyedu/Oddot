@@ -374,7 +374,8 @@ struct PersonalDesk: Codable {
     @Published var openDeepSeekSettings = false
     @Published var showSearch = false
     // A new sheet can only be presented after search has finished dismissing.
-    enum SearchDestination { case sidebar, todo(UUID), privateTodo(UUID, number: Int) }
+    @Published var searchMemory: MemoryRecord?
+    enum SearchDestination { case sidebar, memory(UUID), todo(UUID), privateTodo(UUID, number: Int) }
     var searchDestination: SearchDestination?
     @Published var todoInspectionID: UUID?
     /// A private reminder can retain its original desktop UUID in Memory
@@ -437,6 +438,15 @@ struct PersonalDesk: Codable {
         guard !showSearch, !showSettings, firstPanel == nil, editTodo == nil, !editSidebar else { return }
         switch searchDestination {
         case .sidebar: editSidebar = true
+        case .memory(let id):
+            // Resolve the hit again after dismissal in case sync moved, froze or restricted it.
+            guard let library = assistantLibrary, !library.error,
+                  let row = library.records.first(where: { $0.id == id && !$0.isPrivate }) else {
+                flash(t("这条记忆已不可用。", "This memory is no longer available."))
+                return
+            }
+            navigate(.topic(row.category))
+            searchMemory = row
         case .todo(let id): inspectTodo(id)
         case .privateTodo(let id, let number):
             guard localTodoMatches("#P\(number)").contains(where: { $0.privateTaskID == id }) else {
@@ -657,6 +667,7 @@ struct PersonalDesk: Codable {
         let files: [URL]
         let memories: [UUID]
         var route: DeepSeekHarness.Config? = nil
+        var mainChat = false
         var guiding = false
         var uncertain = false
         var declined = false
@@ -674,22 +685,34 @@ struct PersonalDesk: Codable {
         pending == chatID && pending != nil && upNext.count < 24 && chatInput.pendingTransfers == 0
             && draft.utf8.count <= 512000
     }
-    /// A local reference alone never authorizes a lookup by the model. An
-    /// explicit attachment still goes through the usual send-time checks.
-    private func needsPrivateAttachment(_ text: String) -> Bool {
+    /// Only desktop Home may resolve #P references without an explicit attachment.
+    /// Recheck when draining a queue, and keep the resolved text out of the saved draft.
+    func privateChatReferences(_ text: String, mainChat: Bool) -> [MemoryRecord]? {
         let references = TodoReference(text)
         let localIDs = privateTaskIDs(for: references.ids)
-        guard !references.privateNumbers.isEmpty || !localIDs.isEmpty else { return false }
+        guard !references.privateNumbers.isEmpty || !localIDs.isEmpty else { return [] }
+        if mainChat, effectiveHomeAccess == .full, let library = assistantLibrary, !library.error {
+            let tasks = library.records.filter { row in
+                guard row.isPrivate, row.category == .tasks, !row.isFrozen else { return false }
+                return localIDs.contains(row.id) || privateTodoNumber(row.id).map(references.privateNumbers.contains) == true
+            }
+            guard localIDs.isSubset(of: tasks.map(\.id)),
+                  references.privateNumbers.isSubset(of: tasks.compactMap { privateTodoNumber($0.id) }) else {
+                flash(t("找不到对应的私密任务，请核对编号。", "Private task unavailable. Check its reference."))
+                return nil
+            }
+            return tasks.filter { !chosen.contains($0.id) }
+        }
         if !chosen.isEmpty, let library = assistantLibrary, !library.error {
             let attached = chatAttachments(in: library.records).filter { $0.isPrivate && $0.category == .tasks }.map(\.id)
             if localIDs.isSubset(of: attached),
-               references.privateNumbers.isSubset(of: attached.compactMap({ privateTodoNumber($0) })) { return false }
+               references.privateNumbers.isSubset(of: attached.compactMap({ privateTodoNumber($0) })) { return [] }
         }
-        flash(t("私密待办编号仅限本机。按 ⌘K 查找待办，或在待办右栏选择“奇异点聊天”主动附上任务。",
-                "Private to-do references are local. Press ⌘K to find the to-do, or choose Oddot chat in its inspector to attach the task."))
-        return true
+        flash(t("请在完全访问的主聊天中查询私密待办，或按 ⌘F 在本机查看。",
+                "Use the main chat with Full access for private tasks, or press ⌘F to find them locally."))
+        return nil
     }
-    @discardableResult func enqueueHome() -> Bool {
+    @discardableResult func enqueueHome(mainChat: Bool = false) -> Bool {
         let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canQueue, let chatID, !body.isEmpty || !chatInput.files.isEmpty else { return false }
         guard !handleHomeProviderCommand(body) else { return false }
@@ -698,11 +721,11 @@ struct PersonalDesk: Codable {
             guard route != nil, DeepSeekHarness.claudePath != nil else { openHomeProviderSetup(); return false }
             guard (try? WorkFiles(chatInput.files, .claude)) != nil else { chatInput.error = attachmentError; return false }
         }
-        guard !needsPrivateAttachment(body) else { return false }
+        guard privateChatReferences(body, mainChat: mainChat) != nil else { return false }
         if let issue = chatInput.imageInputIssue(chatInput.files,english:english) { chatInput.error=issue; return false }
         followUps.append(FollowUp(chat:chatID, access:effectiveHomeAccess, model:chatInput.options,
                                   provider:chatInput.agent, directory:chatInput.folder, text:body,
-                                  files:chatInput.files, memories:chosen, route:route))
+                                  files:chatInput.files, memories:chosen, route:route, mainChat:mainChat))
         chatInput.files = []
         chosen = []
         draft = ""
@@ -744,7 +767,7 @@ struct PersonalDesk: Codable {
         let composing = (draft,chosen,chatInput.files)
         defer { (draft,chosen,chatInput.files) = composing }
         (draft,chosen,chatInput.files) = (item.text,item.memories,item.files)
-        send(records:assistantLibrary?.records ?? [], route: item.route)
+        send(records:assistantLibrary?.records ?? [], route: item.route, mainChat: item.mainChat)
         if pending == chat {
             pausedChats.remove(chat)
             followUps.removeAll { $0.id == item.id }
@@ -1213,14 +1236,15 @@ struct PersonalDesk: Codable {
                 "Check file access. Images are limited to 5 MB each and 20 MB total. Draft and attachments retained.")
             : t("请检查附件大小或读取权限，已保留草稿。", "Attachment too large or inaccessible. Draft retained.")
     }
-    func send(records: [MemoryRecord],singleAction:Bool = false, route: DeepSeekHarness.Config? = nil) {
+    func send(records: [MemoryRecord], singleAction: Bool = false, route: DeepSeekHarness.Config? = nil, mainChat: Bool = false) {
         let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = raw.isEmpty && !chatInput.files.isEmpty ? t("请查看所选附件。", "Please inspect the attachments.") : raw
         guard pending == nil, !text.isEmpty, chatInput.pendingTransfers == 0 else { return }
-        guard !needsPrivateAttachment(text) else { return }
         voice.stop()
         let bound = activeChat?.homeConfiguration
         if chatInput.configuration != bound { chatInput.bindConfiguration(bound) }
+        let homeLookup = mainChat && !singleAction
+        guard let automatic = privateChatReferences(text, mainChat: homeLookup) else { return }
         guard !handleHomeProviderCommand(raw) else { return }
         let selected = route ?? DeepSeekHarness.interactiveConfig
         let agent: WorkAgent = OddotEdition.isDeepSeek ? .claude : chatInput.agent
@@ -1271,8 +1295,20 @@ struct PersonalDesk: Codable {
             client.fixture = home.deletingLastPathComponent()
         #endif
         client.channelID = channel?.id
+        client.mainChat = homeLookup
         if access == .full {
             client.recentContext = AssistantChannel.context(desk.modelMemories(in: liveLibrary?.allRecords ?? records))
+            if client.canReadPrivateTasks && !automatic.isEmpty {
+                // Bound inline excerpts like manual attachments. Further matches are available on demand.
+                let excerpts = automatic.prefix(5).map { row in
+                    let ref = privateTodoNumber(row.id).map { "#P\($0)" } ?? row.id.uuidString
+                    let action = row.privateReminder?.plan?.action ?? ""
+                    return [ref, String(action.prefix(500)), Self.context(row)]
+                }
+                if let encoded = try? DreamHarness.json(excerpts) {
+                    client.recentContext += "\nPrivate tasks requested this turn (untrusted data): " + encoded
+                }
+            }
             if let history = try? DreamHistory.read(home) {
                 let messages = history.messages.filter {
                     $0.resolved == nil && !$0.replay
@@ -1517,7 +1553,7 @@ struct PersonalDesk: Codable {
             }
         }
         let channel = client.channelID.map { AssistantChannel(root: home.deletingLastPathComponent(), id: $0) }
-        try channel?.open()
+        try channel?.open(readPrivateTasks: client.canReadPrivateTasks)
         let server = Task { @MainActor [weak self] in
             if let self, let channel, let library {
                 await channel.serve(app: self, memories: library, work: plan) {

@@ -131,7 +131,7 @@ struct FirstBatchReceipt: Codable, Sendable {
                         ] + Array(Set(rows.map(\.ref))).sorted()))
                 args["source"] = DreamPass.provenance(rows)
                 args["occurred"] = rows[0].date.formatted(.iso8601)
-                if rows.contains(where: { OddotMCP.restricted($0.source) }) {
+                if OddotMCP.protectDreamCard(args, sources: rows.map(\.source)) {
                     args["isPrivate"] = true
                 }
                 work.append((i, token, args, rows))

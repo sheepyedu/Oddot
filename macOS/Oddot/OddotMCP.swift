@@ -24,12 +24,37 @@ enum OddotMCP {
         }
     }
     static let privacy =
-        "isPrivate defaults to false, independent of memoryDomain. Keep ordinary work progress, tasks, meetings, technical plans, colleagues and partners non-private, even in personal chats or notes. Mark only friends or family, personal or sensitive matters, private conversations, explicitly confidential nonpublic facts, purely personal life or protected sources private. Work excludes private cards. The authorized audio service can read and edit them. Never save passwords or tokens. Set memoryDomain by the facts."
+        "isPrivate defaults to false, independent of memoryDomain. Keep ordinary work progress, tasks, meetings, technical plans, colleagues and partners non-private, even in personal chats or notes. For routine work tasks from messages, meetings or voice notes, summarize only the work action, set taskDomain=work and isPrivate=false explicitly. Never include private quotes or personal details. Keep existing private records private. Mark only friends or family, personal or sensitive matters, private conversations, explicitly confidential nonpublic facts, purely personal life or protected sources private. Work excludes private cards. The authorized audio service can read and edit them. Never save passwords or tokens. Set memoryDomain by the facts."
     static let guidance =
-        "isPrivate 控制访问范围，独立于 memoryDomain，默认 false。常规工作信息（项目进度、任务、会议、技术方案、一般协作）及工作上的同事与合作方均设为 false，即使来自个人对话或笔记。仅以下情况设为 true：私交朋友与家人、个人隐私（健康、财务、情感、敏感身份、私人私密谈话）、明确未公开的保密信息、纯私人生活记录，以及程序指定的受保护来源。私密卡不对 Work 开放，已获完整记忆授权的录音服务可以查询和更新。不保存密码或令牌，另按事实归属填写 memoryDomain（work、life、mixed）。人物标题只写完整姓名或已知称呼，班级、单位、身份和角色放进字段，不擅自补全未知姓名。"
+        "isPrivate 控制访问范围，独立于 memoryDomain，默认 false。常规工作信息（项目进度、任务、会议、技术方案、一般协作）及工作上的同事与合作方均设为 false，即使来自个人对话或笔记。按保存的内容判断。微信、飞书、短信、WhatsApp、录音等只是沟通渠道。像复测缺陷、核对排期、整理课程交付材料等普通工作或学习任务，提炼行动和期限，明确写 taskDomain=work、memoryDomain=work、isPrivate=false。更新普通工作卡时省略 isPrivate。不要摘录聊天原文、隐私细节、身份凭证或访问链接。保密项目、个人隐私、无法分离的敏感细节、健康或账单等受保护数据仍设为 true。不确定是否可分享时保留私密，禁止将已有私密卡改为普通。其余以下情况设为 true：私交朋友与家人、个人隐私（健康、财务、情感、敏感身份、私人私密谈话）、明确未公开的保密信息、纯私人生活记录，以及程序指定的受保护来源。私密卡不对 Work 开放，已获完整记忆授权的录音服务可以查询和更新。不保存密码或令牌，另按事实归属填写 memoryDomain（work、life、mixed）。人物标题只写完整姓名或已知称呼，班级、单位、身份和角色放进字段，不擅自补全未知姓名。"
     static func restricted(_ source: String) -> Bool {
         ["wechat", "wechat-export", "cn-bills", "ezbookkeeping", "health-phr", "cn-invoices", "social-snapshots", "state-grid"].contains(source)
     }
+    // Communication is evidence, not a sensitivity label. Only a work task
+    // with an explicit ordinary classification may use this exception. A
+    // patch cannot declassify an existing card, even if its domain changes.
+    private static let communication: Set<String> = [
+        "wechat", "wechat-export", "just-press-record", "feishu", "messages", "whatsapp",
+    ]
+    static func protectDreamCard(_ fields: Object, sources: [String], existing: MemoryRecord? = nil,
+                                 deepSeekIntake: Bool = false) -> Bool {
+        if fields["isPrivate"] as? Bool == true { return true }
+        let category = existing?.category.rawValue ?? fields["category"] as? String
+        let flagged = sources.filter { restricted($0) || (deepSeekIntake && personalSources.contains($0)) }
+        guard !flagged.isEmpty else { return false }
+        if deepSeekIntake && category == "knowledge" && fields["isPrivate"] as? Bool == false {
+            return flagged.contains(where: restricted)
+        }
+        guard category == "tasks", flagged.allSatisfy(communication.contains),
+              !sources.contains(where: { personalSources.contains($0) && !communication.contains($0) })
+        else { return true }
+        let domains = [fields["taskDomain"] as? String, fields["memoryDomain"] as? String,
+                       existing?.taskDomain, existing?.memoryDomain].compactMap { $0 }
+        guard !domains.isEmpty, domains.allSatisfy({ $0 == "work" }) else { return true }
+        if let existing { return existing.isPrivate }
+        return fields["isPrivate"] as? Bool != false
+    }
+
     static let writes = ["memory_create", "memory_update", "todo_create", "todo_update"]
     static let id: Object = ["type": "string", "minLength": 1, "description": "Use the ID returned by this session."]
     static let evidence: Object = [
@@ -662,7 +687,7 @@ struct DreamActions {
                             throw Reject("body: Repeats prose already staged on \(label). Keep one canonical home per topic.")
                         }
                     }
-                    // Auto-default omitted isPrivate to true when citing personal/restricted sources (zero leak, zero reject!).
+                    // Use the same work-task exception as first import and incremental writes.
                     var citedSources = Set<String>()
                     for row in corpus where row.collection == "event" && (evidence.contains(row.id) || (row.ref.map(evidence.contains) ?? false)) {
                         if let src = row.source { citedSources.insert(src) }
@@ -673,14 +698,9 @@ struct DreamActions {
                     for ev in evidence {
                         if let hash = ev.firstIndex(of: "#") { citedSources.insert(String(ev[..<hash])) }
                     }
-                    if citedSources.contains(where: { OddotMCP.personalSources.contains($0) }) {
-                        if mutableArgs["isPrivate"] == nil {
-                            mutableArgs["isPrivate"] = true
-                            value["isPrivate"] = true
-                        } else if (mutableArgs["isPrivate"] as? Bool) == false && cat != "knowledge" {
-                            mutableArgs["isPrivate"] = true
-                            value["isPrivate"] = true
-                        }
+                    if OddotMCP.protectDreamCard(value, sources: Array(citedSources), deepSeekIntake: true) {
+                        mutableArgs["isPrivate"] = true
+                        value["isPrivate"] = true
                     }
                 }
             }

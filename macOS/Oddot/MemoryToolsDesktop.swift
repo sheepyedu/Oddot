@@ -22,6 +22,12 @@ extension MemoryTools {
         let body: String
     }
 
+    func privateTaskNumbers(_ records: [MemoryRecord]) throws -> [UUID: Int] {
+        guard canReadPrivateTasks else { return [:] }
+        let ids = records.filter { $0.category == .tasks && $0.isPrivate && !$0.isFrozen }.map(\.id)
+        return try TaskSync.reservedPrivateNumbers(ids, file: root.appendingPathComponent("memory/.local-todos/numbers-v1.json"))
+    }
+
     var desktopKinds: [String] {
         ["todos", "results"] + (includePrivate ? ["notes", "review", "guide"] : [])
     }
@@ -61,20 +67,37 @@ extension MemoryTools {
                 match(page.body, date: page.generated, attributes: ["day": date, "generated_by_ai": true])
                 if rows.count > args.limit { break }
             }
-        } else if let desk = try load("desktop/desk-v1.json", as: Desktop.self) {
+        } else {
+            let desk = try load("desktop/desk-v1.json", as: Desktop.self)
+                ?? Desktop(todos: [], todoNumbers: nil, taskPairs: nil, notes: [:], tracking: nil)
             switch kind {
             case "todos":
                 let references = TodoReference(args.query)
-                // Private reminders have no model-facing projection, even
-                // when the caller may read private memories by other means.
-                guard references.privateNumbers.isEmpty else { return args.page([]) }
+                guard canReadPrivateTasks || references.privateNumbers.isEmpty else { return args.page([]) }
                 guard !DreamTransaction.hasPending(home: root.appendingPathComponent("desktop")) else { throw Issue.unavailable }
                 let records = try load("memory/library-v1.json", as: [MemoryRecord].self) ?? []
                 var snapshot = PersonalDesk(todos: desk.todos, todoNumbers: desk.todoNumbers, taskPairs: desk.taskPairs)
                 snapshot.assignTodoNumbers()
-                let matches = snapshot.chatTodos(in: records).filter { item in
+                var matches = snapshot.chatTodos(in: records).filter { item in
                     references.isEmpty ? args.matches(item.text) : references.matches(item, in: snapshot)
                 }
+                var numbers = [UUID: Int]()
+                if canReadPrivateTasks {
+                    guard Set(records.map(\.id)).count == records.count,
+                          Set(desk.todos.map(\.id)).count == desk.todos.count else { throw Issue.unavailable }
+                    numbers = try privateTaskNumbers(records)
+                    let now = Date()
+                    for done in [false, true] {
+                        let visible = TaskSync.visible(records, snapshot, at: now, finished: done)
+                        matches += visible.filter { item in
+                            guard item.privateTaskID == item.id else { return false }
+                            if references.isEmpty { return args.matches(item.text) || args.matches(item.displayAction) }
+                            return references.ids.contains(item.id)
+                                || numbers[item.id].map(references.privateNumbers.contains) == true
+                        }
+                    }
+                }
+                guard !DreamTransaction.hasPending(home: root.appendingPathComponent("desktop")) else { throw Issue.unavailable }
                 for todo in matches.sorted(by: {
                     $0.created == $1.created ? $0.id.uuidString < $1.id.uuidString : $0.created > $1.created
                 }) {
@@ -84,13 +107,20 @@ extension MemoryTools {
                     var attrs: Object = [
                         "id": todo.id.uuidString, "priority": todo.priority, "done": todo.finished != nil,
                     ]
-                    attrs["reference"] = snapshot.todoReference(todo)
+                    if todo.privateTaskID != nil {
+                        attrs["reference"] = numbers[todo.id].map { "#P\($0)" }
+                        attrs["private"] = true
+                    } else {
+                        attrs["reference"] = snapshot.todoReference(todo)
+                    }
                     if todo.actionGroup != nil { attrs["grouped"] = true }
                     attrs["taskDomain"] = todo.taskDomain
-                    if includePrivate { attrs["revision"] = AssistantEdits.revision(todo) }
+                    if includePrivate && todo.privateTaskID == nil { attrs["revision"] = AssistantEdits.revision(todo) }
                     if let date = todo.finished { attrs["finished"] = Self.iso(date) }
                     if let date = todo.due { attrs["due"] = Self.iso(date) }
-                    match(todo.text, date: todo.created, attributes: attrs, exact: true)
+                    let text = todo.privateTaskID != nil && todo.text != todo.displayAction
+                        ? todo.text + "\n" + todo.displayAction : todo.text
+                    match(text, date: todo.created, attributes: attrs, exact: true)
                     if rows.count > args.limit { break }
                 }
             case "notes":

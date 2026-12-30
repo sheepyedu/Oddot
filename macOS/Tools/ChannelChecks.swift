@@ -12,11 +12,17 @@ enum ChannelChecks {
         let input = Pipe(), output = Pipe()
         var sequence = 0
 
-        init(root: URL, channel: UUID?, full: Bool) throws {
+        init(root: URL, channel: UUID?, full: Bool, mainChat: Bool = false) throws {
             process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-            var flags = ["--memory-mcp", "--memory-root=" + root.path]
+            // Test homes may use /tmp or /var aliases. Pass the physical fixture
+            // directory to the child so the real no-symlink ledger check applies.
+            guard let path = realpath(root.path, nil) else { throw Failure(reason: "Missing MCP fixture") }
+            defer { free(path) }
+            let fixtureRoot = mainChat ? String(cString: path) : root.path
+            var flags = ["--memory-mcp", "--memory-root=" + fixtureRoot]
             if let channel { flags.append("--assistant-channel=" + channel.uuidString) }
             if full { flags.append("--include-private") }
+            if mainChat { flags.append("--home-private-tasks") }
             process.arguments = flags
             process.standardInput = input
             process.standardOutput = output
@@ -72,9 +78,12 @@ enum ChannelChecks {
         func call(_ name: String, _ args: Object, error: String? = nil) async throws -> Object {
             let response = try await rpc("tools/call", ["name": name, "arguments": args])
             guard let content = response["content"] as? [Object], let text = content.first?["text"] as? String,
-                let body = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object,
-                body["error"] as? String == error, response["isError"] as? Bool == (error != nil)
-            else { throw Failure(reason: "Unexpected tool response for " + name + ": " + String(describing: response)) }
+                let body = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object
+            else { throw Failure(reason: "Malformed response for " + name) }
+            let received = body["error"] as? String
+            guard received == error, response["isError"] as? Bool == (error != nil) else {
+                throw Failure(reason: "\(name) RPC \(sequence) expected \(error ?? "success"), received \(received ?? "success")")
+            }
             return body
         }
     }
@@ -247,7 +256,22 @@ enum ChannelChecks {
         }
         let blocked = try await client.call("memory_search", ["query": "PRIVATE_MCP"])
         precondition((blocked["items"] as? [Object])?.isEmpty == true && memories.allRecords == resultBefore)
-        print("PASS full Home MCP private task/alias read, update and creation denials, padded UUID and #N edits")
+        let mainTurn = AssistantChannel(root: base, id: UUID())
+        try mainTurn.open(readPrivateTasks: true)
+        let mainServer = Task { await mainTurn.serve(app: app, memories: memories) { true } }
+        defer { mainServer.cancel(); mainTurn.close() }
+        let home = try Client(root: base, channel: mainTurn.id, full: true, mainChat: true)
+        defer { home.stop() }
+        let privateRead = try await home.call("memory_get", ["id": local.id.uuidString])
+        precondition((privateRead["text"] as? String)?.contains("PRIVATE_MCP_BODY") == true && privateRead["revision"] == nil)
+        let privateLookup = try await home.call("desktop_search", ["kind": "todos", "query": local.title])
+        precondition((privateLookup["items"] as? [Object])?.first?["private"] as? Bool == true)
+        try await home.call("memory_get", ["id": alias.uuidString], error: "not_found")
+        try await home.call("memory_update", ["id": local.id.uuidString, "expectedRevision": AssistantEdits.revision(local), "state": 4], error: "protected_record")
+        precondition(memories.allRecords == resultBefore)
+        mainTurn.close()
+        try await home.call("memory_get", ["id": local.id.uuidString], error: "not_found")
+        print("PASS main chat MCP reads private tasks without enabling private edits, aliases or other clients")
 
         let name = "样例文件.md"
         let fixture = files.appendingPathComponent(name)

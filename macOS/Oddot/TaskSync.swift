@@ -319,6 +319,13 @@ struct TodoReference {
 }
 
 enum TaskSync {
+    /// Resolve existing local numbers without assigning any or changing the ledger.
+    static func reservedPrivateNumbers(_ ids: [UUID], file: URL) throws -> [UUID: Int] {
+        guard !ids.isEmpty else { return [:] }
+        var ledger = PrivateTodoLedger()
+        return try ledger.resolve(ids, file: file, writable: false)
+    }
+
     static func actionKey(_ value:String) -> String {
         let words = value.precomposedStringWithCompatibilityMapping.lowercased()
             .split(whereSeparator:\.isWhitespace).joined(separator:" ")

@@ -222,6 +222,13 @@ struct MemoryView: View {
                 MemoryPage(topic: topic, sample: $sample).id(topic).transition(.opacity)
             }
         }
+        // Present once on the shared host, including when two visual boards are mounted.
+        .sheet(item: $app.searchMemory) { row in
+            MemoryDetail(initial: row, preview: false)
+                #if ODDOT_TODO_WINDOW_TEST
+                .windowTarget("searchDetail", value: row.id.uuidString)
+                #endif
+        }
         .onChange(of: active) { _, shown in
             if !shown { sample = false }
         }
@@ -452,6 +459,11 @@ private struct MemoryPage: View {
                 if !search.isEmpty || stateFilter != nil || showPrivate || refinement.active { clearFilters() }
                 if compactTopic { compactTopic = false }
             }
+        }
+        .onChange(of: app.searchMemory?.id, initial: true) { _, id in
+            guard id != nil, foreground, category == app.searchMemory?.category else { return }
+            preview = false
+            clearFilters()
         }
         .onChange(of: preview) { _, _ in clearFilters() }
         .sheet(item: $create) { item in

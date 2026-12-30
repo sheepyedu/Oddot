@@ -21,7 +21,7 @@ struct TodoChatChange: Equatable {
 extension TodoPlanner {
     private func localHint(_ app: OddotStore, query: String) -> String? {
         guard app.hasPrivateTodoReference(query) else { return nil }
-        return app.t("私密待办编号仅在本机使用。请按 ⌘K 搜索查看。", "Private to-do numbers are local. Press ⌘K to look them up.")
+        return app.t("请在完全访问的主聊天中查询私密待办，或按 ⌘F 在本机查看。", "Ask about private tasks in the main chat with Full access, or press ⌘F to find them locally.")
     }
 
     private func chatTodos(_ app: OddotStore) -> [JournalTodo] {

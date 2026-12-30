@@ -290,7 +290,7 @@ private struct TodoWorkspace: View {
         let toggleHint = item.proposedCompletion == nil
             ? app.t("切换完成状态", "Toggle completion") : app.t("确认已完成", "Confirm completion")
         let expand = app.t("展开待办", "Inspect to-do")
-        let preview = app.t("预览 Work 草稿", "Preview Work draft")
+        let attach = app.t("添加到主聊天草稿", "Add to main chat draft")
         return HStack(spacing: 8) {
             Button {
                 guard !app.memoryReadOnly, var updated = live(item) else { return }
@@ -311,21 +311,21 @@ private struct TodoWorkspace: View {
                 .help(toggleHint).accessibilityLabel(toggleHint + " · " + info.title)
             TodoSourceButton(inspection: info) { inspect(.sources) }
             TodoRowSummary(inspection: info, inspect: inspect)
-            Button { inspect(.work) } label: {
+            Button { chat(item) } label: {
                 if app.visualStyle == .flow {
                     Image(systemName: "paperplane.fill").font(.system(size: 14)).foregroundStyle(.blue)
                         .frame(width: 29, height: 29).background(.blue.opacity(0.10), in: Circle())
                 } else { DispatchPlane() }
             }.buttonStyle(.plain)
                 #if ODDOT_TODO_WINDOW_TEST
-                .windowTarget("workPreview")
+                .windowTarget("todoChatPlane")
                 #endif
-                .accessibilityIdentifier("todo.work.preview." + item.id.uuidString)
-                .accessibilityLabel(preview).help(preview)
+                .disabled(!info.allowsChat(app))
+                .accessibilityIdentifier("todo.chat.attach." + item.id.uuidString)
+                .accessibilityLabel(attach).help(info.chatHint(app))
             Menu {
                 Button(app.t("编辑", "Edit"), systemImage: "pencil") { edit(item) }.disabled(app.memoryReadOnly)
-                Button(app.t("添加到奇异点聊天", "Add to Oddot chat"), systemImage: "bubble.left") { chat(item) }
-                    .disabled(!info.allowsChat(app))
+                Button(app.t("预览 Work 草稿", "Preview Work draft"), systemImage: "doc.text") { inspect(.work) }
                 Button(app.t("在任务中查看", "Open in Tasks"), systemImage: "square.stack.3d.up") {
                     guard live(item) != nil else { return }
                     app.syncTasks()
@@ -387,8 +387,8 @@ private struct TodoCornerMark: View {
     let localOnly: Bool
 
     private var label: String {
-        if important && localOnly { return app.t("重要 · 仅限本机", "Important · Local only") }
-        return important ? app.t("重要", "Important") : app.t("仅限本机", "Local only")
+        if important && localOnly { return app.t("重要 · 不可转交 Work", "Important · Unavailable to Work") }
+        return important ? app.t("重要", "Important") : app.t("不可转交 Work", "Unavailable to Work")
     }
 
     private func band(_ start: CGFloat, _ end: CGFloat) -> Path {
@@ -820,10 +820,10 @@ private struct TodoGuideHelp: View {
             }
             Label {
                 Text(style == .flow
-                     ? app.t("小锁表示仅限本机。私密编号（如 #P1）只用于本机搜索（⌘K）。",
-                             "A lock means local only. Use private numbers like #P1 only in local search (⌘K).")
-                     : app.t("青蓝双线表示仅限本机。私密编号（如 #P1）只用于本机搜索（⌘K）。",
-                             "Twin blue lines mean local only. Use private numbers like #P1 only in local search (⌘K)."))
+                     ? app.t("小锁表示不可转交 Work。主聊天开启完全访问后，可直接查询私密待办（如 #P1）。",
+                             "A lock means no Work handoff. With Full access, ask about private tasks like #P1 in the main chat.")
+                     : app.t("青蓝双线表示不可转交 Work。主聊天开启完全访问后，可直接查询私密待办（如 #P1）。",
+                             "Twin blue lines mean no Work handoff. With Full access, ask about private tasks like #P1 in the main chat."))
             } icon: {
                 TodoCornerMark(important: false, localOnly: true).accessibilityHidden(true)
             }
@@ -831,7 +831,8 @@ private struct TodoGuideHelp: View {
                         "Click a regular number to copy it, then ask “When is to-do #12 due?” Numbers stay the same after sorting or completion."),
                   systemImage: "number")
             Label(app.t("点击待办或高亮项，在右侧核对任务、时间和关联。","Select a row or a highlight to inspect the task, dates and links."),systemImage:"sidebar.right")
-            Label(app.t("纸飞机可预览 Work 草稿。要添加到奇异点聊天，请选更多操作。","The paper plane previews a Work draft. Use More to add the task to Oddot chat."),systemImage:"paperplane")
+            Label(app.t("点纸飞机将待办附加到主聊天草稿，确认后再发送。要预览 Work 草稿，请点「更多操作」。",
+                        "The paper plane attaches the to-do to your main chat draft. Review it before sending. Use More to preview a Work draft."), systemImage: "paperplane")
             Label(app.t("点击奇异点图标可查看来源和隐私状态，角标表示更多依据。","Select the Oddot icon to check sources and privacy. The badge counts additional references."),systemImage:"doc.text.magnifyingglass")
             Label(app.t("点「自动归档」查看奇异点建议完成的工作，确认后会同步更新任务和待办。","Open Auto-archive to review suggestions. Confirmation updates linked tasks and to-dos."),systemImage:"checkmark.seal")
             Label(app.t("可逐条确认或点「全部确认完成」。还在做的事请选「仍需跟进」。","Confirm individually or choose Confirm all. Use Keep open for work in progress."),systemImage:"info.circle")

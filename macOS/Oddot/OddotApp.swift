@@ -152,7 +152,7 @@ private struct DesktopUI: App {
                     app.composing = true
                 }.keyboardShortcut("l", modifiers: .command)
                     .disabled(app.section != .oddot || app.mode != .chat || app.activeChat != nil || app.composing)
-                Button(app.t("搜索", "Search")) { app.showSearch = true }.keyboardShortcut("k")
+                Button(app.t("搜索", "Search")) { app.showSearch = true }.keyboardShortcut("f", modifiers: .command)
                 Button(app.t("显示或隐藏侧边栏", "Toggle sidebar")) { app.collapsed.toggle() }.keyboardShortcut(
                     "s", modifiers: [.command, .control])
                 Button(app.t("编辑侧边栏…", "Edit sidebar…")) { app.editSidebar = true }
