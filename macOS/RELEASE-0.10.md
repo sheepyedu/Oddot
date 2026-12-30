@@ -1,6 +1,6 @@
 # Oddot for Mac 0.10（构建 4）
 
-从旧版首次升级，请先看[迁移和签名清单](../docs/UPGRADE.zh-CN.md)。本版使用新的应用标识和资料目录。Mac 负责保存资料、处理对话和执行 Work。手机网关和奇异点 Pulse 手表同步可以分别启用。
+从 Jarvis 首次迁移，请先看[迁移和签名清单](../docs/UPGRADE.zh-CN.md)。Mac 负责保存资料、处理对话和执行 Work。手机网关和奇异点 Pulse 手表同步可以分别启用。
 
 两版均通过 Apple 公证。此次修复了更新后重启时日历和辅助功能显示未授权的问题，并修复已有 Work 历史时升级恢复可能失败的问题。两版分开存放资料并验证各自的更新。
 
@@ -48,11 +48,11 @@
 
 ## English quick start
 
-[Download Oddot for Mac](https://syhy.work/oddot/en.html). Both editions start at build 1. If you have a higher-numbered test build, replace the matching app manually once. Keep its name and data folder. Future updates use separate channels.
+[Download Oddot 0.10 for Mac (build 4)](https://github.com/sheepyedu/Oddot/releases/tag/v0.10). Both packages are signed with Developer ID and notarized by Apple. Keep the original app name, location and data folder when updating. macOS may ask you to confirm permissions if your previous build was ad hoc signed.
 
 Open **Connectors → Import connectors** for the Oddot catalog. The legacy catalog has retired. A definition contains setup instructions and configuration. Authorize each service separately. If a previous unsigned definition no longer matches the current digest, download the new definition and review the scope before syncing.
 
-On an Apple silicon Mac running macOS 26 or later, run the matching checksum command above. Quit the existing app and extract each ZIP into a different folder. Both contain `Oddot.app`. To install both, rename one in Finder (for example, `Oddot Work.app`) before moving them to `~/Applications`. The apps are ad hoc signed and have no Apple notarization.
+On an Apple silicon Mac running macOS 26 or later, run the matching checksum command above. Quit the existing app and extract each ZIP into a different folder. Both contain `Oddot.app`. To install both, rename the DeepSeek app to `Oddot DeepSeek.app` in Finder before moving them to `~/Applications`. Open Settings → General → System permissions to check access after updating.
 
 For `codex`, install the Codex CLI and sign in. For `deepseek`, install the Claude Code CLI and open **Settings → Model & API**. Add or import a profile, verify the endpoint and protocol, test the connection and activate the profile. Home uses the model selected here. Work can switch separately. See [build and model setup](../README.md#build-from-source) for both source builds.
 

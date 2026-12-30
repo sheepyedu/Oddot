@@ -238,7 +238,7 @@ If you already use Oddot, save your drafts, let work and sync finish, pause sche
 2. **Set up Home.** [Choose the Home model](#choose-the-home-model) and send a short message without personal data to verify the connection. If you restored an existing profile, check your memories, chats and Work history before re-enabling permissions, schedules and device pairings.
 3. **Start Dreaming.** Add and sync a familiar source in **Connectors → Available**. Review the records. The first pass requires **Full access** in Home and can send excerpts to your chosen model. Confirm the sources when you’re ready.
 
-To keep both configurations, extract the archives into separate folders. Both contain `Oddot.app`. Rename one in Finder (for example, `Oddot Work.app`) before moving them into `~/Applications`. Keep the `.app` extension and decline any prompt to replace the other app. Each configuration has its own data and permissions. Copies of the same configuration share a profile.
+To keep both configurations, extract the archives into separate folders. Both contain `Oddot.app`. Rename the DeepSeek app to `Oddot DeepSeek.app` in Finder before moving them into `~/Applications`. Keep the `.app` extension and decline any prompt to replace the other app. Each configuration has its own data and permissions. Copies of the same configuration share a profile.
 
 ### Choose the Home model
 
