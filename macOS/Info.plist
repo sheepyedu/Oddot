@@ -10,6 +10,94 @@
 <key>NSHighResolutionCapable</key><true/>
 <key>NSDocumentsFolderUsageDescription</key><string>Oddot needs access to the documents and work folders you select.</string>
 <key>NSDesktopFolderUsageDescription</key><string>Oddot needs access to the files and work folders you select on your desktop.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Oddot reads files you explicitly choose or scan from your Downloads folder for local connectors.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Oddot connects to local or LAN services and self-hosted MCP bridges that you explicitly configure.</string>
+<key>NSContactsUsageDescription</key><string>Oddot reads contacts you explicitly authorize for installed connectors. No contacts are modified.</string>
 <key>NSMicrophoneUsageDescription</key><string>Oddot uses your microphone for real-time voice conversations in Home chat.</string>
+<key>CFBundleURLTypes</key>
+<array>
+	<dict>
+		<key>CFBundleURLName</key>
+		<string>local.oddot.url</string>
+		<key>CFBundleURLSchemes</key>
+		<array>
+			<string>oddot</string>
+		</array>
+	</dict>
+</array>
+<key>CFBundleDocumentTypes</key>
+<array>
+	<dict>
+		<key>CFBundleTypeName</key>
+		<string>Oddot Connector Package</string>
+		<key>CFBundleTypeRole</key>
+		<string>Viewer</string>
+		<key>LSHandlerRank</key>
+		<string>Owner</string>
+		<key>LSItemContentTypes</key>
+		<array>
+			<string>local.oddot.connector-package</string>
+		</array>
+	</dict>
+	<dict>
+		<key>CFBundleTypeName</key>
+		<string>MCP Bundle</string>
+		<key>CFBundleTypeRole</key>
+		<string>Viewer</string>
+		<key>LSHandlerRank</key>
+		<string>Alternate</string>
+		<key>LSItemContentTypes</key>
+		<array>
+			<string>ai.anthropic.mcpb</string>
+		</array>
+	</dict>
+</array>
+<key>UTExportedTypeDeclarations</key>
+<array>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>local.oddot.connector-package</string>
+		<key>UTTypeDescription</key>
+		<string>Oddot Connector Package</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.zip-archive</string>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+				<string>oddotpkg</string>
+			</array>
+			<key>public.mime-type</key>
+			<array>
+				<string>application/vnd.oddot.connector+zip</string>
+			</array>
+		</dict>
+	</dict>
+</array>
+<key>UTImportedTypeDeclarations</key>
+<array>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>ai.anthropic.mcpb</string>
+		<key>UTTypeDescription</key>
+		<string>MCP Bundle</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.zip-archive</string>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+				<string>mcpb</string>
+				<string>dxt</string>
+			</array>
+		</dict>
+	</dict>
+</array>
 </dict>
 </plist>

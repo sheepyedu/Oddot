@@ -360,7 +360,7 @@ struct ExtraSource:Identifiable,Sendable {
     func installed(_ root:URL)->Bool {
         if !thirdParty {return true}
         guard let data=try? LocalConnector.read(file(root,"definition.json"),max:262144) else{return false}
-        if ExchangePackage.digest(data)==sourceDigests[id] {return true}
+        if ExchangePackage.trusted(data, for:self, signature:nil) {return true}
         if let sigBytes=try? LocalConnector.read(file(root,"definition.sig"),max:1024),
            let sig=String(data:sigBytes,encoding:.utf8) {
             // A local install belongs to its original schema even after the user switches catalogs.

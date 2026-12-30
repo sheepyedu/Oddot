@@ -63,6 +63,15 @@ struct DreamLiveStatus: Equatable, Sendable {
 }
 
 enum DreamSchedulerPolicy {
+    static let forecastSources: Set<String> = ["apple-weather", "caiyun-weather", "qweather"]
+
+    // A forecast is a replaceable state. Search and reviews can still look it up.
+    static func holdForDaily(_ due: Date, now: Date, calendar: Calendar = .current) -> Bool {
+        guard calendar.isDate(due, inSameDayAs: now),
+            let daily = calendar.date(bySettingHour: 21, minute: 30, second: 0, of: now) else { return false }
+        return due >= daily.addingTimeInterval(-1800) && due < daily && now < daily
+    }
+
     static let longOfflineThreshold: TimeInterval = 48 * 3600
     static let backgroundMinInterval: TimeInterval = 3 * 3600
     static let backgroundMaxPer24h = 4

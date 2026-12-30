@@ -32,6 +32,7 @@ extension View {
 @main @MainActor enum TodoWindowChecks {
     enum Failure: Error { case failed(String) }
     static let title = "Synthetic task · 42"
+    static var edge = 0
 
     // Mount the real desk and editor without starting account discovery, sync
     // or notification services. Supply a fixture title in place of typing.
@@ -146,7 +147,15 @@ extension View {
         try beforeClick()
         guard let button = target(id, window.contentView), button.window === window else { throw Failure.failed(id) }
         let top = button.isFlipped ? button.bounds.minY + 8 : button.bounds.maxY - 8
-        let point = CGPoint(x: trackMouse || firstWord ? 8 : button.bounds.midX, y: firstWord ? top : button.bounds.midY)
+        var point = CGPoint(x: trackMouse || firstWord ? 8 : button.bounds.midX, y: firstWord ? top : button.bounds.midY)
+        if id == "toggle" {
+            guard button.bounds.width >= 44, button.bounds.height >= 44 else { throw Failure.failed("checkbox hit area below 44pt") }
+            let offsets: [(CGFloat, CGFloat)] = [(-18,0),(18,0),(0,18),(0,-18),(-16,16),(16,-16)]
+            let offset = offsets[edge % offsets.count]
+            point.x += offset.0
+            point.y += offset.1
+            edge += 1
+        }
         try sendClick(id, at: button.convert(point, to: nil), in: window, trackMouse: trackMouse)
     }
 
@@ -519,7 +528,7 @@ extension View {
     private static func checkCheckboxes(_ home: URL) async throws {
         let desktop = home.appendingPathComponent("desktop")
         let folder = home.appendingPathComponent("memory")
-        OddotStyle.stored = .flow
+        OddotStyle.stored = CommandLine.arguments[1] == "checkbox-aizuri" ? .aizuri : .flow
         let app = OddotStore(dataFolder: desktop)
         let memory = MemoryStore(folder: folder)
         app.assistantLibrary = memory
@@ -724,8 +733,8 @@ extension View {
 
     static func run(_ phase: String, _ home: URL) async throws {
         if phase == "create" { try await searchHits(home.appendingPathComponent("search-test")) }
-        if phase == "checkbox" {
-            try await checkCheckboxes(home.appendingPathComponent("checkbox"))
+        if phase == "checkbox" || phase == "checkbox-aizuri" {
+            try await checkCheckboxes(home.appendingPathComponent(phase))
             return
         }
         let desktop = home.appendingPathComponent("desktop")

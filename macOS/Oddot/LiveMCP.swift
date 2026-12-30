@@ -264,6 +264,11 @@ enum LiveMCP {
         let allowsDynamicLocalEndpoint: Bool
         let defaultLocalPath: String?
         let localActionSecretRequired: Bool?
+        let stdioConnectorSlug: String?
+        let openConnectorSlug: String?
+        let openConnectorAllowedDomains: [String]
+        let preferLegacySSE: Bool
+        let openConnectorWriteToolsAllowed: Bool
 
         init(
             id: String,
@@ -279,7 +284,12 @@ enum LiveMCP {
             localTools: [ToolRecord],
             allowsDynamicLocalEndpoint: Bool = false,
             defaultLocalPath: String? = nil,
-            localActionSecretRequired: Bool? = nil
+            localActionSecretRequired: Bool? = nil,
+            stdioConnectorSlug: String? = nil,
+            openConnectorSlug: String? = nil,
+            openConnectorAllowedDomains: [String] = [],
+            preferLegacySSE: Bool = false,
+            openConnectorWriteToolsAllowed: Bool = true
         ) {
             self.id = id
             self.zhName = zhName
@@ -295,12 +305,31 @@ enum LiveMCP {
             self.allowsDynamicLocalEndpoint = allowsDynamicLocalEndpoint
             self.defaultLocalPath = defaultLocalPath
             self.localActionSecretRequired = localActionSecretRequired
+            self.stdioConnectorSlug = stdioConnectorSlug
+            self.openConnectorSlug = openConnectorSlug
+            self.openConnectorAllowedDomains = openConnectorAllowedDomains
+            self.preferLegacySSE = preferLegacySSE
+            self.openConnectorWriteToolsAllowed = openConnectorWriteToolsAllowed
         }
 
         var isLocalOnly: Bool { endpoint == nil && !allowsDynamicLocalEndpoint && localPythonAction != nil }
+        var isStdioMCP: Bool { stdioConnectorSlug != nil }
         var expectedHost: String? { endpoint?.host?.lowercased() }
         var signedEndpoints: [URL] { (endpoint.map { [$0] } ?? []) + alternateEndpoints }
-        var allowedHosts: [String] { signedEndpoints.compactMap { $0.host?.lowercased() } }
+        var allowedHosts: [String] {
+            signedEndpoints.compactMap { $0.host?.lowercased() } + openConnectorAllowedDomains.map { $0.lowercased() }
+        }
+
+        func matchesAllowedHost(_ host: String) -> Bool {
+            let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if signedEndpoints.compactMap({ $0.host?.lowercased() }).contains(normalized) {
+                return true
+            }
+            if !openConnectorAllowedDomains.isEmpty {
+                return OpenConnector.hostMatchesAllowlist(normalized, allowlist: openConnectorAllowedDomains)
+            }
+            return false
+        }
 
         var localActionRequiresSecret: Bool {
             if let explicit = localActionSecretRequired { return explicit }
@@ -1185,6 +1214,133 @@ enum LiveMCP {
 
     static func provider(_ id: String) -> Provider? { providersByID[id] }
 
+    static func dynamicProvider(for connector: OpenConnector) -> Provider? {
+        let rt = connector.manifest.runtime
+        let ttl = TimeInterval(max(0, rt.cacheTTLS ?? 60))
+        var mappedDefaults = [String: [String: JSONValue]]()
+        if let rawDefaults = rt.defaultArgs {
+            for (toolName, val) in rawDefaults {
+                if let obj = val.objectValue {
+                    mappedDefaults[toolName] = obj
+                }
+            }
+        }
+        switch rt.type {
+        case .remoteMCP:
+            let auth: Provider.AuthMode
+            if let nestedAuth = rt.auth {
+                switch nestedAuth.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "none":
+                    auth = .none
+                case "bearer", "oauth2":
+                    auth = .bearerHeader
+                case "header":
+                    auth = .rawHeader(nestedAuth.headerName ?? "Authorization")
+                case "query":
+                    auth = .queryParam(nestedAuth.queryParam ?? "key")
+                default:
+                    let hasSecret = connector.manifest.userConfig.contains { $0.sensitive || $0.type == .secret }
+                    auth = hasSecret ? .optionalBearerHeader : .none
+                }
+            } else {
+                switch (rt.authMode ?? "").lowercased() {
+                case "bearer", "oauth2": auth = .bearerHeader
+                case "optional_bearer": auth = .optionalBearerHeader
+                case "header", "raw_header": auth = .rawHeader(rt.authHeader ?? "Authorization")
+                case "query", "query_param": auth = .queryParam(rt.authQueryParam ?? "key")
+                case "api_key_or_bearer": auth = .apiKeyOrBearer(rt.authHeader ?? "X-API-Key")
+                case "none": auth = .none
+                default:
+                    let hasSecret = connector.manifest.userConfig.contains { $0.sensitive || $0.type == .secret }
+                    auth = hasSecret ? .optionalBearerHeader : .none
+                }
+            }
+            let endpoint = rt.url.flatMap(URL.init(string:))
+            let preferSSE = rt.transport?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "sse"
+            return Provider(
+                id: connector.id,
+                zhName: connector.manifest.nameZh,
+                enName: connector.manifest.nameEn,
+                endpoint: endpoint,
+                auth: auth,
+                disableSampling: rt.disableSampling ?? false,
+                cacheTTL: ttl,
+                defaultArgs: mappedDefaults,
+                localPythonAction: nil,
+                localTools: [],
+                allowsDynamicLocalEndpoint: connector.manifest.permissions.localNetwork,
+                defaultLocalPath: rt.defaultLocalPath ?? "/mcp",
+                openConnectorSlug: connector.slug,
+                openConnectorAllowedDomains: connector.manifest.permissions.networkDomains,
+                preferLegacySSE: preferSSE,
+                openConnectorWriteToolsAllowed: connector.manifest.permissions.writeTools
+            )
+        case .stdioMCP:
+            guard connector.manifest.permissions.processExec else { return nil }
+            return Provider(
+                id: connector.id,
+                zhName: connector.manifest.nameZh,
+                enName: connector.manifest.nameEn,
+                endpoint: nil,
+                auth: .none,
+                disableSampling: rt.disableSampling ?? false,
+                cacheTTL: ttl,
+                defaultArgs: mappedDefaults,
+                localPythonAction: nil,
+                localTools: [],
+                stdioConnectorSlug: connector.slug,
+                openConnectorSlug: connector.slug,
+                openConnectorWriteToolsAllowed: connector.manifest.permissions.writeTools
+            )
+        case .declarative, .syncCommand:
+            return nil
+        }
+    }
+
+    static func dynamicProviders(root: URL) -> [Provider] {
+        // Fail closed if timing-v1.json exists and fails to decode!
+        let rules: [String: ConnectorTiming]
+        do {
+            rules = try ConnectorTiming.load(root)
+        } catch {
+            return []
+        }
+        let fm = FileManager.default
+        let base = OpenConnector.baseFolder(root: root)
+        guard (try? base.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+            return []
+        }
+        return OpenConnector.list(root: root).compactMap { connector in
+            guard rules[connector.id]?.enabled != false else { return nil }
+            let dir = OpenConnector.folder(root: root, slug: connector.slug)
+            guard (try? dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+                return nil
+            }
+            let paused = dir.appendingPathComponent("paused")
+            guard !fm.fileExists(atPath: paused.path) else { return nil }
+            return dynamicProvider(for: connector)
+        }
+    }
+
+    static func allProviderIDs(root: URL) -> Set<String> {
+        providerIDs.union(dynamicProviders(root: root).map(\.id))
+    }
+
+    static func resolveProvider(_ id: String, root: URL) -> Provider? {
+        if let builtIn = providersByID[id] { return builtIn }
+        return dynamicProviders(root: root).first { $0.id == id }
+    }
+
+    private static func connectorRelativeDirectory(for connector: String) -> String? {
+        if let slug = OpenConnector.slug(fromRuntimeID: connector) {
+            return OpenConnector.storageFolder + "/" + slug
+        }
+        guard connector.range(of: #"^[a-z0-9][a-z0-9-]{0,63}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        return connector
+    }
+
     // MARK: - Errors
 
     enum LiveError: Error, Sendable, Equatable {
@@ -1645,6 +1801,7 @@ enum LiveMCP {
         "metadata.goog",
         "instance-data",
         "instance-data.ec2.internal",
+        "metadata.azure.com",
         "metadata.azure.internal",
         "metadata.tencentyun.com",
         "metadata.aliyun.com",
@@ -1708,7 +1865,7 @@ enum LiveMCP {
     private static func isBlockedIPv4(_ ip: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
         if ip.0 == 0 { return true }
         if ip.0 == 169 && ip.1 == 254 { return true }
-        if ip.0 == 100 && ip.1 == 100 && ip.2 == 100 && ip.3 == 200 { return true }
+        if ip.0 == 100 && (64...127).contains(ip.1) { return true }
         if ip.0 >= 224 { return true }
         return false
     }
@@ -1752,6 +1909,7 @@ enum LiveMCP {
         let hostNoTrailingDot = host.hasSuffix(".") ? String(host.dropLast()) : host
         if hostNoTrailingDot.isEmpty
             || blockedMetadataHosts.contains(hostNoTrailingDot)
+            || hostNoTrailingDot.hasPrefix("metadata.azure.")
             || hostNoTrailingDot.hasSuffix(".internal") {
             throw LiveError.invalidEndpoint
         }
@@ -1871,16 +2029,44 @@ enum LiveMCP {
         return resolved
     }
 
-    static func readReceiptScope(root: URL, connector: String) -> String? {
-        guard connector.range(of: #"^[a-z0-9][a-z0-9-]{0,63}$"#, options: .regularExpression) != nil else {
+    /// Walks every component of `relativeDir` below `resolvedRoot` using `lstat`
+    /// so intermediate symlinks like `<root>/open-connectors` cannot escape the root.
+    private static func safeConnectorDirectoryPath(root: URL, connector: String, create: Bool = false) -> String? {
+        guard let relativeDir = connectorRelativeDirectory(for: connector) else {
             return nil
+        }
+        let fm = FileManager.default
+        if create {
+            try? fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
         guard let resolvedRoot = realpath(root.path, nil) else { return nil }
         defer { free(resolvedRoot) }
 
-        let dirPath = String(cString: resolvedRoot) + "/" + connector
-        var dirStat = stat()
-        guard lstat(dirPath, &dirStat) == 0, (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+        var current = String(cString: resolvedRoot)
+        let components = relativeDir.split(separator: "/").map(String.init)
+        guard !components.isEmpty else { return nil }
+        for comp in components {
+            current += "/" + comp
+            var st = stat()
+            if lstat(current, &st) == 0 {
+                guard (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+            } else if create {
+                do {
+                    try fm.createDirectory(atPath: current, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                } catch {
+                    return nil
+                }
+                var check = stat()
+                guard lstat(current, &check) == 0, (check.st_mode & S_IFMT) == S_IFDIR else { return nil }
+            } else {
+                return nil
+            }
+        }
+        return current
+    }
+
+    static func readReceiptScope(root: URL, connector: String) -> String? {
+        guard let dirPath = safeConnectorDirectoryPath(root: root, connector: connector, create: false) else {
             return nil
         }
 
@@ -1953,6 +2139,13 @@ enum LiveMCP {
     }
 
     static func resolveEndpoint(for provider: Provider, root: URL) throws -> URL {
+        if let slug = provider.openConnectorSlug,
+           let connector = OpenConnector.load(slug: slug, root: root) {
+            return try connector.resolveRemoteEndpoint(
+                scope: connector.config.scope,
+                configValues: connector.config.values
+            )
+        }
         if provider.allowsDynamicLocalEndpoint {
             if let scope = readReceiptScope(root: root, connector: provider.id), !scope.isEmpty {
                 let candidate = extractEndpointCandidate(from: scope)
@@ -1961,7 +2154,7 @@ enum LiveMCP {
                     if let parsed = URL(string: candidate),
                        parsed.scheme?.lowercased() == "https",
                        let host = normalizeHost(parsed.host),
-                       provider.allowedHosts.contains(host) {
+                       provider.matchesAllowedHost(host) {
                         try validateEndpoint(parsed, expectedHost: host)
                         return parsed
                     }
@@ -2326,7 +2519,7 @@ enum LiveMCP {
             if let override = endpointOverride {
                 let isSignedOfficial = (override.scheme?.lowercased() == "https"
                     && (provider.signedEndpoints.contains(override)
-                        || (LiveMCP.normalizeHost(override.host).map { provider.allowedHosts.contains($0) } ?? false)
+                        || (LiveMCP.normalizeHost(override.host).map { provider.matchesAllowedHost($0) } ?? false)
                         || (provider.id == "qichacha" && LiveMCP.isSignedQichachaEndpoint(override))))
                 if isSignedOfficial {
                     return (override, false)
@@ -2453,7 +2646,7 @@ enum LiveMCP {
                 allowsDynamicLocalEndpoint: useDynamicLocal
             )
 
-            let isLegacySSE = baseEndpoint.path.lowercased().hasSuffix("/sse")
+            let isLegacySSE = provider.preferLegacySSE || baseEndpoint.path.lowercased().hasSuffix("/sse")
             var targetURL = authedURL
             var activeLegacyStream: LegacySSESession?
             if isLegacySSE {
@@ -2636,7 +2829,7 @@ enum LiveMCP {
             throw LiveError.transportFailure("Request retries exhausted")
         }
 
-        fileprivate static func extractToolText(from result: [String: JSONValue]) -> String {
+        static func extractToolText(from result: [String: JSONValue]) -> String {
             if let content = result["content"]?.arrayValue, !content.isEmpty {
                 var parts = [String]()
                 for item in content {
@@ -3178,7 +3371,8 @@ enum LiveMCP {
     // MARK: - Risk Classification
 
     private static let financialWords: Set<String> = [
-        "order", "book", "pay", "buy", "checkout", "trade", "submit", "lock",
+        "order", "book", "pay", "payment", "buy", "purchase", "checkout", "trade", "submit", "lock",
+        "transfer", "withdraw", "refund", "prepay", "liquidate",
     ]
     private static let financialCompounds: [String] = [
         "cancel_order", "confirm_price", "cancel order", "confirm price",
@@ -3345,8 +3539,10 @@ enum LiveMCP {
         return strictZhActionTerms.contains(where: { cleaned.contains($0) })
     }
     private static let mutatingWords: Set<String> = [
-        "create", "update", "edit", "write", "delete", "del", "remove", "import", "send", "bind", "modify",
-        "save", "add", "post", "put", "patch", "claim", "redeem", "upload", "share", "rename", "move", "mkdir",
+        "create", "update", "edit", "write", "delete", "del", "remove", "drop", "insert", "alter", "truncate",
+        "import", "send", "bind", "modify", "save", "add", "post", "put", "patch", "claim", "redeem",
+        "upload", "share", "rename", "move", "mkdir", "publish", "cancel", "approve", "revoke",
+        "execute", "exec", "run", "toggle", "trigger", "activate", "unlock", "arm", "disarm", "upgrade",
     ]
 
     private static func normalizedSnakeName(_ text: String) -> String {
@@ -3649,6 +3845,11 @@ enum LiveMCP {
             return .mutating
         }
 
+        // 5. For third-party open-* connectors, honor explicit readOnlyHint == false as mutating.
+        if connector.hasPrefix(OpenConnector.runtimePrefix), annotations?.readOnlyHint == false {
+            return .mutating
+        }
+
         return .read
     }
 
@@ -3848,15 +4049,7 @@ enum LiveMCP {
     // MARK: - Snapshot SQLite Reading & Writing
 
     static func loadSnapshotTools(root: URL, connector: String) -> [ToolRecord] {
-        guard connector.range(of: #"^[a-z0-9][a-z0-9-]{0,63}$"#, options: .regularExpression) != nil else {
-            return []
-        }
-        guard let resolvedRoot = realpath(root.path, nil) else { return [] }
-        defer { free(resolvedRoot) }
-
-        let dirPath = String(cString: resolvedRoot) + "/" + connector
-        var dirStat = stat()
-        guard lstat(dirPath, &dirStat) == 0, (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+        guard let dirPath = safeConnectorDirectoryPath(root: root, connector: connector, create: false) else {
             return []
         }
         let dbPath = dirPath + "/snapshot.sqlite3"
@@ -3939,25 +4132,10 @@ enum LiveMCP {
     }
 
     static func writeToolsSnapshot(root: URL, connector: String, tools: [ToolRecord]) throws {
-        guard connector.range(of: #"^[a-z0-9][a-z0-9-]{0,63}$"#, options: .regularExpression) != nil else {
-            throw LiveError.invalidArguments
-        }
-        let fm = FileManager.default
-        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        guard let resolvedRoot = realpath(root.path, nil) else {
+        guard let dirPath = safeConnectorDirectoryPath(root: root, connector: connector, create: true) else {
             throw LiveError.sourceUnavailable
         }
-        defer { free(resolvedRoot) }
-        let dir = URL(fileURLWithPath: String(cString: resolvedRoot), isDirectory: true)
-            .appendingPathComponent(connector, isDirectory: true)
-        var existingStat = stat()
-        if lstat(dir.path, &existingStat) == 0 {
-            guard (existingStat.st_mode & S_IFMT) == S_IFDIR else {
-                throw LiveError.sourceUnavailable
-            }
-        } else {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        }
+        let dir = URL(fileURLWithPath: dirPath, isDirectory: true)
         guard try dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
             throw LiveError.sourceUnavailable
         }
@@ -4023,7 +4201,10 @@ enum LiveMCP {
         provider: Provider,
         secretProvider: SecretProvider = defaultSecretProvider
     ) -> [ToolRecord] {
-        let fromDB = loadSnapshotTools(root: root, connector: provider.id)
+        var fromDB = loadSnapshotTools(root: root, connector: provider.id)
+        if provider.openConnectorSlug != nil && !provider.openConnectorWriteToolsAllowed {
+            fromDB = fromDB.filter { $0.risk == .read }
+        }
         var candidateLocal = provider.localTools
         if ExtraSource.optionalTokenBacked.contains(provider.id) && provider.localActionRequiresSecret {
             let saved = (try? secretProvider(root, provider.id))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -4124,7 +4305,9 @@ enum LiveMCP {
         let cleanedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanedQuery.isEmpty, cleanedQuery.count <= 200 else { return [] }
 
-        let permitted = allowedSources.intersection(providerIDs)
+        let dynamic = Dictionary(uniqueKeysWithValues: dynamicProviders(root: root).map { ($0.id, $0) })
+        let allByID = providersByID.merging(dynamic) { builtIn, _ in builtIn }
+        let permitted = allowedSources.intersection(Set(allByID.keys))
         let targetIDs: [String]
         if let connector, !connector.isEmpty {
             guard permitted.contains(connector) else { return [] }
@@ -4135,7 +4318,7 @@ enum LiveMCP {
 
         var candidates = [(provider: Provider, tool: ToolRecord)]()
         for id in targetIDs {
-            guard let provider = providersByID[id] else { continue }
+            guard let provider = allByID[id] else { continue }
             for tool in availableTools(root: root, provider: provider, secretProvider: secretProvider) {
                 candidates.append((provider, tool))
             }
@@ -4316,7 +4499,7 @@ enum LiveMCP {
             }
             let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if !cleaned.isEmpty {
-                guard allowedSources.contains(cleaned), providersByID[cleaned] != nil else {
+                guard allowedSources.contains(cleaned), resolveProvider(cleaned, root: root) != nil else {
                     return errorJSON(.sourceUnavailable, detail: "Connector is not enabled in this scope")
                 }
                 connectorFilter = cleaned
@@ -4366,6 +4549,7 @@ enum LiveMCP {
     }
 
     private static func parseCallArgs(
+        root: URL,
         allowedSources: Set<String>,
         args: WorkBridge.Dict
     ) -> Result<ParsedCall, LiveError> {
@@ -4379,7 +4563,7 @@ enum LiveMCP {
               !toolName.unicodeScalars.contains(where: { $0.value < 0x20 })
         else { return .failure(.invalidArguments) }
 
-        guard allowedSources.contains(connector), let provider = providersByID[connector] else {
+        guard allowedSources.contains(connector), let provider = resolveProvider(connector, root: root) else {
             return .failure(.sourceUnavailable)
         }
 
@@ -4405,7 +4589,7 @@ enum LiveMCP {
         args: WorkBridge.Dict,
         secretProvider: SecretProvider = defaultSecretProvider
     ) -> PendingAction? {
-        guard case .success(let parsed) = parseCallArgs(allowedSources: allowedSources, args: args) else {
+        guard case .success(let parsed) = parseCallArgs(root: root, allowedSources: allowedSources, args: args) else {
             return nil
         }
         let tools = availableTools(root: root, provider: parsed.provider, secretProvider: secretProvider)
@@ -4536,6 +4720,15 @@ enum LiveMCP {
         #if ODDOT_SANDBOX
         throw LiveError.missingCredentials
         #else
+        if let slug = OpenConnector.slug(fromRuntimeID: id),
+           let connector = OpenConnector.load(slug: slug, root: root) {
+            guard let value = try? OpenConnector.secret(root: root, slug: slug, key: connector.primarySecretKey),
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                throw LiveError.missingCredentials
+            }
+            return value
+        }
         let account = WorkLaunch.digest([root.standardizedFileURL.path, id])
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -4644,6 +4837,14 @@ enum LiveMCP {
 
     // MARK: - Execution & Unified Dispatch
 
+    typealias StdioListRunner = @Sendable (_ slug: String, _ root: URL) async throws -> [ToolRecord]
+    typealias StdioCallRunner = @Sendable (
+        _ slug: String,
+        _ root: URL,
+        _ tool: String,
+        _ arguments: [String: JSONValue]
+    ) async throws -> (text: String, isError: Bool)
+
     static func execute(
         root: URL,
         allowedSources: Set<String>,
@@ -4652,11 +4853,13 @@ enum LiveMCP {
         secretProvider: SecretProvider = defaultSecretProvider,
         transport: any Transport = URLSessionTransport.shared,
         localRunner: LocalActionRunner? = nil,
+        stdioListRunner: StdioListRunner? = nil,
+        stdioCallRunner: StdioCallRunner? = nil,
         cache: ResponseCache = .shared,
         now: Date = Date()
     ) async -> (String, Bool) {
         let parsed: ParsedCall
-        switch parseCallArgs(allowedSources: allowedSources, args: args) {
+        switch parseCallArgs(root: root, allowedSources: allowedSources, args: args) {
         case .success(let value): parsed = value
         case .failure(let issue): return errorJSON(issue)
         }
@@ -4671,6 +4874,16 @@ enum LiveMCP {
             return errorJSON(
                 .toolSchemaChanged,
                 detail: "Tool definition digest mismatch. Please re-sync this connector and confirm before retrying."
+            )
+        }
+
+        // 1.5. Enforce open-* write_tools == false permission boundary (cannot be overridden even with confirmed == true).
+        if parsed.provider.openConnectorSlug != nil,
+           !parsed.provider.openConnectorWriteToolsAllowed,
+           baseline.risk != .read {
+            return errorJSON(
+                .sourceUnavailable,
+                detail: "Write tools are disabled by this connector's manifest permissions (write_tools=false)."
             )
         }
 
@@ -4689,6 +4902,73 @@ enum LiveMCP {
             arguments: parsed.arguments,
             inputSchema: baseline.inputSchema
         )
+
+        // 4a. OpenConnector stdio MCP path (via open_connector_runner.py).
+        if let stdioSlug = parsed.provider.stdioConnectorSlug {
+            let entryKey = cacheKey(
+                connector: parsed.connector,
+                tool: parsed.toolName,
+                digest: baseline.digest,
+                arguments: effectiveArguments
+            )
+            if baseline.risk == .read, parsed.provider.cacheTTL > 0,
+               let cached = cache.get(entryKey, now: now) {
+                return (cached, true)
+            }
+            do {
+                let liveTools: [ToolRecord]
+                if let customList = stdioListRunner {
+                    liveTools = try await customList(stdioSlug, root)
+                } else {
+                    liveTools = try await Task.detached(priority: .userInitiated) {
+                        try OpenConnector.runStdioList(slug: stdioSlug, root: root)
+                    }.value
+                }
+                guard let remoteTool = liveTools.first(where: { $0.name == parsed.toolName }),
+                      remoteTool.digest == baseline.digest
+                else {
+                    return errorJSON(
+                        .toolSchemaChanged,
+                        detail: "Stdio tool definition changed unexpectedly. Please re-sync this connector and confirm before retrying."
+                    )
+                }
+                let effectiveRisk = max(baseline.risk, remoteTool.risk)
+                if !parsed.provider.openConnectorWriteToolsAllowed, effectiveRisk != .read {
+                    return errorJSON(
+                        .sourceUnavailable,
+                        detail: "Write tools are disabled by this connector's manifest permissions (write_tools=false)."
+                    )
+                }
+                guard effectiveRisk == .read || confirmed else {
+                    return errorJSON(.confirmationRequired, detail: "User confirmation is required for this action.")
+                }
+                let res: (text: String, isError: Bool)
+                if let customCall = stdioCallRunner {
+                    res = try await customCall(stdioSlug, root, parsed.toolName, effectiveArguments)
+                } else {
+                    res = try await Task.detached(priority: .userInitiated) {
+                        try OpenConnector.runStdioCall(
+                            slug: stdioSlug,
+                            root: root,
+                            tool: parsed.toolName,
+                            arguments: effectiveArguments
+                        )
+                    }.value
+                }
+                if res.text.utf8.count > maxResponseBytes {
+                    return errorJSON(.resultTooLarge)
+                }
+                let safeText = redact(res.text, secrets: [])
+                if !res.isError, baseline.risk == .read, parsed.provider.cacheTTL > 0 {
+                    cache.set(entryKey, value: safeText, ttl: parsed.provider.cacheTTL, now: now)
+                }
+                return (safeText, !res.isError)
+            } catch let issue as LiveError {
+                return errorJSON(issue)
+            } catch {
+                return errorJSON(.transportFailure(redact(error.localizedDescription, secrets: [])))
+            }
+        }
 
         // 4. Local python action path (anonymous read / credentialed local action / hybrid local tool).
         if parsed.provider.isLocalTool(parsed.toolName) {
@@ -4755,7 +5035,7 @@ enum LiveMCP {
         let isLocalDynamic = parsed.provider.allowsDynamicLocalEndpoint
             && !(resolvedEndpoint.scheme?.lowercased() == "https"
                  && (parsed.provider.signedEndpoints.contains(resolvedEndpoint)
-                     || (normalizeHost(resolvedEndpoint.host).map { parsed.provider.allowedHosts.contains($0) } ?? false)))
+                     || (normalizeHost(resolvedEndpoint.host).map { parsed.provider.matchesAllowedHost($0) } ?? false)))
         var secret = ""
         switch parsed.provider.auth {
         case .none:
@@ -4815,6 +5095,15 @@ enum LiveMCP {
                 )
             }
             let effectiveRisk = max(baseline.risk, remoteTool.risk)
+            if parsed.provider.openConnectorSlug != nil,
+               !parsed.provider.openConnectorWriteToolsAllowed,
+               effectiveRisk != .read {
+                await client.close()
+                return errorJSON(
+                    .sourceUnavailable,
+                    detail: "Write tools are disabled by this connector's manifest permissions (write_tools=false)."
+                )
+            }
             guard effectiveRisk == .read || confirmed else {
                 await client.close()
                 return errorJSON(.confirmationRequired, detail: "User confirmation is required for this action.")
@@ -4852,6 +5141,8 @@ enum LiveMCP {
         secretProvider: SecretProvider = defaultSecretProvider,
         transport: any Transport = URLSessionTransport.shared,
         localRunner: LocalActionRunner? = nil,
+        stdioListRunner: StdioListRunner? = nil,
+        stdioCallRunner: StdioCallRunner? = nil,
         cache: ResponseCache = .shared,
         now: Date = Date()
     ) async -> (String, Bool) {
@@ -4867,6 +5158,8 @@ enum LiveMCP {
                 secretProvider: secretProvider,
                 transport: transport,
                 localRunner: localRunner,
+                stdioListRunner: stdioListRunner,
+                stdioCallRunner: stdioCallRunner,
                 cache: cache,
                 now: now
             )

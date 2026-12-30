@@ -71,6 +71,9 @@ extension MemoryTools {
             }
             return (source+"/snapshot","SELECT id,ts,mine,title,body FROM events")
         }
+        if let slug = OpenConnector.slug(fromRuntimeID: source) {
+            return ("open-connectors/\(slug)/snapshot", "SELECT id,ts,mine,title,body FROM events")
+        }
         switch source {
         case "gmail", "imap", "eml", "notion", "calendar", "usage", "zoom", "tencent-meeting":
             let secondary = ["zoom": "zoom-local", "tencent-meeting": "tencent-report"][source] ?? source
@@ -198,6 +201,18 @@ extension MemoryTools {
                 guard includePrivate, !memoryOnly, let feed=ExtraSource.info(source),feed.installed(root),feed.receipt(root) != nil,
                     (try? ConnectorTiming.load(root)[source]?.enabled) != false else {return false}
             }
+            if let slug = OpenConnector.slug(fromRuntimeID: source) {
+                let openBase = OpenConnector.baseFolder(root: root)
+                let openDir = OpenConnector.folder(root: root, slug: slug)
+                guard includePrivate, !memoryOnly,
+                      (try? openBase.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+                      (try? openDir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+                      let connector = OpenConnector.load(slug: slug, root: root),
+                      connector.receipt != nil,
+                      let timingRules = try? ConnectorTiming.load(root),
+                      timingRules[source]?.enabled != false
+                else { return false }
+            }
             if source == "wechat" { return includePrivate && !memoryOnly && WeChatSnapshot.permitted(root) }
             guard ConnectorAccount(source)?.readable(root) != false,
                 let projection = Self.projection(source),
@@ -205,7 +220,14 @@ extension MemoryTools {
                 let path = try? url(projection.file + ".sqlite3"),
                 FileManager.default.isReadableFile(atPath: path.path)
             else { return false }
-            let folder = projection.file == "local_agents/refs" ? "local_agents" : ConnectorAccount.folder(source)
+            let folder: String
+            if let slug = OpenConnector.slug(fromRuntimeID: source) {
+                folder = "open-connectors/\(slug)"
+            } else if projection.file == "local_agents/refs" {
+                folder = "local_agents"
+            } else {
+                folder = ConnectorAccount.folder(source)
+            }
             return !FileManager.default.fileExists(atPath: root.appendingPathComponent(folder + "/paused").path)
         }
     }
@@ -254,7 +276,20 @@ extension MemoryTools {
         // that alias, so resolve the root once and append only our fixed relative name.
         guard let absolute = realpath(root.path, nil) else { throw Issue.unavailable }
         defer { free(absolute) }
-        let path = String(cString: absolute) + "/" + file + ".sqlite3"
+        let rootPath = String(cString: absolute)
+        // Verify every intermediate directory component under root is a real directory (no symlinks).
+        let parts = file.split(separator: "/").map(String.init)
+        if parts.count > 1 {
+            var current = rootPath
+            for dirPart in parts.dropLast() {
+                current += "/" + dirPart
+                var st = stat()
+                guard lstat(current, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
+                    throw Issue.unavailable
+                }
+            }
+        }
+        let path = rootPath + "/" + file + ".sqlite3"
         return try withReadOnlyDatabase(path: path, indexOnly: file.hasSuffix("/refs"), body: body)
     }
 

@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 /// Explicit 0 (manual) and X's -1 (every visit) are durable user choices.
 struct ConnectorTiming: Codable, Equatable, Sendable {
     static let defaultMinutes = 20
+    static func defaultMinutes(for id: String) -> Int {
+        ["apple-weather", "caiyun-weather", "qweather"].contains(id) ? 1440 : defaultMinutes
+    }
     var enabled = true
     var minutes: Int?
     var orcaLink: Bool?
@@ -32,7 +35,7 @@ struct ConnectorTiming: Codable, Equatable, Sendable {
         return names.contains { id in
             let policy = settings[id] ?? ConnectorTiming()
             if id == "orca", policy.orcaLink != true { return false }
-            let n = policy.minutes ?? defaultMinutes
+            let n = policy.minutes ?? defaultMinutes(for: id)
             let last = max(marks[id] ?? 0, policy.manualAt ?? 0)
             return policy.enabled && n > 0 && (last > now + 60 || now - last >= 60 * n)
         }
@@ -82,7 +85,7 @@ extension ConnectorTiming {
 }
 
 extension ConnectorInfo {
-    var intervalMinutes: Int { id == "x" ? 0 : timing.minutes ?? ConnectorTiming.defaultMinutes }
+    var intervalMinutes: Int { id == "x" ? 0 : timing.minutes ?? ConnectorTiming.defaultMinutes(for: id) }
     var syncInterval: TimeInterval { Double(max(intervalMinutes, 0)) * 60 }
 
     // A chart or report imported without its original location is not a folder grant.
@@ -105,6 +108,7 @@ extension ConnectorInfo {
         if id == "zoom" || id == "tencent-meeting" { return localMeetingBound }
         if ExtraSource.ids.contains(id) { return true }
         if id == "wechat" { return wechatPackage != nil }
+        if openConnector != nil { return true }
         if let local { return local.sourcePath != nil }
         return id == "eml" || ConnectorTiming.batch.contains(provider)
     }
@@ -194,7 +198,7 @@ struct TimingControl: View {
                     app.t("同步方式", "Sync mode"),
                     selection: Binding(
                         get: { min(item.intervalMinutes, 1) },
-                        set: { n in change(n == 1 ? (item.timing.savedMinutes ?? ConnectorTiming.defaultMinutes) : n) })
+                        set: { n in change(n == 1 ? (item.timing.savedMinutes ?? ConnectorTiming.defaultMinutes(for: item.id)) : n) })
                 ) {
                     Text(app.t("按需同步", "On demand")).tag(0)
                     Text(app.t("定时同步", "Scheduled")).tag(1)
@@ -263,6 +267,9 @@ struct TimingControl: View {
             if let source = ExtraSource.info(key) {
                 _ = await SourceRefresh.shared.refresh(source,root:hub.root)
                 changed=true
+            } else if let open = item.openConnector {
+                _ = await OpenConnectorRefresh.shared.sync(open, root: hub.root)
+                changed = true
             } else if let local = item.local, let path = local.sourcePath {
                 var row = local
                 do {

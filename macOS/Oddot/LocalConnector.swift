@@ -64,6 +64,7 @@ struct LocalConnector: Codable, Identifiable, Sendable {
     enum Candidate {
         case wechat(WeChatPackage)
         case local(LocalConnector)
+        case open(OpenConnector.ImportDraft)
     }
 
     static func read(_ url: URL, max: Int) throws -> Data {

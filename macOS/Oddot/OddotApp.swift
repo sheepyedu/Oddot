@@ -65,6 +65,11 @@ private struct DesktopUI: App {
         Window(app.t("奇异点", "Oddot"), id: "desk") {
             RootDesk()
                 .environmentObject(app).environmentObject(memories)
+                .onOpenURL { url in
+                    if OpenConnectorDeepLink.shared.handle(url) {
+                        app.section = .connectors
+                    }
+                }
                 .environment(\.locale, app.locale)
                 .environment(\.oddotStyle, app.visualStyle)
                 .preferredColorScheme(app.theme.scheme)

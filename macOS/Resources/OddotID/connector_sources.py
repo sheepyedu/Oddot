@@ -1206,7 +1206,7 @@ def weather_city(city, transport=fetch):
                 "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
                 "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
                 "timezone": "auto",
-                "forecast_days": 3,
+                "forecast_days": 7,
             }
         ),
         {"Accept": "application/json"},
@@ -1227,13 +1227,14 @@ def weather_city(city, transport=fetch):
     tmin = daily.get("temperature_2m_min") or []
     dcode = daily.get("weather_code") or []
     pop = daily.get("precipitation_probability_max") or []
-    for i, day in enumerate(dates[:3]):
-        dc = int(dcode[i]) if i < len(dcode) else -1
+    for i, day in enumerate(dates[:7]):
+        dc = int(dcode[i]) if i < len(dcode) and isinstance(dcode[i], (float, int)) else -1
         dcond = WMO_ZH.get(dc, "—")
         lo = tmin[i] if i < len(tmin) else "?"
         hi = tmax[i] if i < len(tmax) else "?"
         rain = f" · 降水 {pop[i]}%" if i < len(pop) and pop[i] is not None else ""
-        lines.append(f"{day}：{dcond} {lo}°C ~ {hi}°C{rain}")
+        label = ("今天 ", "明天 ")[i] if i < 2 else ""
+        lines.append(f"{label}{day}：{dcond} {lo}°C ~ {hi}°C{rain}")
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return [entry("forecast", now_iso, f"天气 · {place}", "\n".join(lines))]
 
@@ -10151,7 +10152,7 @@ def _bind_cs_adapter(fn):
 # Pure Python 3.12 closure factories (zero exec(), zero circular imports).
 # Bundled modules: 11
 
-# --- Staged Adapter: batch_a1_personal_office.py (sha256:08f4f57c4ab760c4) ---
+# --- Staged Adapter: batch_a1_personal_office.py (sha256:b9782950bf8c13dd) ---
 def _load_batch_a1_personal_office():
     """Staged Batch A1 personal & office Oddot adapters (pure Python 3.12 stdlib only).
 
@@ -12569,7 +12570,10 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
         # metadata, captions, official transcript and meeting artifacts.
         import subprocess
         try:
+            from oddot_connectors import media
             from oddot_connectors.feishu.content import extract
+            if media.KINDS.get(kind) not in media.installed():
+                return ""
             return extract(raw, kind, "")
         except (ImportError, OSError, ValueError, subprocess.SubprocessError):
             return ""
@@ -12749,6 +12753,7 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
             "drive": "docs",
             "files": "docs",
             "images": "images",
+            "bodies": "bodies",
             "all": "all",
         }
         for selector in re.split(r"[\s,，;；]+", s):
@@ -12904,6 +12909,17 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
             return _parse_feishu_local(cs, scope_str)
 
         tenant, modules = _parse_feishu_api_scope(cs, scope_str)
+        try:
+            from oddot_connectors import media
+            installed = media.installed()
+        except ImportError:
+            installed = set()
+        if "ocr" not in installed:
+            modules.discard("images")
+        expand_bodies = "bodies" in modules and "document" in installed
+        modules.discard("bodies")
+        if not modules:
+            _raise(cs, "scope")
         api_base = _feishu_api_base_for_scope(scope_str)
         bare = _strip_bearer(cs, token)
         headers = {
@@ -13056,7 +13072,7 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
                             ident = doc.get("token")
                             if f"{kind}={ident}" in modules:
                                 continue
-                            if kind in ("docx", "wiki") and ident and not doc.get("deleted") and not doc.get("private"):
+                            if expand_bodies and kind in ("docx", "wiki") and ident and not doc.get("deleted") and not doc.get("private"):
                                 try:
                                     _, doc = _feishu_read_content(cs, get_detail, kind, ident, doc, partial, images="images" in modules)
                                 except _FeishuScopeDenied:
