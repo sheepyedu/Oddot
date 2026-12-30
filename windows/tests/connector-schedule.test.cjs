@@ -417,3 +417,17 @@ test('changing scope intentionally replaces a single-channel source, background 
   assert.equal(result.total, 1)
   assert.equal(result.records[0].title, 'new-channel')
 })
+
+test('weather uses one daily window and keeps the chosen interval on reconnect', async (t) => {
+  const { api, clock, row } = setup(t, {
+    testAdapter: async () => ({ identity: 'forecast', records: [] }),
+  })
+  const source = 'apple-weather'
+  const config = { city: 'Shanghai' }
+  const { id } = await api('connect', { source, config })
+  assert.equal((await row(id)).interval, 1440)
+  assert.equal(Date.parse((await row(id)).nextSync), clock.t + 86400000)
+  await api('update', { id, interval: 180 })
+  await api('sync', { source, id, config })
+  assert.equal((await row(id)).interval, 180)
+})
