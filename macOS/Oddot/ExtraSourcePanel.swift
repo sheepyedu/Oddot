@@ -1946,9 +1946,9 @@ struct ExtraSourcePanel: View {
                 case "feishu-workspace":
                     ("前往飞书开放平台", "Open Feishu Open Platform", "https://open.feishu.cn/app",
                      "选择 lark-cli 本地导出文件，或填模块范围如 calendar,docs,tasks（需下方 Token）", "Choose local lark-cli export, or enter scopes like calendar,docs,tasks (with token)",
-                     "补充内置飞书 IM 连接器：支持官方 lark-cli 本地导出或严格只读 OpenAPI 同步日历、云文档索引与任务。",
-                     "Extends built-in Feishu IM with official lark-cli local exports or strictly read-only OpenAPI sync for Calendar, Docs and Tasks.",
-                     ["json", "jsonl", "ndjson"], [])
+                     "支持日历、任务、云文档正文和会议记录。可按需填写 docx=文档标识、wiki=节点标识、minutes=妙记标识、vc=会议ID，用逗号分隔。",
+                     "Read calendars, tasks, document text and meeting records. Select items with docx=ID, wiki=NODE, minutes=TOKEN or vc=MEETING_ID, separated by commas.",
+                     ["json", "jsonl", "ndjson", "m4a", "ogg", "wav", "mp3", "mp4", "mov"], [])
                 case "zhihu-mcp":
                     ("前往知乎开发者中心", "Open Zhihu Developer Profile", "https://developer.zhihu.com/profile",
                      "留空连接官方远程 SSE MCP、填 collections 同步公开收藏夹，或选本地快照", "Blank for official remote SSE MCP, enter collections for public collections, or choose local file",

@@ -30,7 +30,7 @@ Choose Feishu direct and group chats to review decisions and follow-ups. Built-i
 
 ## Access and limits
 
-Syncs only the selected chats visible to your account. Browser OAuth renews automatically via refresh_token (reauthorize if revoked in Feishu); temporary tokens and existing CLI logins remain available as fallbacks.
+Only selected chats visible to you are synced, including cards, forwarded quotes and attachments. Text from images, sampled video frames, speech and supported files is extracted locally. File details and captions remain if resources are too large, inaccessible or missing a speech model. Browser OAuth renews automatically via refresh_token (reauthorize if revoked in Feishu); temporary tokens and existing CLI logins remain available as fallbacks.
 
 ## Verification
 

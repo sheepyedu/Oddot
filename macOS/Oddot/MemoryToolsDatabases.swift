@@ -2,6 +2,12 @@ import Foundation
 import SQLite3
 
 extension MemoryTools {
+    private static let feishuKinds = "('text','post','interactive','merge_forward','audio','image','media','video','file','folder')"
+    private static let visibleFeishu = """
+        FROM messages m JOIN chats c ON m.chat=c.id JOIN account a ON m.mine=(m.sender=a.uid)
+        WHERE c.active=1 AND COALESCE(c.error,'')='' AND m.deleted=0 AND m.sender NOT IN ('','unknown')
+        """
+
     /// Each fixed projection returns a stable key, epoch milliseconds, direction, title and body.
     /// Query input is always bound, even when it contains SQL punctuation or LIKE metacharacters.
     // Local meeting snapshots may contain projections from a separately revocable source.
@@ -17,6 +23,23 @@ extension MemoryTools {
     // A current page is required to see any of its older observations.
     // Old caches keep working before the next successful Notion sync.
     static func timelineSQL(_ id: String, _ base:String, _ db:OpaquePointer) -> String {
+        if ConnectorAccount.provider(id) == "feishu" {
+            // Older profiles have no quotes table. A quote is evidence of a
+            // forward at the wrapper's time, never a statement by its sender.
+            var check: OpaquePointer?
+            defer { sqlite3_finalize(check) }
+            guard sqlite3_prepare_v2(db, "SELECT 1 FROM quotes LIMIT 0", -1, &check, nil) == SQLITE_OK else { return base }
+            return base + """
+
+                UNION ALL
+                SELECT 'quote:' || m.id || ':' || q.ref,m.ts,NULL,c.name || ' · 转发引用',q.text
+                FROM quotes q JOIN messages m ON m.id=q.wrapper JOIN chats c ON m.chat=c.id
+                JOIN account a ON m.mine=(m.sender=a.uid)
+                WHERE c.active=1 AND COALESCE(c.error,'')='' AND m.deleted=0 AND m.sender NOT IN ('','unknown')
+                  AND m.kind='merge_forward' AND q.kind IN \(feishuKinds) AND q.text<>''
+                  AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.id=q.ref AND r.deleted=1)
+                """
+        }
         guard ConnectorAccount.provider(id) == "notion" else {return base}
         var check:OpaquePointer?
         defer { sqlite3_finalize(check) }
@@ -40,6 +63,12 @@ extension MemoryTools {
             return (slot.relative + "/" + base.file, base.sql)
         }
         if ExtraSource.ids.contains(source) {
+            if source == "feishu-workspace" {
+                return (source+"/snapshot", """
+                    SELECT id,ts,mine,title,body FROM events
+                    WHERE id NOT IN ('feishu-workspace:ready','feishu-workspace:scope-warning','feishu-workspace:truncation-warning')
+                    """)
+            }
             return (source+"/snapshot","SELECT id,ts,mine,title,body FROM events")
         }
         switch source {
@@ -66,9 +95,7 @@ extension MemoryTools {
                 "feishu/messages",
                 """
                 SELECT m.id,m.ts,m.mine,c.name,m.text
-                FROM messages m JOIN chats c ON m.chat=c.id JOIN account a ON m.mine=(m.sender=a.uid)
-                WHERE c.active=1 AND COALESCE(c.error,'')='' AND m.kind IN ('text','post')
-                    AND m.deleted=0 AND m.sender NOT IN ('','unknown')
+                \(visibleFeishu) AND m.kind IN \(feishuKinds)
                 """
             )
         case "just-press-record", "oddot-pulse":

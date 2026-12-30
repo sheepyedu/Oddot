@@ -43,7 +43,7 @@ let sourceDigests = [
     "state-grid": "31865f5fc16abf8e3dcb5d63744276a85d463c985d202551e0cc750416bdfd17",
     "flomo": "5c867599bb7150cca4b2e50b40e2e1fd0da26979c880b5ce688bab895638a17f",
     "tencent-meeting-mcp": "e18491c697e054202f5a2a5825bbb4473640d13b8f17dba7985520300aa3a8fb",
-    "feishu-workspace": "7b9d95eb63cc1732d2a7258fd617dce2adf2946e5985214457cd06a84e9123c4",
+    "feishu-workspace": "0bb1efaf4b817c904528f3892a97dc1a35b9409cdbba7b4c1447b5aad03ea880",
     "zhihu-mcp": "eca65c9f6aaa5dec4f18fb53bcd94b9107f059ad8c5c5e9e5aafbaf5e83ab09e",
     "baidu-maps": "18a3856d69abfcd4a9faba56439060c8852d92ee4f6248c82946dc3619272558",
     "tencent-maps": "f6ac4d5a69c2b6aedd5b428151f8f68dc982896fb27564c72fa2652024ba8b8a",

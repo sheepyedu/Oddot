@@ -12,6 +12,27 @@ sed '/@main struct OddotDesktop/,/^}/d' Oddot/OddotApp.swift > "$dir/sources/Odd
 mkdir -p "$dir/connectors"
 touch "$dir/connectors/CONNECTORS.md"
 export ODDOT_PROJECT_ROOT="$dir"
+if [[ $# == 0 || "${1:-}" == --regional-inputs ]]; then
+    # Exercise the shipped Python adapter, signed-definition pin and Swift readers together.
+    /usr/bin/python3 -I -S -B -c '
+import json, sys
+from pathlib import Path
+sys.path[:0] = ["Tools/Exchange", "Resources/OddotID"]
+from build import definition
+import connector_sources as cs
+folder = Path(sys.argv[1]) / "feishu-workspace"
+source = folder.parent / "export.json"
+source.write_text(json.dumps({
+    "wiki": [{"node_token":"node", "raw_content":"序"*9000 + "文档尾段", "modified_time":1797652800}],
+    "minutes": [{"minute_token":"meeting", "transcript":"稿"*9000 + "逐字稿尾段", "create_time":1797652800}],
+    "meetings": [{"meeting_id":"video", "topic":"会议", "summary":"视频会议决议", "start_time":1797652800}],
+}))
+rows = cs.feishu_workspace_sync("",str(source))
+cs.commit(folder, rows)
+(folder/"definition.json").write_bytes(definition("feishu-workspace"))
+(folder/"receipt.json").write_text(json.dumps({"scope":"fixture","date":0,"count":len(rows)}))
+' "$dir"
+fi
 cp Tools/mock-assistant.py "$dir/mock-assistant"
 chmod 700 "$dir/mock-assistant"
 mkdir "$dir/tests" "$dir/profile"

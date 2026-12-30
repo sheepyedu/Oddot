@@ -61,7 +61,7 @@ struct ExtraSource:Identifiable,Sendable {
         Self(id:"state-grid",zh:"国网电费",en:"State Grid Power",scope:"本地用电账单快照与周期电量汇总",english:"Offline electricity bill and periodic usage snapshot"),
         Self(id:"flomo",zh:"flomo 浮墨笔记",en:"flomo Notes",scope:"本地 HTML/ZIP 免费导出导入或官方远程 MCP 只读检索",english:"Free local HTML/ZIP export import or official remote MCP search"),
         Self(id:"tencent-meeting-mcp",zh:"腾讯会议官方 MCP",en:"Tencent Meeting MCP",scope:"官方本地/远程 MCP 与会议纪要快照，预约变更强制确认",english:"Official local/remote MCP and snapshots with write confirmation"),
-        Self(id:"feishu-workspace",zh:"飞书日历文档与任务",en:"Feishu Workspace",scope:"官方 OpenAPI 或 lark-cli 本地导出只读同步日程、文档与任务",english:"Read-only calendar, docs and tasks via OpenAPI or lark-cli export"),
+        Self(id:"feishu-workspace",zh:"飞书日历文档与任务",en:"Feishu Workspace",scope:"通过只读 OpenAPI 或本地导出同步日程、任务、文档正文、妙记和视频会议记录",english:"Read-only calendar, tasks, Docx, Wiki, Minutes and video meeting records"),
         Self(id:"zhihu-mcp",zh:"知乎 MCP 与公开收藏夹",en:"Zhihu MCP & Collections",scope:"官方统一 MCP 检索、公开收藏夹分页核验与本地快照导入",english:"Official Zhihu MCP search, public collections check & local import"),
         Self(id:"baidu-maps",zh:"百度地图",en:"Baidu Maps",scope:"实时路线规划、周边 POI 检索、地理编码与位置出行查询",english:"Live routes, nearby POI search, geocoding and travel lookup"),
         Self(id:"tencent-maps",zh:"腾讯地图",en:"Tencent Maps",scope:"腾讯位置服务官方 MCP、地点检索与正逆地理编码查询",english:"Official Tencent Location MCP, place search and geocoding"),
@@ -304,7 +304,7 @@ struct ExtraSource:Identifiable,Sendable {
         "rollinggo-hotel": "酒店 住宿 订房 hotel",
         "wps365": "WPS365 文档 表格 云文档 office",
         "dingtalk": "钉钉 待办 日程 办公 office",
-        "feishu-workspace": "飞书 日历 文档 任务 办公 lark",
+        "feishu-workspace": "飞书 日历 文档 知识库 妙记 视频会议 逐字稿 任务 办公 lark docx wiki minutes vc",
         "tencent-meeting-mcp": "腾讯会议 会议 纪要 录屏 meeting",
         "tencent-docs": "腾讯文档 文档 表格 幻灯片 docs",
         "xiaohongshu-community": "小红书 种草 笔记 收藏 xhs",
@@ -684,6 +684,11 @@ struct ExtraSource:Identifiable,Sendable {
         }
         // Enforce the chosen scope after hooks. Timed refreshes reuse the
         // last successful selection, including a deliberately empty allowlist.
+        if id == "feishu-workspace" {
+            guard request["kind"] as? String == id, request["root"] as? String == staging.path,
+                  request["scope"] as? String == scope, request["action"] == nil else { throw Failure("scope") }
+            request["filterRoot"] = root.path
+        }
         var applied: WeChatImportScope?
         if id == "wechat-export" {
             let last = receipt(root)

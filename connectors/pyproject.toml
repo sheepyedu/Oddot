@@ -43,7 +43,7 @@ dev = ["pytest>=8,<10", "ruff>=0.10","trustme>=1.2"]
 [tool.setuptools.package-data]
 "oddot_connectors.local_agents" = ["*.md"]
 "oddot_connectors.codex" = ["*.md"]
-"oddot_connectors.feishu" = ["package*.json", "*.md"]
+"oddot_connectors.feishu" = ["package*.json", "*.md", "*.swift"]
 
 "oddot_connectors.messages" = ["*.swift", "*.md"]
 
