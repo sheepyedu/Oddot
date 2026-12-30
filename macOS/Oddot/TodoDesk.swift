@@ -35,6 +35,44 @@ struct TodoRemoval: Equatable {
     }
 }
 
+// Applied to the outgoing row only after a committed completion changes the
+// visible IDs. Failed writes, opening details and unconfirmed suggestions stay put.
+private struct TodoDeparture: AnimatableModifier {
+    var progress: CGFloat
+    let label: String
+    let flow: Bool
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+    func body(content: Content) -> some View {
+        let p = min(1, max(0, progress))
+        let slide = min(1, p * 1.45)
+        return content.hidden().overlay {
+            GeometryReader { geo in
+                let width = geo.size.width
+                ZStack(alignment: .trailing) {
+                    if flow {
+                        LinearGradient(colors: [Color.pink.opacity(0.72), .red, Color.pink],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    } else {
+                        Color(red: 0.79, green: 0.25, blue: 0.16)
+                    }
+                    Label(label, systemImage: "checkmark.circle.fill")
+                        .font(.callout.bold()).foregroundStyle(.white).padding(.trailing, 16)
+                }
+                .frame(width: width, height: geo.size.height)
+                .mask(alignment: .trailing) { Rectangle().frame(width: width * slide) }
+                .accessibilityHidden(true)
+                content.frame(width: width, height: geo.size.height)
+                    .offset(x: -width * slide)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: flow ? 12 : 8, style: .continuous))
+        .opacity(Double(min(1, (1 - p) * 4)))
+    }
+}
+
 private struct TodoWorkspace: View {
     @ObservedObject var planner:TodoPlanner
     let index: TodoInspectionIndex
@@ -75,10 +113,11 @@ private struct TodoWorkspace: View {
                             ScheduleRows(planner: planner, selected: job?.id, index: index) { job, section in
                                 selection = TodoSelection(id: job.id, focus: section)
                             }
-                        } else if displayed.isEmpty {
-                            empty.frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             rows(displayed)
+                                .overlay { if displayed.isEmpty { empty } }
+                                .animation(reduce ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.32),
+                                           value: done.map(\.id))
                         }
                         if showing && !overlay {
                             inspector(current, job).frame(width: width)
@@ -245,14 +284,34 @@ private struct TodoWorkspace: View {
         }.padding(.horizontal, 5)
     }
 
+    private func completionTransition(_ item: JournalTodo) -> AnyTransition {
+        guard !reduce, item.finished == nil else { return .opacity }
+        let label = item.proposedCompletion == nil ? app.t("已完成", "Completed") : app.t("已归档", "Archived")
+        let flow = app.visualStyle == .flow
+        return .asymmetric(insertion: .opacity, removal: .modifier(
+            active: TodoDeparture(progress: 1, label: label, flow: flow),
+            identity: TodoDeparture(progress: 0, label: label, flow: flow)))
+    }
+
+    private func todoRows(_ displayed: [JournalTodo]) -> some View {
+        ForEach(displayed) { item in
+            row(index.inspect(item)).id(item.id)
+                .transition(completionTransition(item))
+        }
+    }
+
     private func rows(_ displayed: [JournalTodo]) -> some View {
         ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(displayed) { item in
-                        row(index.inspect(item)).id(item.id)
+                Group {
+                    // Small lists need a real removal transition, including the
+                    // last item. A lazy stack may retain an obsolete hit target.
+                    if displayed.count <= 40 {
+                        VStack(spacing: 6) { todoRows(displayed) }
+                    } else {
+                        LazyVStack(spacing: 6) { todoRows(displayed) }
                     }
-                }.padding(.vertical, 2).padding(.horizontal, 4)
+                }.id(filter).padding(.vertical, 2).padding(.horizontal, 4)
             }
             .onChange(of: selection?.id, initial: true) { _, id in
                 if let id { scroll.scrollTo(id) }
@@ -302,7 +361,7 @@ private struct TodoWorkspace: View {
                 if app.persist(updated) { app.syncTasks() }
             } label: {
                 Image(systemName: item.finished == nil ? "square" : "checkmark.square.fill")
-                    .font(.system(size: 19, weight: .regular)).frame(width: 24, height: 30)
+                    .font(.system(size: 19, weight: .regular)).frame(width: 44, height: 44).contentShape(Rectangle())
                     .foregroundStyle(item.finished == nil ? Aizuri.secondary : Aizuri.jade)
             }.buttonStyle(.plain).disabled(app.memoryReadOnly)
                 #if ODDOT_TODO_WINDOW_TEST
@@ -355,7 +414,7 @@ private struct TodoWorkspace: View {
             }.buttonStyle(.plain)
                 .accessibilityLabel((selected ? app.t("收起待办", "Collapse to-do") : expand) + " · " + info.title)
                 .help(selected ? app.t("收起待办", "Collapse to-do") : expand)
-        }.padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 11)
+        }.padding(.leading, 2).padding(.trailing, 6).padding(.vertical, 5)
             .background {
                 // Keep the corner in the row's existing tap target, behind all controls.
                 Color.clear.overlay(alignment: .topLeading) {

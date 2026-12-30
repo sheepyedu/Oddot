@@ -98,6 +98,8 @@ def test_enrichment_is_gated_cached_and_revoked(tmp_path, monkeypatch, request):
         kind, path = args[1], Path(args[2])
         assert path.parent == Path(cwd) and path.is_file() and not path.is_symlink()
         assert path.name == "input" and timeout <= 20
+        if kind == "audio" and path.read_bytes().startswith(b"c "):
+            return subprocess.CompletedProcess(args, 0, stdout=b"")
         text = {"audio": "语音转写", "image": "截图识别", "media": "视频关键帧"}[kind]
         return subprocess.CompletedProcess(args, 0, stdout=text.encode())
 
@@ -523,3 +525,9 @@ esac
     exported = tmp_path / "Documents/Oddot-Imports/feishu-workspace/latest.jsonl"
     rows = cs.feishu_workspace_sync("", str(exported))
     assert len(rows) == 1 and "New milestones" in rows[0][4]
+
+
+@pytest.fixture(autouse=True)
+def installed_media_packs(monkeypatch):
+    from oddot_connectors import media
+    monkeypatch.setattr(media, "installed", lambda *a: set(media.PINS))

@@ -532,6 +532,12 @@ import SQLite3
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let evening = calendar.startOfDay(for: now).addingTimeInterval(21 * 3600 + 1800)
+        let dueSoon = evening.addingTimeInterval(-1800)
+        try expect(Policy.holdForDaily(dueSoon, now: dueSoon, calendar: calendar)
+            && !Policy.holdForDaily(dueSoon.addingTimeInterval(-1), now: dueSoon, calendar: calendar)
+            && !Policy.holdForDaily(dueSoon, now: evening, calendar: calendar), "21:00 coalescing edge")
+        try expect(ConnectorTiming.defaultMinutes(for: "apple-weather") == 1440
+            && ConnectorTiming.defaultMinutes(for: "feishu") == 20, "daily weather only")
         let noon = evening.addingTimeInterval(-9.5 * 3600)
         func item(_ age: Double) -> DreamDeferredItem {
             DreamDeferredItem(id: String(age), kind: .bulkLate, day: noon, enqueuedAt: noon.addingTimeInterval(-age))
@@ -1085,6 +1091,7 @@ import SQLite3
         let yesterday = cal.date(from: DateComponents(year: 2026, month: 6, day: 16))!
         let today = cal.date(byAdding: .day, value: 1, to: yesterday)!
         for stage in [DreamStage.increment, .late, .daily] {
+            let expectedPass: DreamStage = stage == .late ? .increment : stage
             let base = root.appendingPathComponent("mixed-late-" + stage.rawValue)
             let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
             let library = MemoryStore(folder: base.appendingPathComponent("memory"))
@@ -1113,7 +1120,7 @@ import SQLite3
             let engine = DreamingEngine(book: book, clock: { clock }, sources: { [] }, replay: true,
                 sourceRoot: base, answer: { prompt in
                     if clock < today { return #"{"summary":"first edition","edits":[]}"# }
-                    try expect(active?.running == stage.rawValue, "mixed pass stage \(stage)")
+                    try expect(active?.running == expectedPass.rawValue, "mixed pass stage \(stage)")
                     calls.append(prompt)
                     if reject { throw DreamCompletion.Problem.provider_failed }
                     return #"{"summary":"merged","edits":[],"moments":[{"title":"Corrected earlier note","detail":"Yesterday's correction","evidence":["e1"]}]}"#
@@ -1148,7 +1155,7 @@ import SQLite3
             let merged = saved.entries.filter { $0.summary == "merged" }
             try expect(calls.count == 2 && calls.allSatisfy { $0.contains("is_late=2") && $0.contains("updated=1") },
                        "one combined session per attempt, with both late changes")
-            try expect(merged.count == 1 && merged[0].stage == stage && merged[0].lateDays == [yesterday]
+            try expect(merged.count == 1 && merged[0].stage == expectedPass && merged[0].lateDays == [yesterday]
                 && merged[0].moments.first?.at == original.time && merged[0].moments.first?.refs == [ref(original)]
                 && merged[0].held == 1, "original dates, citations and privacy survive coalescing")
             try expect(saved.cursor == clock && saved.seen[ref(original)]?.revision == 1
@@ -1712,9 +1719,9 @@ extension Dream2Checks {
         runtime.respondToImport(second, runNow: true, app: app, memories: library)
         try await settle()
         let recorded = runtime.history.seen.count
-        try expect(calls > 0 && recorded == total && runtime.history.manualAnchor == clock && runtime.importOffer == nil,
+        try expect(calls > 0 && recorded == total && runtime.history.manualAnchor == nil && runtime.importOffer == nil,
                    "one manual action commits old and current imports, seen \(recorded) of \(total), calls \(calls)")
-        let due = clock.addingTimeInterval(runtime.history.period), before = calls
+        let due = runtime.history.following(clock), before = calls
         clock.addTimeInterval(30)
         try await add(1000, at: clock.addingTimeInterval(-5))
         guard let third = runtime.importOffer else { throw Failure(check: "missing third offer") }
@@ -1736,7 +1743,7 @@ extension Dream2Checks {
         sqlite3_close(handle)
         try expect(edit == SQLITE_OK && DreamImports(hub.items).changes(since: runtime.history).isEmpty, "unchanged receipt")
         clock.addTimeInterval(120)
-        let anchor = clock
+        let anchor = runtime.history.manualAnchor
         let prior = calls
         offline = true
         do {

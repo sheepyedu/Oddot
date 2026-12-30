@@ -52,7 +52,7 @@ struct ChatHost: Sendable {
         server.statusOnly = client.workClosed
         if server.callbackOnly && server.channel == nil { throw WorkIssue.authorization }
         tools = server
-        liveSources = isolated ? [] : Set(sources).intersection(LiveMCP.providerIDs)
+        liveSources = isolated ? [] : Set(sources).intersection(LiveMCP.allProviderIDs(root: root))
     }
     func thread(_ options: WorkOptions, directory: URL, inherited: Object) -> Object {
         var thread: Object = [

@@ -1037,6 +1037,7 @@ struct ExtraSourcePanel: View {
             trustBanner
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if ["wechat-export", "feishu-workspace"].contains(source.id) { MediaPackageHint() }
                     if item.connected {
                         TimingControl(hub: hub, item: item)
                         if let rec = source.receipt(hub.root) {

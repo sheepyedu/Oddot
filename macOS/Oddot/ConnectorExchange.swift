@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 extension ConnectorInfo {
     // Fixed by the host. Manifest data cannot opt out.
-    var thirdParty: Bool {id.hasPrefix("local-") || local != nil || id=="wechat" || ExtraSource.info(id)?.thirdParty == true}
+    var thirdParty: Bool {id.hasPrefix("local-") || local != nil || id=="wechat" || openConnector != nil || ExtraSource.info(id)?.thirdParty == true}
 }
 struct ThirdPartyMark:View {
     @EnvironmentObject private var app:OddotStore
@@ -73,7 +73,10 @@ enum ConnectorMarket: String, CaseIterable, Sendable {
         if submitting {
             guard self == .oddot, path == "share" else { throw URLError(.badURL) }
         } else {
-            guard path == "index.json" || path.range(of: #"^packages/[a-z0-9-]{1,40}\.json\z"#, options: .regularExpression) != nil
+            guard path == "index.json"
+                || path == "index-v2.json"
+                || path.range(of: #"^packages/[a-z0-9-]{1,40}\.json\z"#, options: .regularExpression) != nil
+                || path.range(of: #"^packages/[a-z0-9-]{1,48}\.oddotpkg\z"#, options: .regularExpression) != nil
             else { throw URLError(.badURL) }
         }
         return base.appendingPathComponent(path)
@@ -113,6 +116,25 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
     static var retryDefault:Bool {
         UserDefaults.standard.object(forKey:ReleaseFeed.directRetryPreference) as? Bool ?? true
     }
+    // Keep older servers usable while a newer generation of definitions is
+    // published. Only include definitions pinned in this build or signed by
+    // the configured publisher. Local community guides still use their own path.
+    static func catalog(market: ConnectorMarket) async throws -> [ExchangePackage] {
+        if market != .oddot { return try index(await request("index.json", market: market)) }
+        let previous = try? index(await request("index.json", market: market))
+        var rows = (previous ?? []).filter {
+            $0.builtin == nil || sourceDigests[$0.id] == $0.sha256 || $0.signature != nil
+        }
+        let present = Set(rows.map(\.id))
+        if !Set(sourceDigests.keys).isSubset(of: present) {
+            let fallback = try? index(await transfer(registry.appendingPathComponent("index.json"),
+                                                       post: nil, direct: false, timeout: 15))
+            rows += (fallback ?? []).filter { !present.contains($0.id) && sourceDigests[$0.id] == $0.sha256 }
+        }
+        guard !rows.isEmpty else { throw URLError(.cannotLoadFromNetwork) }
+        return rows
+    }
+    static let registry = URL(string: "https://raw.githubusercontent.com/sheepyedu/Oddot-connectors/main/catalog/0.11/")!
     static func request(_ path:String, market: ConnectorMarket = .oddot, post:Data?=nil,directSubmission:Bool=false) async throws->Data {
         let url = try market.endpoint(path, submitting: post != nil)
         let retry = post == nil && (UserDefaults.standard.object(forKey:retryKey) as? Bool ?? retryDefault)
@@ -123,7 +145,7 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
             return try await transfer(url,post:nil,direct:true,timeout:20)
         }
     }
-    private static func transfer(_ url:URL,post:Data?,direct:Bool,timeout:TimeInterval) async throws->Data {
+    static func transfer(_ url:URL,post:Data?,direct:Bool,timeout:TimeInterval) async throws->Data {
         var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:timeout)
         if let post {
             req.httpMethod="POST"
@@ -158,9 +180,12 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
               let package = try? LocalConnector.package(data, use: .catalog),
               package.id == "hub-" + source.id,
               package.format == market.format else { return false }
-        // Only current definitions have client-side pins. A legacy definition always
-        // needs a valid publisher signature, including when reopened from disk.
-        if market == .oddot, sourceDigests[source.id] == digest(data) { return true }
+        if market == .oddot {
+            let hash = digest(data)
+            if sourceDigests[source.id] == hash { return true }
+            // Build 5 distributed this exact definition. No wildcard for old or unsigned community kits.
+            if source.id == "feishu-workspace" && hash == "7b9d95eb63cc1732d2a7258fd617dce2adf2946e5985214457cd06a84e9123c4" { return true }
+        }
         return verify(data, signature:signature)
     }
     static func sidecar(for file:URL, data:Data) -> String? {
@@ -189,7 +214,16 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
     @MainActor func download(_ hub:ConnectorHub, from market: ConnectorMarket = .oddot) async throws->ConnectorInfo {
         guard valid, builtin == nil || ExtraSource.availableDownloads.contains(where: { $0.id == id })
         else { throw LocalConnector.Problem.invalid }
-        let data = try await Self.request("packages/"+id+".json", market: market)
+        let path = "packages/" + id + ".json"
+        let data: Data
+        if market == .oddot && sourceDigests[id] == sha256 {
+            if let online = try? await Self.request(path, market: market), Self.digest(online) == sha256 {
+                data = online
+            } else {
+                try Task.checkCancellation()
+                data = try await Self.transfer(Self.registry.appendingPathComponent(path), post: nil, direct: false, timeout: 20)
+            }
+        } else { data = try await Self.request(path, market: market) }
         try Task.checkCancellation()
         return try await importDefinition(data, into: hub, from: market)
     }
@@ -215,6 +249,76 @@ private final class NoExchangeRedirect:NSObject,URLSessionTaskDelegate {
                     newRequest request:URLRequest,completionHandler:@escaping (URLRequest?)->Void) {completionHandler(nil)}
 }
 
+@MainActor
+final class OpenConnectorCatalogCache: ObservableObject {
+    static let shared = OpenConnectorCatalogCache()
+
+    @Published private(set) var v2Entries: [ExchangeV2Entry] = []
+    @Published private(set) var loading = false
+    @Published var stagingID: String?
+
+    private var lastFetched: Date?
+
+    func refresh(market: ConnectorMarket = .oddot, force: Bool = false) async {
+        if !force, let lastFetched, Date().timeIntervalSince(lastFetched) < 300, !v2Entries.isEmpty {
+            return
+        }
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        if let v2Data = try? await ExchangePackage.request("index-v2.json", market: market),
+           let parsed = try? ExchangeV2Entry.decodeIndex(v2Data) {
+            v2Entries = parsed.filter(\.isV2Package)
+            lastFetched = Date()
+        }
+    }
+
+    func update(
+        for connector: OpenConnector,
+        currentAppVersion: String = OpenConnector.currentAppVersion
+    ) -> ExchangeV2Entry? {
+        guard let entry = v2Entries.first(where: { $0.id == connector.slug && $0.isV2Package }),
+              OpenConnector.compareSemVer(connector.manifest.version, entry.version) < 0,
+              entry.isCompatibleWithCurrentApp(currentVersion: currentAppVersion)
+        else { return nil }
+        return entry
+    }
+
+    @discardableResult
+    func stageV2Package(_ entry: ExchangeV2Entry, market: ConnectorMarket = .oddot) async -> Bool {
+        guard entry.isV2Package, entry.isCompatibleWithCurrentApp() else { return false }
+        guard stagingID == nil else { return false }
+        stagingID = entry.id
+        defer { stagingID = nil }
+        do {
+            let pkgURL = try entry.packageURL(in: market)
+            let tempFile = try await OpenConnectorDeepLink.downloadBounded(pkgURL)
+            defer { try? FileManager.default.removeItem(at: tempFile) }
+            let raw = try Data(contentsOf: tempFile)
+            guard ExchangePackage.digest(raw) == entry.sha256 else {
+                return false
+            }
+            let verifiedSig = ExchangePackage.verify(raw, signature: entry.signature)
+            // NEVER grant .officialVerified from unsigned catalog metadata; only .communityReviewed when Ed25519 verifies!
+            guard verifiedSig else { return false }
+            let trust: OpenConnectorTrustLevel = .communityReviewed
+            let draft = try OpenConnector.parse(tempFile, trust: trust, verifiedSignature: verifiedSig)
+            guard draft.manifest.id == entry.id,
+                  draft.manifest.version == entry.version,
+                  draft.manifest.isCompatibleWithCurrentApp()
+            else {
+                draft.cleanup()
+                return false
+            }
+            OpenConnectorDeepLink.shared.stageDraft(draft)
+            OpenConnectorDeepLink.shared.shouldOpenImports = true
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
 struct ConnectorExchange:View {
     // Former catalog records remain readable on disk. The retired endpoint
     // must never be selected by a saved preference or a retry.
@@ -222,6 +326,8 @@ struct ConnectorExchange:View {
     @EnvironmentObject private var app:OddotStore
     @ObservedObject private var hub=ConnectorHub.shared
     @ObservedObject private var searchBridge = ExchangeSearchBridge.shared
+    @ObservedObject private var catalogCache = OpenConnectorCatalogCache.shared
+    @ObservedObject private var deepLink = OpenConnectorDeepLink.shared
     @AppStorage(ExchangePackage.retryKey) private var retry=ExchangePackage.retryDefault
     @State private var items:[ExchangePackage]=[]
     @State private var waiting=false
@@ -245,6 +351,20 @@ struct ConnectorExchange:View {
 
     private func tier(for entry: ExchangePackage) -> ExtraSource.TrustTier {
         entry.builtin?.trustTier ?? .community
+    }
+
+    private var filteredV2Entries: [ExchangeV2Entry] {
+        let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return catalogCache.v2Entries.filter { entry in
+            if let selectedTier, entry.catalogTier != selectedTier { return false }
+            if let selectedCategory, entry.catalogCategory != selectedCategory { return false }
+            if !term.isEmpty {
+                let hay = [entry.id, entry.name ?? "", entry.nameEn ?? "", entry.scope ?? "", entry.scopeEn ?? "", entry.author ?? ""]
+                    .joined(separator: " ")
+                return hay.localizedCaseInsensitiveContains(term)
+            }
+            return true
+        }
     }
 
     private var filteredItems: [ExchangePackage] {
@@ -288,7 +408,7 @@ struct ConnectorExchange:View {
                 Spacer()
                 Link(app.t("浏览网站","Open website"),destination:market.base)
                 Button(app.t("刷新","Refresh"),systemImage:"arrow.clockwise"){Task{await refresh()}}
-                    .disabled(waiting || downloading)
+                    .disabled(waiting || downloading || catalogCache.stagingID != nil)
             }
             Text(app.t("已连接","Connected")).font(.headline)
             if !hub.items.contains(where:\.connected) {
@@ -301,18 +421,31 @@ struct ConnectorExchange:View {
                     Button(item.title(app.english)){open(item)}.buttonStyle(.plain)
                     if let extra = ExtraSource.info(item.id) {
                         TrustTierBadge(tier: extra.trustTier)
+                    } else if let openConn = item.openConnector {
+                        OpenConnectorTrustBadge(trust: openConn.trust)
                     } else if item.thirdParty {
                         ThirdPartyMark()
                     }
                     Spacer()
+                    if let openConn = item.openConnector,
+                       let update = catalogCache.update(for: openConn) {
+                        Button(app.t("热更新 v\(update.version)", "Hot update v\(update.version)")) {
+                            Task { await stageV2HotUpdate(update) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(downloading || catalogCache.stagingID != nil)
+                    }
                     Button(app.t("分享","Share"),systemImage:"square.and.arrow.up"){share=item}
                 }.padding(.horizontal,12).frame(height:44).printSurface(Aizuri.field, radius: 7)
             }
             HStack {
                 Text(app.t("其他连接器","Other connectors")).font(.headline)
                 Spacer()
-                if !items.isEmpty {
-                    Text(app.t("显示 \(filteredItems.count) / \(items.count)", "Showing \(filteredItems.count) / \(items.count)"))
+                let totalCount = items.count + catalogCache.v2Entries.count
+                let shownCount = filteredItems.count + filteredV2Entries.count
+                if totalCount > 0 {
+                    Text(app.t("显示 \(shownCount) / \(totalCount)", "Showing \(shownCount) / \(totalCount)"))
                         .font(.caption).foregroundStyle(Aizuri.secondary)
                 }
             }.padding(.top,8)
@@ -368,7 +501,7 @@ struct ConnectorExchange:View {
             }
 
             Toggle(app.t("公开目录或下载超时时，允许直连网站重试一次","Allow one direct retry if public catalog or download requests time out"),isOn:$retry).font(.caption)
-            if waiting || downloading {ProgressView().controlSize(.small)}
+            if waiting || downloading || catalogCache.stagingID != nil {ProgressView().controlSize(.small)}
             if issue == .catalog {
                 Text(app.t("连接器目录暂时不可用，请稍后点「刷新」。","The catalog is temporarily unavailable. Try Refresh again later."))
                     .foregroundStyle(Aizuri.warning)
@@ -376,7 +509,7 @@ struct ConnectorExchange:View {
                 Text(app.t("下载或校验失败，请刷新目录后重试。","Download or verification failed. Refresh the catalog and try again."))
                     .foregroundStyle(Aizuri.warning)
             }
-            if !waiting && !items.isEmpty && filteredItems.isEmpty {
+            if !waiting && (!items.isEmpty || !catalogCache.v2Entries.isEmpty) && filteredItems.isEmpty && filteredV2Entries.isEmpty {
                 HStack(spacing: 10) {
                     Text(app.t("没有符合当前筛选条件的连接器。", "No connectors match the current filter."))
                         .font(.callout).foregroundStyle(Aizuri.secondary)
@@ -389,6 +522,53 @@ struct ConnectorExchange:View {
                     .controlSize(.small)
                 }
                 .padding(.vertical, 6)
+            }
+            if !filteredV2Entries.isEmpty {
+                Text(app.t("开放连接器包 (v2 · 一键安装)", "Open Connector Packages (v2 · 1-click install)"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Aizuri.secondary)
+                    .padding(.top, 4)
+                ForEach(filteredV2Entries) { entry in
+                    let installed = hub.items.first(where: { $0.id == OpenConnector.runtimeID(entry.id) })
+                    let hasUpdate = installed?.openConnector.map { OpenConnector.compareSemVer($0.manifest.version, entry.version) < 0 } ?? false
+                    HStack(spacing: 12) {
+                        ConnectorLogo(id: OpenConnector.runtimeID(entry.id), size: 34)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(verbatim: entry.title(app.english)).fontWeight(.medium)
+                                Text(verbatim: "v\(entry.version)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(Aizuri.secondary)
+                                TrustTierBadge(tier: entry.catalogTier)
+                                if let clicks = entry.estimatedClicks {
+                                    Text(app.t("⚡ \(clicks) 步", "⚡ \(clicks) step(s)"))
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(Aizuri.jade)
+                                }
+                            }
+                            Text(verbatim: entry.detail(app.english)).font(.callout).foregroundStyle(Aizuri.secondary)
+                        }
+                        Spacer()
+                        if let installed {
+                            if hasUpdate && entry.isCompatibleWithCurrentApp() {
+                                Button(app.t("热更新 v\(entry.version)", "Hot update v\(entry.version)")) {
+                                    Task { await stageV2HotUpdate(entry) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(waiting || downloading || catalogCache.stagingID != nil)
+                            }
+                            Button(app.t("打开", "Open")) { open(installed) }
+                        } else {
+                            Button(app.t("一键安装", "1-click install")) {
+                                Task { await stageV2HotUpdate(entry) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(waiting || downloading || catalogCache.stagingID != nil || !entry.isCompatibleWithCurrentApp())
+                        }
+                    }.padding(14).printSurface(Aizuri.field)
+                }
             }
             ForEach(filteredItems) { entry in
                 HStack(spacing:12) {
@@ -431,6 +611,7 @@ struct ConnectorExchange:View {
                 searchQuery = searchBridge.pendingQuery
                 searchBridge.pendingQuery = ""
             }
+            resolvePendingCatalogDeepLink()
         }
         .onChange(of: searchBridge.pendingQuery) { _, next in
             guard !next.isEmpty else { return }
@@ -439,18 +620,248 @@ struct ConnectorExchange:View {
             selectedCategory = nil
             searchBridge.pendingQuery = ""
         }
+        .onChange(of: deepLink.pendingCatalogID) { _, _ in
+            resolvePendingCatalogDeepLink()
+        }
         .task{await refresh()}
     }
+
+    private func resolvePendingCatalogDeepLink() {
+        guard let cid = deepLink.pendingCatalogID, !cid.isEmpty else { return }
+        // 1. If already installed (built-in ExtraSource, v1 hub, or v2 OpenConnector), open directly!
+        let openID = OpenConnector.runtimeID(cid)
+        if let installed = hub.items.first(where: { $0.id == openID || $0.id == cid || $0.id == "local-hub-" + cid }) {
+            deepLink.pendingCatalogID = nil
+            open(installed)
+            return
+        }
+        // 2. If v2 catalog entry matches, stage immediately for 1-click install!
+        if let v2 = catalogCache.v2Entries.first(where: { $0.id == cid }) {
+            deepLink.pendingCatalogID = nil
+            Task { await stageV2HotUpdate(v2) }
+            return
+        }
+        // 3. If v1 catalog entry matches, immediately show confirmation alert (zero scrolling)!
+        if let v1 = items.first(where: { $0.id == cid }) {
+            deepLink.pendingCatalogID = nil
+            approval = v1
+            return
+        }
+        // Otherwise wait for refresh() to finish populating items & v2Entries.
+    }
+
+    private func stageV2HotUpdate(_ entry: ExchangeV2Entry) async {
+        guard !downloading else { return }
+        downloading = true
+        issue = nil
+        defer { downloading = false }
+        let ok = await catalogCache.stageV2Package(entry, market: market)
+        if !ok {
+            issue = .download
+        }
+    }
+
     func refresh() async {
         guard !waiting else{return}
         waiting=true;issue=nil;items=[];defer{waiting=false}
         do {
-            let data = try await ExchangePackage.request("index.json", market: market)
+            let packages = try await ExchangePackage.catalog(market: market)
             try Task.checkCancellation()
-            items = ExtraSource.availablePackages(try ExchangePackage.index(data))
+            items = ExtraSource.availablePackages(packages)
         } catch {
             if !Task.isCancelled { issue = .catalog }
         }
+        await catalogCache.refresh(market: market, force: true)
+        resolvePendingCatalogDeepLink()
+    }
+}
+
+struct ExchangeV2Entry: Codable, Identifiable, Sendable {
+    let id: String
+    let version: String
+    let sha256: String
+    var signature: String?
+    var name: String?
+    var nameEn: String?
+    var scope: String?
+    var scopeEn: String?
+    var format: String?
+    var runtime: String?
+    var trustTier: String?
+    var category: String?
+    var author: String?
+    var hasOddotPkg: Bool?
+    var hasQuickHtml: Bool?
+    var packagePath: String?
+    var estimatedClicks: Int?
+    var minAppVersion: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, version, sha256, signature, name, scope, format, runtime, category, author
+        case nameEn = "nameEn", nameEnSnake = "name_en"
+        case scopeEn = "scopeEn", scopeEnSnake = "scope_en"
+        case trustTier = "trust_tier", trustTierCamel = "trustTier"
+        case hasOddotPkg = "hasOddotPkg", hasOddotPkgSnake = "has_oddot_pkg"
+        case hasQuickHtml = "hasQuickHtml", hasQuickHtmlSnake = "has_quick_html"
+        case packagePath = "package", packagePathCamel = "packagePath"
+        case estimatedClicks = "estimatedClicks", estimatedClicksSnake = "estimated_clicks"
+        case minAppVersion = "min_app_version", minAppVersionCamel = "minAppVersion"
+        case hotUpdate = "hot_update", hotUpdateCamel = "hotUpdate"
+    }
+
+    init(
+        id: String,
+        version: String,
+        sha256: String,
+        signature: String? = nil,
+        name: String? = nil,
+        nameEn: String? = nil,
+        scope: String? = nil,
+        scopeEn: String? = nil,
+        format: String? = OpenConnector.format,
+        runtime: String? = nil,
+        trustTier: String? = nil,
+        category: String? = nil,
+        author: String? = nil,
+        hasOddotPkg: Bool? = true,
+        hasQuickHtml: Bool? = nil,
+        packagePath: String? = nil,
+        estimatedClicks: Int? = nil,
+        minAppVersion: String? = nil
+    ) {
+        self.id = id
+        self.version = version
+        self.sha256 = sha256
+        self.signature = signature
+        self.name = name
+        self.nameEn = nameEn
+        self.scope = scope
+        self.scopeEn = scopeEn
+        self.format = format
+        self.runtime = runtime
+        self.trustTier = trustTier
+        self.category = category
+        self.author = author
+        self.hasOddotPkg = hasOddotPkg
+        self.hasQuickHtml = hasQuickHtml
+        self.packagePath = packagePath
+        self.estimatedClicks = estimatedClicks
+        self.minAppVersion = minAppVersion
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        version = try c.decode(String.self, forKey: .version)
+        sha256 = try c.decode(String.self, forKey: .sha256)
+        signature = try c.decodeIfPresent(String.self, forKey: .signature)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        nameEn = try c.decodeIfPresent(String.self, forKey: .nameEn)
+            ?? c.decodeIfPresent(String.self, forKey: .nameEnSnake)
+        scope = try c.decodeIfPresent(String.self, forKey: .scope)
+        scopeEn = try c.decodeIfPresent(String.self, forKey: .scopeEn)
+            ?? c.decodeIfPresent(String.self, forKey: .scopeEnSnake)
+        format = try c.decodeIfPresent(String.self, forKey: .format)
+        runtime = try c.decodeIfPresent(String.self, forKey: .runtime)
+        trustTier = try c.decodeIfPresent(String.self, forKey: .trustTier)
+            ?? c.decodeIfPresent(String.self, forKey: .trustTierCamel)
+        category = try c.decodeIfPresent(String.self, forKey: .category)
+        author = try c.decodeIfPresent(String.self, forKey: .author)
+        hasOddotPkg = try c.decodeIfPresent(Bool.self, forKey: .hasOddotPkg)
+            ?? c.decodeIfPresent(Bool.self, forKey: .hasOddotPkgSnake)
+        hasQuickHtml = try c.decodeIfPresent(Bool.self, forKey: .hasQuickHtml)
+            ?? c.decodeIfPresent(Bool.self, forKey: .hasQuickHtmlSnake)
+        packagePath = try c.decodeIfPresent(String.self, forKey: .packagePathCamel)
+            ?? c.decodeIfPresent(String.self, forKey: .packagePath)
+        estimatedClicks = try c.decodeIfPresent(Int.self, forKey: .estimatedClicks)
+            ?? c.decodeIfPresent(Int.self, forKey: .estimatedClicksSnake)
+        let nestedHU = (try? c.decodeIfPresent(OpenConnectorManifest.HotUpdateConfig.self, forKey: .hotUpdate))
+            ?? (try? c.decodeIfPresent(OpenConnectorManifest.HotUpdateConfig.self, forKey: .hotUpdateCamel))
+        minAppVersion = try c.decodeIfPresent(String.self, forKey: .minAppVersion)
+            ?? c.decodeIfPresent(String.self, forKey: .minAppVersionCamel)
+            ?? nestedHU?.minAppVersion
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(version, forKey: .version)
+        try c.encode(sha256, forKey: .sha256)
+        try c.encodeIfPresent(signature, forKey: .signature)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(nameEn, forKey: .nameEn)
+        try c.encodeIfPresent(scope, forKey: .scope)
+        try c.encodeIfPresent(scopeEn, forKey: .scopeEn)
+        try c.encodeIfPresent(format, forKey: .format)
+        try c.encodeIfPresent(runtime, forKey: .runtime)
+        try c.encodeIfPresent(trustTier, forKey: .trustTier)
+        try c.encodeIfPresent(category, forKey: .category)
+        try c.encodeIfPresent(author, forKey: .author)
+        try c.encodeIfPresent(hasOddotPkg, forKey: .hasOddotPkg)
+        try c.encodeIfPresent(hasQuickHtml, forKey: .hasQuickHtml)
+        try c.encodeIfPresent(packagePath, forKey: .packagePathCamel)
+        try c.encodeIfPresent(estimatedClicks, forKey: .estimatedClicks)
+        try c.encodeIfPresent(minAppVersion, forKey: .minAppVersion)
+    }
+
+    var isV2Package: Bool {
+        if let format {
+            guard format == OpenConnector.format else { return false }
+            return hasOddotPkg == true
+        }
+        guard hasOddotPkg != false else { return false }
+        let rel = packagePath ?? "packages/\(id).oddotpkg"
+        return rel.hasSuffix(".oddotpkg")
+    }
+
+    func title(_ english: Bool) -> String {
+        if english { return nameEn ?? name ?? id }
+        return name ?? nameEn ?? id
+    }
+
+    func detail(_ english: Bool) -> String {
+        if english { return scopeEn ?? scope ?? "" }
+        return scope ?? scopeEn ?? ""
+    }
+
+    var catalogTier: ExtraSource.TrustTier {
+        switch (trustTier ?? "").lowercased() {
+        case "official": return .official
+        case "localoffline", "local_offline": return .localOffline
+        default: return .community
+        }
+    }
+
+    var catalogCategory: ExtraSource.CatalogCategory? {
+        guard let category else { return nil }
+        return ExtraSource.CatalogCategory(rawValue: category)
+    }
+
+    func isCompatibleWithCurrentApp(currentVersion: String = OpenConnector.currentAppVersion) -> Bool {
+        guard let minVer = minAppVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !minVer.isEmpty else {
+            return true
+        }
+        return OpenConnector.compareSemVer(currentVersion, minVer) >= 0
+    }
+
+    var valid: Bool {
+        OpenConnector.isValidSlug(id)
+            && !version.isEmpty && version.count <= 32
+            && sha256.range(of: #"^[0-9a-f]{64}\z"#, options: .regularExpression) != nil
+    }
+
+    func packageURL(in market: ConnectorMarket) throws -> URL {
+        let rel = packagePath ?? "packages/\(id).oddotpkg"
+        return try market.endpoint(rel, submitting: false)
+    }
+
+    static func decodeIndex(_ data: Data) throws -> [Self] {
+        if let list = try? JSONDecoder().decode([Self].self, from: data) {
+            return list.filter(\.valid)
+        }
+        struct Wrapper: Decodable { let connectors: [ExchangeV2Entry] }
+        let wrapped = try JSONDecoder().decode(Wrapper.self, from: data)
+        return wrapped.connectors.filter(\.valid)
     }
 }
 

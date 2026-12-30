@@ -191,7 +191,7 @@ enum ReleasePublisher {
             let components: [String: Set<String>] = [
                 "Math": ["DOMPurify-LICENSE.txt", "KaTeX-LICENSE.txt", "Pele-LICENSE.txt", "diagram.js", "katex.min.js"],
                 "OddotDSH": ["terminal.py"],
-                "OddotID": ["runtime.py", "worker.py", "connector_sources.py"],
+                "OddotID": ["runtime.py", "worker.py", "connector_sources.py", "open_connector_runner.py"],
                 "OddotRemote": ["deploy.py", "oddot_remote_daemon.py", "peer_mcp.py"],
                 "OddotVoice": ["codex_webrtc.py", "local_voice.py", "setup_codex_rt.py", "setup_local_voice.py"],
                 "OddotRelay": [

@@ -18,7 +18,7 @@ struct DreamImports: Sendable {
 
     init(_ items: [ConnectorInfo] = []) {
         for item in items where item.dreamEnabled && !item.issue && item.local == nil && item.id != "oddot" {
-            guard let synced = item.lastSync else { continue }
+            guard !DreamSchedulerPolicy.forecastSources.contains(item.id), let synced = item.lastSync else { continue }
             if item.id == "wechat" {
                 guard let inventory = item.wechatInventory else { continue }
                 revisions[item.id] = inventory.revision
@@ -74,7 +74,11 @@ struct DreamImports: Sendable {
         guard usesDelta, let queue = history.backgroundQueue, !queue.isEmpty,
               !DreamSchedulerPolicy.shouldYieldBackground(now: now, nextIncrement: history.nextTrigger,
                   manualPending: manualRequest != nil, userReturned: false, interval: history.period) else { return nil }
-        return DreamSchedulerPolicy.shouldRunBackground(queue: queue, recentRuns: history.backgroundRuns ?? [],
+        let eligible = queue.filter { item in
+            item.kind != .bulkLate || item.eventCount >= DreamImportOffer.threshold ||
+                now.timeIntervalSince(item.enqueuedAt) >= DreamSchedulerPolicy.backgroundStarvationAge
+        }
+        return DreamSchedulerPolicy.shouldRunBackground(queue: eligible, recentRuns: history.backgroundRuns ?? [],
             now: now, userIdle: !DreamActivity.active(at: now, lastInteraction: nil),
             eveningWindow: DreamSchedulerPolicy.isEveningWindow(now))
     }
@@ -95,7 +99,7 @@ struct DreamImports: Sendable {
     var sandboxTickActive: Bool { busy }
     #endif
     @Published private(set) var manualRequest: Date?
-    var nextTrigger: Date? { history.retry?.next ?? manualRequest?.addingTimeInterval(history.period) ?? history.nextTrigger }
+    var nextTrigger: Date? { history.retry?.next ?? history.nextTrigger }
     @discardableResult func markRead(_ id: String, app: OddotStore, dismiss: Bool = false) -> Bool {
         do {
             var current = try DreamHistory.read(app.home)
@@ -509,7 +513,10 @@ struct DreamImports: Sendable {
 
     private func foregroundDue(at now: Date, app: OddotStore) -> Bool {
         if rescan?.home == app.home || history.retry != nil || history.lastError != nil || history.pendingManualScan == true { return true }
-        if let cursor = history.cursor, cursor < history.cutoff(at: now) { return true }
+        if let cursor = history.cursor, cursor < history.cutoff(at: now) {
+            if !usesDelta || history.has(.daily, day: now) ||
+                !DreamSchedulerPolicy.holdForDaily(history.following(cursor), now: now, calendar: cal) { return true }
+        }
         let minutes = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
         let scheduled = minutes >= 1290 && !history.has(.daily, day: now)
             || minutes >= 1320 && !history.has(.review, day: now)
@@ -757,7 +764,7 @@ struct DreamImports: Sendable {
         if manual || retryManual {
             var persisted = try DreamHistory.read(app.home)
             guard persisted.cursor == prior else { throw RuntimeError.failed("cursor_changed") }
-            if manual { persisted.manualAnchor = now }
+            // A one-off scan commits its own cursor without changing the user’s interval clock.
             if now > lookback { persisted.pendingManualScan = true }
             try persisted.save(app.home)
             history = persisted
@@ -887,6 +894,10 @@ struct DreamImports: Sendable {
                 tables: fullScan ? nil : imports.wechatTables, sources: sources, app: app)
         }
         var ordinary = batch
+        if usesDelta {
+            ordinary.rows.removeAll { DreamSchedulerPolicy.forecastSources.contains($0.source) }
+            archive.rows.removeAll { DreamSchedulerPolicy.forecastSources.contains($0.source) }
+        }
         var merged = Set<String>()
         if usesDelta && !archive.rows.isEmpty {
             let refs = Set(archive.rows.map(\.ref))
@@ -1171,7 +1182,9 @@ struct DreamImports: Sendable {
         let coalesceEveningDaily = evening && !longOffline && !history.has(.daily, day: today)
             && batch.rows.contains { $0.date >= today && $0.date < cutoff }
         if !coalesceEveningDaily {
-            if !increment.isEmpty {
+            if !increment.isEmpty || (!late.isEmpty && late.count < DreamImportOffer.threshold && start < cutoff) {
+                // Late-only revisions belong to the current window too. processDelta
+                // carries the original dates and commits all seen stamps atomically.
                 try await processDelta(.increment, from: start, to: cutoff, contextRows: batch.rows,
                     deltaRows: increment, lateRows: late, coverage: coverage, sources: sources, app: app, library: library)
             } else if let latest = late.last {
@@ -1319,6 +1332,7 @@ struct DreamImports: Sendable {
                 // Other sources may supply previously committed context only.
                 batch.rows.removeAll { !targetSources.contains($0.source) && history.isNew($0) }
             }
+            batch.rows.removeAll { DreamSchedulerPolicy.forecastSources.contains($0.source) }
             observed = batch.rows
             let unavailable = Set(batch.unavailable)
             let missingTargets = targetSources.intersection(unavailable)

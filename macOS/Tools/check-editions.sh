@@ -46,7 +46,7 @@ for edition in ("codex", "deepseek"):
         shutil.copy(Path("../editions", other + ".json"), root)
         reject(info, root)
 forbidden = re.compile(r"国内版|国际版|海外版|(?:DeepSeek|Codex)\s*版|\b(?:CN|Global|Domestic|International|Overseas|DeepSeek|Codex)\s+Edition\b", re.I)
-files = list(Path("Oddot").glob("Connector*.swift")) + list(Path("Resources").glob("*.lproj/InfoPlist.strings"))
+files = list(Path("Oddot").glob("*Connector*.swift")) + list(Path("Resources").glob("*.lproj/InfoPlist.strings"))
 for path in files + [Path("Oddot/OddotEdition.swift"), Path("Oddot/ExtraSources.swift"), Path("Info.plist")]:
     if forbidden.search(path.read_text()):
         raise SystemExit(f"Forbidden user-facing label in {path}")

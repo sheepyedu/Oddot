@@ -3,6 +3,9 @@
 "NSCalendarsFullAccessUsageDescription" = "奇异点仅读取你选择的日历、标题、地点和时间，用于整理日程。不会写入或删除日程。";
 "NSDocumentsFolderUsageDescription" = "奇异点在你选择文件或工作目录时访问其中的资料。";
 "NSDesktopFolderUsageDescription" = "奇异点读取你选定的桌面文件和工作目录。";
+"NSDownloadsFolderUsageDescription" = "奇异点在为你安装的本地连接器扫描或导入文件时，读取你选择的下载目录文件。";
+"NSLocalNetworkUsageDescription" = "奇异点连接你显式配置的本机或局域网服务与自托管 MCP 桥接。";
+"NSContactsUsageDescription" = "奇异点仅在已安装连接器获你明确授权时读取通讯录，不会修改或删除联系人。";
 
 "NSRemindersFullAccessUsageDescription" = "读取所选列表中的提醒、说明和截止时间。";
 "NSAppleEventsUsageDescription" = "读取所选文件夹内未加锁的备忘录。";

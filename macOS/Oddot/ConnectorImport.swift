@@ -5,19 +5,25 @@ import UniformTypeIdentifiers
 struct ConnectorImport: View {
     @EnvironmentObject private var app: OddotStore
     @ObservedObject private var hub = ConnectorHub.shared
+    @ObservedObject private var deepLink = OpenConnectorDeepLink.shared
+    @ObservedObject private var catalogCache = OpenConnectorCatalogCache.shared
     @State private var target = false
     @State private var candidate: LocalConnector.Candidate?
     @State private var failure: LocalConnector.Problem?
+    @State private var openFailure: OpenConnector.Problem?
     @State private var filename = ""
     @State private var catalogDefinition:(data:Data, signature:String?)?
     let open: (ConnectorInfo) -> Void
-    private var imports: [ConnectorInfo] { hub.items.filter { $0.local != nil || $0.wechatPackage != nil } }
+    private var imports: [ConnectorInfo] { hub.items.filter { $0.local != nil || $0.wechatPackage != nil || $0.openConnector != nil } }
     static var fileExtensions: [String] {
-        ["md", "markdown", "json"] + (OddotEdition.current.supportsWeChatImport ? ["zip"] : [])
+        ["md", "markdown", "json", "oddotpkg", "mcpb", "dxt"] + (OddotEdition.current.supportsWeChatImport ? ["zip"] : [])
     }
 
     static func parseImport(_ url: URL) throws -> LocalConnector.Candidate {
         guard fileExtensions.contains(url.pathExtension.lowercased()) else { throw LocalConnector.Problem.invalid }
+        if OpenConnector.canParse(url) {
+            return .open(try OpenConnector.parse(url))
+        }
         let candidate = try LocalConnector.parse(url)
         if case .local(let row) = candidate,
            let source = ExtraSource.downloads.first(where: { "local-hub-" + $0.id == row.id }),
@@ -31,7 +37,53 @@ struct ConnectorImport: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 dropArea
-                if let failure {
+                if let remoteURL = deepLink.pendingRemoteURL {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.shield.fill").foregroundStyle(Aizuri.warning)
+                            Text(app.t("确认从第三方主机下载连接器包？", "Confirm downloading connector package from external host?"))
+                                .font(.headline)
+                        }
+                        Text(
+                            app.t(
+                                "主机：\(remoteURL.host ?? "")（尚未发起下载）。仅在信任该来源时继续，下载后仍会先展示权限审核卡片。",
+                                "Host: \(remoteURL.host ?? "") (nothing has been downloaded yet). Continue only if you trust this source; permissions will be reviewed before installing."
+                            )
+                        )
+                        .font(.callout)
+                        .foregroundStyle(Aizuri.secondary)
+                        Text(verbatim: remoteURL.absoluteString)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Aizuri.ink)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        HStack(spacing: 10) {
+                            Spacer()
+                            Button(app.t("取消", "Cancel")) {
+                                deepLink.cancelRemoteDownload()
+                            }
+                            .buttonStyle(QuietPill(compact: true))
+                            Button(app.t("下载并预览", "Download and preview")) {
+                                deepLink.confirmRemoteDownload(remoteURL)
+                            }
+                            .buttonStyle(ConnectorPrimary())
+                        }
+                    }
+                    .padding(16)
+                    .printSurface(Aizuri.field, radius: 10, edge: Aizuri.warning.opacity(0.55))
+                }
+                if deepLink.downloading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(app.t("正在安全下载连接器包以供权限预览…", "Downloading connector package for permission review…"))
+                            .font(.callout).foregroundStyle(Aizuri.secondary)
+                    }
+                }
+                if let openFailure {
+                    Label(openFailure.message(app.english), systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Aizuri.warning).font(.callout).textSelection(.enabled)
+                } else if let failure {
                     Label(failure.message(app.english), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(Aizuri.warning).font(.callout).textSelection(.enabled)
                 }
@@ -44,30 +96,77 @@ struct ConnectorImport: View {
                 if !imports.isEmpty {
                     Text(app.t("已导入", "Imported")).font(.headline)
                     ForEach(imports) { row in
-                        Button {
-                            open(row)
-                        } label: {
-                            HStack(spacing: 12) {
-                                ConnectorLogo(id: row.id, size: 30)
-                                ThirdPartyMark()
-                                Text(verbatim: row.title(app.english)).fontWeight(.medium).lineLimit(1)
-                                Spacer()
-                                Text(
-                                    row.wechatPackage != nil
-                                        ? app.t("独立包", "Package")
-                                        : (row.connected
-                                            ? app.t("已绑定快照", "Snapshot linked") : app.t("仅指南", "Guide only"))
-                                )
-                                .foregroundStyle(Aizuri.secondary)
-                                Image(systemName: "chevron.right").foregroundStyle(Aizuri.caption)
-                            }.padding(.horizontal, 16).frame(height: 52).background(
-                                Aizuri.field, in: .rect(cornerRadius: 7))
-                        }.buttonStyle(.plain)
+                        HStack(spacing: 12) {
+                            Button {
+                                open(row)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ConnectorLogo(id: row.id, size: 30)
+                                    if let openConn = row.openConnector {
+                                        OpenConnectorTrustBadge(trust: openConn.trust)
+                                    } else {
+                                        ThirdPartyMark()
+                                    }
+                                    Text(verbatim: row.title(app.english)).fontWeight(.medium).lineLimit(1)
+                                    if let openConn = row.openConnector {
+                                        Text(verbatim: "v\(openConn.manifest.version)")
+                                            .font(.caption.monospaced()).foregroundStyle(Aizuri.caption)
+                                    }
+                                    Spacer()
+                                    Text(
+                                        row.openConnector != nil
+                                            ? (row.connected ? app.t("开放连接器 · 已连接", "Open connector · Connected") : app.t("开放连接器", "Open connector"))
+                                            : row.wechatPackage != nil
+                                                ? app.t("独立包", "Package")
+                                                : (row.connected
+                                                    ? app.t("已绑定快照", "Snapshot linked") : app.t("仅指南", "Guide only"))
+                                    )
+                                    .foregroundStyle(Aizuri.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            if let openConn = row.openConnector,
+                               let update = catalogCache.update(for: openConn) {
+                                Button(app.t("热更新 v\(update.version)", "Hot update v\(update.version)")) {
+                                    Task { _ = await catalogCache.stageV2Package(update) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.mini)
+                                .disabled(catalogCache.stagingID != nil)
+                            }
+                            Image(systemName: "chevron.right").foregroundStyle(Aizuri.caption)
+                        }.padding(.horizontal, 16).frame(height: 52).background(
+                            Aizuri.field, in: .rect(cornerRadius: 7))
                     }
                 }
             }.padding(.bottom, 16).padding(.horizontal, 2)
         }
         .scrollIndicators(.hidden)
+        .onAppear { consumeDeepLink() }
+        .onChange(of: deepLink.pendingDraft?.stagingDir) { _, _ in consumeDeepLink() }
+        .onChange(of: deepLink.pendingError) { _, _ in consumeDeepLink() }
+    }
+
+    private func cleanupCurrentCandidate() {
+        if case .open(let oldDraft) = candidate {
+            oldDraft.cleanup()
+        }
+    }
+
+    private func consumeDeepLink() {
+        if let draft = deepLink.takePendingDraft() {
+            cleanupCurrentCandidate()
+            failure = nil
+            openFailure = nil
+            catalogDefinition = nil
+            filename = draft.sourceFilename
+            candidate = .open(draft)
+        }
+        if let err = deepLink.pendingError {
+            openFailure = err
+            failure = nil
+            deepLink.pendingError = nil
+        }
     }
 
     private var dropArea: some View {
@@ -87,11 +186,11 @@ struct ConnectorImport: View {
                 .font(.system(size: 21, weight: .semibold))
             Text(
                 OddotEdition.current.supportsWeChatImport ? app.t(
-                    "可拖入 .md、.json 或兼容的旧版 .zip。网站完整包请先解压，选择 connector.json。",
-                    "Drop a .md, .json or compatible legacy .zip. For website kits, unzip first and choose connector.json."
+                    "可拖入 .oddotpkg、.mcpb、.dxt、.json、.md 或兼容的旧版 .zip（支持 v2、Codex mcp.json、MCP Registry）。",
+                    "Drop .oddotpkg, .mcpb, .dxt, .json, .md or a compatible legacy .zip (supports v2, Codex mcp.json, MCP Registry)."
                 ) : app.t(
-                    "可拖入 .md 或 .json。网站完整包请先解压，选择 connector.json。",
-                    "Drop a .md or .json file. For website kits, unzip first and choose connector.json."
+                    "可拖入 .oddotpkg、.mcpb、.dxt、.json 或 .md（支持 v2、Codex mcp.json、MCP Registry）。",
+                    "Drop .oddotpkg, .mcpb, .dxt, .json or .md (supports v2, Codex mcp.json, MCP Registry)."
                 )
             )
             .foregroundStyle(Aizuri.secondary).font(.callout).multilineTextAlignment(.center)
@@ -134,6 +233,37 @@ struct ConnectorImport: View {
                     "仅在本机搜索所选归档或已有只读快照。确认后保存包与指南，默认关闭。不会执行脚本或自动同步。",
                     "Search a selected archive or an authorized local snapshot. Import saves this package and its guides, disabled. No scripts, reader installation or sync."
                 ))
+        case .open(let draft):
+            let existing = draft.existingConnector(in: hub.root)
+            OpenConnectorPermissionReview(
+                draft: draft,
+                existing: existing,
+                onCancel: {
+                    draft.cleanup()
+                    candidate = nil
+                    failure = nil
+                    openFailure = nil
+                },
+                onConfirm: {
+                    do {
+                        let installed: ConnectorInfo
+                        if existing != nil {
+                            installed = try hub.hotUpdateOpenConnector(draft)
+                        } else {
+                            installed = try hub.installOpenConnector(draft)
+                        }
+                        candidate = nil
+                        failure = nil
+                        openFailure = nil
+                        open(installed)
+                    } catch let err as OpenConnector.Problem {
+                        openFailure = err
+                    } catch {
+                        openFailure = .missing
+                    }
+                }
+            )
+            .id(draft.stagingDir)
         case .local(let row):
             if catalogDefinition != nil {
                 previewCard(row.info, detail:app.t("只安装连接器说明。请在详情页核对授权范围，再单独连接数据。","Install the definition only. Check permissions and connect separately in details."))
@@ -218,7 +348,9 @@ struct ConnectorImport: View {
     }
 
     private func receive(_ url: URL) {
+        cleanupCurrentCandidate()
         failure = nil
+        openFailure = nil
         filename = url.lastPathComponent
         catalogDefinition=nil
         do {
@@ -230,6 +362,9 @@ struct ConnectorImport: View {
                 guard ExchangePackage.trusted(data,for:source,signature:signature) else {throw LocalConnector.Problem.mismatch}
                 catalogDefinition=(data,signature)
             }
+        } catch let problem as OpenConnector.Problem {
+            candidate = nil
+            openFailure = problem
         } catch {
             candidate = nil
             failure = error as? LocalConnector.Problem ?? .missing
@@ -281,13 +416,33 @@ struct LocalConnectorPanel: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var hub = ConnectorHub.shared
     let original: ConnectorInfo
+    var open: ((ConnectorInfo) -> Void)? = nil
     @State private var tab = 0
     @State private var rows: [LocalConnector.Entry] = []
     @State private var loaded = false
     @State private var failure: LocalConnector.Problem?
     @State private var removing = false
+    @State private var upgradedItem: ConnectorInfo?
+    @State private var upgradeNotice = ""
     private var item: ConnectorInfo { hub.items.first { $0.id == original.id } ?? original }
     private var source: LocalConnector { item.local! }
+
+    private var existingUpgradedV2: ConnectorInfo? {
+        if let upgradedItem {
+            return hub.items.first { $0.id == upgradedItem.id } ?? upgradedItem
+        }
+        let rawBase = source.id.hasPrefix("local-") ? String(source.id.dropFirst("local-".count)) : source.id
+        let normalized = OpenConnector.normalizeSlug(rawBase)
+        return hub.items.first { row in
+            guard let openConn = row.openConnector else { return false }
+            if openConn.manifest.upgradesFrom?.contains(rawBase) == true { return true }
+            if openConn.manifest.sourceFormat == "v1.upgraded",
+               openConn.slug == normalized || openConn.slug == normalized + "-v2" {
+                return true
+            }
+            return false
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
@@ -353,6 +508,54 @@ struct LocalConnectorPanel: View {
                 }
             }
             if let failure { Text(failure.message(app.english)).foregroundStyle(Aizuri.warning) }
+            if let v2 = existingUpgradedV2 {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(Aizuri.jade)
+                    Text(
+                        upgradeNotice.isEmpty
+                            ? app.t("已存在对应的 v2 开放连接器，原有 v1 配置保留不变。", "Upgraded v2 open connector is ready while preserving this v1 entry.")
+                            : upgradeNotice
+                    )
+                    .font(.callout)
+                    .foregroundStyle(Aizuri.secondary)
+                    Spacer()
+                    Button(app.t("打开 v2 连接器", "Open v2 connector")) {
+                        if let open {
+                            open(v2)
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .buttonStyle(ConnectorPrimary())
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .printSurface(Aizuri.well, radius: 8)
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles").foregroundStyle(app.accent)
+                    Text(app.t("可无损升级为开放连接器 (v2)，支持动态配置表单与一键热更新。", "Upgrade non-destructively to Open Connector (v2) for rich setup and hot-updates."))
+                        .font(.caption)
+                        .foregroundStyle(Aizuri.secondary)
+                    Spacer()
+                    Button(app.t("升级为开放连接器 (v2)", "Upgrade to Open Connector (v2)")) {
+                        do {
+                            let upgraded = try hub.upgradeLocalToOpen(source)
+                            upgradedItem = upgraded
+                            upgradeNotice = app.t(
+                                "已无损创建 v2 连接器「\(upgraded.title(false))」，原有 v1 配置保留不变。",
+                                "Created v2 connector \"\(upgraded.title(true))\" without removing your v1 entry."
+                            )
+                        } catch {
+                            failure = .missing
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .printSurface(Aizuri.well, radius: 8)
+            }
             Divider()
             HStack {
                 Button(app.t("移除", "Remove"), role: .destructive) { removing = true }.buttonStyle(.plain)

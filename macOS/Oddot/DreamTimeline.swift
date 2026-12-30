@@ -59,6 +59,10 @@ struct TimelineEvent: Identifiable {
         case "oddot": return SectionID.oddot.title(english)
         default:
             if let extra=ExtraSource.info(id) { return english ? extra.en:extra.zh }
+            if let slug = OpenConnector.slug(fromRuntimeID: id),
+               let open = OpenConnector.load(slug: slug, root: ConnectorBridge.home) {
+                return open.manifest.title(english)
+            }
             return (ConnectorAccount(id)?.info ?? ConnectorInfo.catalog.first { $0.id == id })?.title(english) ?? id
         }
     }

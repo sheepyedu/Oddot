@@ -102,7 +102,7 @@ def audit_resources(root):
     """Prevent a validly signed build shipping a menu without a reader or walkthrough."""
     audit_styles(root / "Styles")
     print("PASS exact six style assets, matching source and bundle")
-    required = {"OddotID/" + name + ".py" for name in ("connector_sources", "runtime", "worker")}
+    required = {"OddotID/" + name + ".py" for name in ("connector_sources", "open_connector_runner", "runtime", "worker")}
     required.update("OddotRelay/" + name for name in (
         "deploy-ssh.sh", "install-linux.sh", "Dockerfile", "docker-compose.yml", "Caddyfile",
         ".dockerignore", "oddot-relay.service", "oddot-relay-https.service", "apns.mjs", "apple.mjs",

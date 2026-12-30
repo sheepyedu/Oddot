@@ -2415,7 +2415,10 @@ def _feishu_media(raw, kind):
     # metadata, captions, official transcript and meeting artifacts.
     import subprocess
     try:
+        from oddot_connectors import media
         from oddot_connectors.feishu.content import extract
+        if media.KINDS.get(kind) not in media.installed():
+            return ""
         return extract(raw, kind, "")
     except (ImportError, OSError, ValueError, subprocess.SubprocessError):
         return ""
@@ -2595,6 +2598,7 @@ def _parse_feishu_api_scope(cs, scope):
         "drive": "docs",
         "files": "docs",
         "images": "images",
+        "bodies": "bodies",
         "all": "all",
     }
     for selector in re.split(r"[\s,，;；]+", s):
@@ -2750,6 +2754,17 @@ def feishu_workspace_sync(cs, token, scope="", *, transport_raw=None, prior_snap
         return _parse_feishu_local(cs, scope_str)
 
     tenant, modules = _parse_feishu_api_scope(cs, scope_str)
+    try:
+        from oddot_connectors import media
+        installed = media.installed()
+    except ImportError:
+        installed = set()
+    if "ocr" not in installed:
+        modules.discard("images")
+    expand_bodies = "bodies" in modules and "document" in installed
+    modules.discard("bodies")
+    if not modules:
+        _raise(cs, "scope")
     api_base = _feishu_api_base_for_scope(scope_str)
     bare = _strip_bearer(cs, token)
     headers = {
@@ -2902,7 +2917,7 @@ def feishu_workspace_sync(cs, token, scope="", *, transport_raw=None, prior_snap
                         ident = doc.get("token")
                         if f"{kind}={ident}" in modules:
                             continue
-                        if kind in ("docx", "wiki") and ident and not doc.get("deleted") and not doc.get("private"):
+                        if expand_bodies and kind in ("docx", "wiki") and ident and not doc.get("deleted") and not doc.get("private"):
                             try:
                                 _, doc = _feishu_read_content(cs, get_detail, kind, ident, doc, partial, images="images" in modules)
                             except _FeishuScopeDenied:

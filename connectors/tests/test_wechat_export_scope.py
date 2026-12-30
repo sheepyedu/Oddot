@@ -114,7 +114,11 @@ def test_chatlab_group_id_not_sender(tmp_path, suffix):
     assert call(file, wechatScope={**SCOPE, "group": False})["count"] == 0
 
 
-def test_weflow_media_scope_before_extraction_and_stable_keys(tmp_path):
+def test_weflow_media_scope_before_extraction_and_stable_keys(tmp_path, monkeypatch):
+    import shutil
+    target = tmp_path / "oddot/media-v1"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "open-platform/media", target)
+    monkeypatch.setenv("ODDOT_DATA_HOME", str(tmp_path))
     from zipfile import ZipFile
 
     file = tmp_path / "records.zip"

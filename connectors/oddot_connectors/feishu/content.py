@@ -13,6 +13,7 @@ from http.client import HTTPException
 from pathlib import Path
 from xml.etree import ElementTree
 
+from .. import media
 from .query import redact
 from .transport import MAX_RESOURCE, SYNC_AUTH_ERRORS, Problem
 
@@ -165,7 +166,7 @@ def office_text(raw, suffix):
     return "\n".join(chunks)[:MAX_TEXT]
 
 
-def extract(raw, kind, suffix):
+def extract(raw, kind, suffix, *, capabilities=None):
     if not raw or len(raw) > MAX_RESOURCE:
         return ""
     if kind == "file" and suffix in TEXT_FILES:
@@ -190,6 +191,7 @@ def extract(raw, kind, suffix):
         result = subprocess.run(
             [str(NATIVE), kind, str(path)],
             cwd=directory,
+            env={"PATH":"/usr/bin:/bin", "ODDOT_FRAME_OCR":"1" if "ocr" in (capabilities or ()) else "0"},
             timeout=20,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -204,6 +206,7 @@ class Enrichment:
     def __init__(self, transport):
         self.resource = getattr(transport, "resource", None)
         self.lock = threading.Lock()
+        self.capabilities = media.installed()
         self.remaining = 24
         self.deadline = time.monotonic() + 75
 
@@ -212,6 +215,8 @@ class Enrichment:
         kind = message["msg_type"]
         if (
             not base
+            or message.get("deleted")
+            or media.KINDS.get(kind) not in self.capabilities
             or not self.resource
             or kind not in ("audio", "image", "video", "media", "file")
         ):
@@ -238,16 +243,37 @@ class Enrichment:
                 return base
             if row and row[2] == revision and row[0].startswith(prefix):
                 return row[0]
+        def mark(status, delay=0):
+            if db is None:
+                return
+            if status == "ok":
+                db.execute("DELETE FROM media_pending WHERE id=?", (mid,))
+            else:
+                db.execute("INSERT OR REPLACE INTO media_pending VALUES(?,?,?,?,?)",
+                           (mid, message["chat_id"], revision, status, int(time.time()) + delay))
+        if db is not None:
+            waiting = db.execute("SELECT status,retry_at FROM media_pending WHERE id=? AND rev=?",
+                                 (mid,revision)).fetchone()
+            if waiting and (waiting[0] in ("denied", "empty") or waiting[1] > time.time()):
+                return base
         with self.lock:
             if not self.remaining or time.monotonic() >= self.deadline:
+                mark("deferred")
                 return base
             self.remaining -= 1
         try:
             raw = self.resource(mid, key, "image" if kind == "image" else "file")
-            text = extract(raw, kind, suffix)
+            text = extract(raw, kind, suffix, capabilities=self.capabilities)
+            if kind in ("media", "video") and "transcribe" in self.capabilities:
+                words = extract(raw, "audio", suffix, capabilities=self.capabilities)
+                text = "\n".join(filter(None, (text, words)))
         except Problem as error:
             if str(error) in SYNC_AUTH_ERRORS:
                 raise
+            if str(error) in ("http_403","http_404","permission_denied","response_size","forbidden"):
+                mark("denied")
+            else:
+                mark("retry",3600)
             return base
         except (
             OSError,
@@ -259,5 +285,7 @@ class Enrichment:
             RuntimeError,
             ElementTree.ParseError,
         ):
+            mark("retry",3600)
             return base
+        mark("ok" if text else "empty")
         return prefix + redact(text) if text else base

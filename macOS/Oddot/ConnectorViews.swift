@@ -305,7 +305,14 @@ struct ConnectorLogo: View {
     }
     var body: some View {
         Group {
-            if id == "codex" {
+            if let slug = OpenConnector.slug(fromRuntimeID: id),
+               let openConn = OpenConnector.load(slug: slug, root: ConnectorBridge.home) {
+                OpenConnectorLogo(
+                    manifest: openConn.manifest,
+                    packageDir: OpenConnector.packageURL(root: openConn.root, slug: slug),
+                    size: size
+                )
+            } else if id == "codex" {
                 WorkBadge(agent: .codex, size: size)
             } else if id == "codex-remote" {
                 ZStack(alignment: .bottomTrailing) {
@@ -355,6 +362,7 @@ extension ConnectorInfo {
 struct ConnectorsView: View {
     @EnvironmentObject private var app: OddotStore
     @ObservedObject private var hub: ConnectorHub
+    @ObservedObject private var deepLink = OpenConnectorDeepLink.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: ConnectorInfo?
     @State private var manageServersAfterDismiss = false
@@ -376,6 +384,7 @@ struct ConnectorsView: View {
     }
 
     @State private var narrowToolbar = false
+    @State private var mediaSettings = false
     private var toolbar: some View {
         let layout =
             narrowToolbar
@@ -417,6 +426,13 @@ struct ConnectorsView: View {
                         if app.visualStyle == .flow { Capsule().fill(.quaternary.opacity(0.52)) }
                         else { Color.clear.printSurface(Aizuri.field, radius: 7) }
                     }
+                Button { mediaSettings = true } label: {
+                    Label(app.t("媒体处理", "Media"), systemImage: "waveform.and.magnifyingglass")
+                        .labelStyle(.iconOnly).frame(width: 24, height: 24)
+                }.buttonStyle(QuietPill(compact: true))
+                    .accessibilityIdentifier("connectors.media")
+                    .help(app.t("媒体处理", "Media processing"))
+                    .sheet(isPresented: $mediaSettings) { MediaPackagesView() }
                 Button {
                     open(.syncSettings)
                 } label: {
@@ -634,6 +650,21 @@ struct ConnectorsView: View {
         .onChange(of:term) { _,term in
             if !term.isEmpty && app.tour.step == .codex { app.tour.move(.available) }
         }
+        .onAppear {
+            if deepLink.shouldOpenImports {
+                selected = nil
+                query = ""
+                group = .imports
+                deepLink.shouldOpenImports = false
+            }
+        }
+        .onChange(of: deepLink.shouldOpenImports) { _, openImports in
+            guard openImports else { return }
+            selected = nil
+            query = ""
+            group = .imports
+            deepLink.shouldOpenImports = false
+        }
         .sheet(item: $selected, onDismiss: {
             if app.tour.step?.panel == true {
                 // Closing early is a pause. Do not re-open the sheet underneath the user.
@@ -667,8 +698,14 @@ struct ConnectorsView: View {
                 }.padding(24).frame(width: 440).sheetTint(app.accent)
             } else if let source=ExtraSource.info(row.id) {
                 ExtraSourcePanel(source:source).environmentObject(app)
+            } else if let open = row.openConnector {
+                OpenConnectorPanel(initial: open)
+                    .environmentObject(app)
+                    .environment(\.oddotStyle, app.visualStyle)
             } else if row.local != nil {
-                LocalConnectorPanel(original: row).environmentObject(app)
+                LocalConnectorPanel(original: row, open: { next in selected = next })
+                    .environmentObject(app)
+                    .environment(\.oddotStyle, app.visualStyle)
             } else {
                 ConnectorPanel(id: row.id, manageServers: {
                     guard selected?.id == row.id else { return }
@@ -684,8 +721,16 @@ struct ConnectorsView: View {
         } action: {
             narrowToolbar = $0
         }
+        .onChange(of: hub.lastRefresh) { _, _ in
+            if hub.items.contains(where: { $0.openConnector != nil }) {
+                Task { await OpenConnectorCatalogCache.shared.refresh() }
+            }
+        }
         .task {
             hub.refresh()
+            if hub.items.contains(where: { $0.openConnector != nil }) {
+                await OpenConnectorCatalogCache.shared.refresh()
+            }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
                 hub.refresh()
@@ -749,6 +794,7 @@ extension View {
 private struct ConnectorLine: View {
     @EnvironmentObject private var app: OddotStore
     @ObservedObject private var hub = ConnectorHub.shared
+    @ObservedObject private var catalogCache = OpenConnectorCatalogCache.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     let item: ConnectorInfo
@@ -803,7 +849,11 @@ private struct ConnectorLine: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing:6) {
                                 Text(item.title(app.english)).font(.system(size: 14, weight: .medium))
-                                if item.thirdParty {ThirdPartyMark()}
+                                if let openConn = item.openConnector {
+                                    OpenConnectorTrustBadge(trust: openConn.trust)
+                                } else if item.thirdParty {
+                                    ThirdPartyMark()
+                                }
                             }
                             Text(item.scope(app.english)).font(.system(size: 12)).foregroundStyle(Aizuri.secondary)
                         }.lineLimit(1)
@@ -817,6 +867,16 @@ private struct ConnectorLine: View {
             .buttonStyle(.plain)
             .accessibilityHint(app.t("查看详情和指南", "View details and guides"))
             .accessibilityIdentifier("connectors.open." + item.id)
+            if let openConn = item.openConnector,
+               let update = catalogCache.update(for: openConn) {
+                Button(app.t("热更新 v\(update.version)", "Update v\(update.version)")) {
+                    Task { _ = await catalogCache.stageV2Package(update) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .disabled(catalogCache.stagingID != nil)
+                .padding(.trailing, 8)
+            }
             Button {
                 if item.connected && !item.readOnlyArchive {choosingTiming=true} else {open()}
             } label: {
@@ -883,6 +943,7 @@ struct ConnectorTile: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @EnvironmentObject private var app: OddotStore
+    @ObservedObject private var catalogCache = OpenConnectorCatalogCache.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     let item: ConnectorInfo
@@ -894,11 +955,20 @@ struct ConnectorTile: View {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
                     ConnectorLogo(id: item.id, size: flow ? 38 : 34)
-                    if item.thirdParty {ThirdPartyMark()}
+                    if let openConn = item.openConnector {
+                        OpenConnectorTrustBadge(trust: openConn.trust)
+                    } else if item.thirdParty {
+                        ThirdPartyMark()
+                    }
                     Spacer()
-                    Image(systemName: "plus").font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(app.accent).frame(width: 26, height: 26).background(
-                            flow ? app.accent.opacity(0.095) : hovered ? Aizuri.selected : Aizuri.well, in: .rect(cornerRadius: flow ? 13 : 5))
+                    if let openConn = item.openConnector,
+                       catalogCache.update(for: openConn) != nil {
+                        Color.clear.frame(width: 72, height: 26)
+                    } else {
+                        Image(systemName: "plus").font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(app.accent).frame(width: 26, height: 26).background(
+                                flow ? app.accent.opacity(0.095) : hovered ? Aizuri.selected : Aizuri.well, in: .rect(cornerRadius: flow ? 13 : 5))
+                    }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.title(app.english)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
@@ -929,6 +999,18 @@ struct ConnectorTile: View {
                 .shadow(color: .black.opacity(flow && !opaque ? (hovered ? 0.06 : 0.022) : 0), radius: 6, y: 3)
                 .contentShape(face)
         }.buttonStyle(.plain)
+            .overlay(alignment: .topTrailing) {
+                if let openConn = item.openConnector,
+                   let update = catalogCache.update(for: openConn) {
+                    Button(app.t("热更新 v\(update.version)", "Update v\(update.version)")) {
+                        Task { _ = await catalogCache.stageV2Package(update) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                    .disabled(catalogCache.stagingID != nil)
+                    .padding(flow ? 14 : 12)
+                }
+            }
             .onHover { hovered = $0 }
             .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: hovered)
             .help(app.t("查看连接设置和指南", "View settings and guides"))
@@ -1364,6 +1446,7 @@ struct ConnectorPanel: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if id == "wechat" || id == "feishu" { MediaPackageHint() }
                 if id == "wechat", item.selected {
                     WeChatScopeControl(root: hub.root, exportPath: nil, scope: item.wechatScope) { scope in
                         try hub.setWeChatScope(scope)

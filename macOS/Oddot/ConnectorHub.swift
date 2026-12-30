@@ -76,6 +76,7 @@ struct ConnectorInfo: Identifiable, Sendable {
     var provider: String { ConnectorAccount.provider(id) }
     var zhScope, enScope: String
     var local: LocalConnector?
+    var openConnector: OpenConnector?
     var connected = false
     var awaitingSelection = false
     var paused = false
@@ -526,6 +527,11 @@ enum ConnectorBridge {
             item.timing = rules?[item.id] ?? ConnectorTiming(enabled: rules != nil)
             item.selected = item.timing.enabled
             return item
+        } + OpenConnector.list(root: root).map { connector in
+            var item = connector.info
+            item.timing = rules?[item.id] ?? ConnectorTiming(enabled: rules != nil)
+            item.selected = item.timing.enabled
+            return item
         }
     }
 
@@ -834,6 +840,65 @@ final class ConnectorHub: ObservableObject {
         }
         updateDigests()
         if refreshing { localChanged = true }
+    }
+
+    func installOpenConnector(_ draft: OpenConnector.ImportDraft) throws -> ConnectorInfo {
+        let installed = try OpenConnector.install(draft, root: root)
+        var row = installed.info
+        row.timing = rules[row.id] ?? ConnectorTiming()
+        row.selected = !disabled.contains(row.id)
+        if let idx = items.firstIndex(where: { $0.id == row.id }) {
+            items[idx] = row
+        } else {
+            items.append(row)
+        }
+        updateDigests()
+        refresh()
+        return row
+    }
+
+    func hotUpdateOpenConnector(_ draft: OpenConnector.ImportDraft) throws -> ConnectorInfo {
+        let updated = try OpenConnector.hotUpdate(draft, root: root)
+        var row = updated.info
+        row.timing = rules[row.id] ?? ConnectorTiming()
+        row.selected = !disabled.contains(row.id) && row.timing.enabled
+        if let idx = items.firstIndex(where: { $0.id == row.id }) {
+            items[idx] = row
+        } else {
+            items.append(row)
+        }
+        updateDigests()
+        refresh()
+        return row
+    }
+
+    func upgradeLocalToOpen(_ local: LocalConnector) throws -> ConnectorInfo {
+        let upgraded = try OpenConnector.upgradeFromLocal(local, root: root)
+        if let loaded = try? ConnectorTiming.load(root) {
+            rules = loaded
+        }
+        var row = upgraded.info
+        row.timing = rules[row.id] ?? ConnectorTiming()
+        row.selected = !disabled.contains(row.id) && row.timing.enabled
+        if let idx = items.firstIndex(where: { $0.id == row.id }) {
+            items[idx] = row
+        } else {
+            items.append(row)
+        }
+        updateDigests()
+        refresh()
+        return row
+    }
+
+    func removeOpenConnector(_ connector: OpenConnector) throws {
+        try OpenConnector.remove(slug: connector.slug, root: root)
+        rules.removeValue(forKey: connector.id)
+        try? ConnectorTiming.save(rules, root: root)
+        disabled.remove(connector.id)
+        defaults.set(disabled.sorted(), forKey: preference)
+        items.removeAll { $0.id == connector.id }
+        updateDigests()
+        refresh()
     }
 
     private var localChanged = false

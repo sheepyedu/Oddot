@@ -128,6 +128,10 @@ extension ConnectorBridge {
                 add("本机快照含 \(count) 条记录。", "Local snapshot · \(count) records.")
                 continue
             }
+            if let open = item.openConnector, let count = open.receipt?.count {
+                add("本地快照含 \(count) 条记录。", "Local snapshot · \(count) records.")
+                continue
+            }
             switch item.provider {
             case "wechat":
                 let n = statusInt("sessions")

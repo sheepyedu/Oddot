@@ -1,5 +1,7 @@
 """Reproduce all built-in catalog definitions and helper kits without accessing any user profile."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import io
@@ -8,7 +10,7 @@ import shutil
 import zipfile
 from pathlib import Path
 
-from server import IDS
+from server import IDS, encoded, index_v2
 
 HERE = Path(__file__).resolve().parent
 GUIDES = HERE.parents[1] / "Resources/SourceGuides"
@@ -110,6 +112,17 @@ def build(output=None, update_pins=False):
             zip_bytes = kit_archive(key, data)
             (output / f"{key}.zip").write_bytes(zip_bytes)
             sums.append(f"{hashlib.sha256(zip_bytes).hexdigest()}  {key}.zip")
+        # Copy optional bundled v2 community packages (skipping symlinks)
+        bundled_v2 = HERE / "community-v2"
+        if bundled_v2.is_dir() and not bundled_v2.is_symlink():
+            dst_v2 = output / "community-v2"
+            dst_v2.mkdir(mode=0o700, exist_ok=True)
+            for p in sorted(bundled_v2.iterdir()):
+                if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
+                    shutil.copyfile(p, dst_v2 / p.name)
+        # Emit Open Connector Platform v2 static catalog alongside v1 files (SHA256SUMS.txt format preserved)
+        v2_catalog = index_v2(base_dir=output, include_store=False)
+        (output / "index-v2.json").write_bytes(encoded(v2_catalog))
         (output / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
     print("Verified", len(definitions), "Oddot connector definitions and client pins")
 

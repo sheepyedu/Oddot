@@ -10,6 +10,7 @@ import stat
 import subprocess
 import time
 import wave
+from . import media as shared
 from pathlib import Path
 
 MIB = 1024 * 1024
@@ -329,6 +330,7 @@ def snapshot_data(kind, ref):
 
 class Media:
     def __init__(self, load=None, seconds=30):
+        self.capabilities = shared.installed()
         self.load = load
         self.until = time.monotonic() + seconds
         self.remaining = 64 * MIB
@@ -337,6 +339,7 @@ class Media:
     def extract(self, kind, path, ref=None):
         if (
             kind not in EXTENSIONS
+            or shared.KINDS.get(kind) not in self.capabilities
             or time.monotonic() >= self.until
             or self.remaining <= 0
         ):
@@ -357,7 +360,19 @@ class Media:
             self.remaining -= len(data)
             key = (kind, hashlib.sha256(data).digest())
             if key not in self.cache:
-                if kind == "文件":
+                from .feishu.content import NATIVE
+                if NATIVE.is_file() and kind != "文件" and not data.startswith((b"#!SILK_V3", b"\x02#!SILK_V3")):
+                    operation = shared.KINDS[kind]
+                    value = shared.process({"protocol":shared.PROTOCOL, "request_id":"wechat",
+                        "operation":operation, "input":{"handle":"attachment"}},
+                        assets={"attachment":data}, enabled=self.capabilities)
+                    parts = [part["text"] for part in value["segments"]]
+                    if kind == "视频" and "transcribe" in self.capabilities:
+                        speech = shared.process({"protocol":shared.PROTOCOL, "request_id":"wechat-audio",
+                            "operation":"transcribe","input":{"handle":"attachment"}},
+                            assets={"attachment":data},enabled=self.capabilities)
+                        parts += [part["text"] for part in speech["segments"]]
+                elif kind == "文件":
                     parts = (
                         [data[:8192].decode("utf-8-sig")]
                         if b"\0" not in data[:8192]
