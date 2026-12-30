@@ -344,13 +344,18 @@ import SQLite3
                     precondition(app.desk.todos.contains { $0.id == todo.id })
                 } else {
                     precondition(!app.memoryReadOnly && !library.dreamWriting && app.dreamSafeAccess == .full)
-                    precondition(prompt.contains("· late ·"), "only historical material is pending")
+                    // Historical rows join the scheduled window. A retry with no
+                    // remaining forward window can still run the dedicated late pass.
+                    let expected = imported == 0 ? 4 : imported == 1 ? 2 : 1
+                    precondition(prompt.contains("is_late=\(expected)") &&
+                        (prompt.contains("· increment ·") || (imported >= 4 && prompt.contains("· late ·"))),
+                        "historical evidence must retain its original classification")
                 }
                 app.navigate(.page(.memory))
                 precondition(app.section == .memory && library.matching("before").count == 1)
                 app.navigate(.page(.work))
                 precondition(app.section == .work)
-                if prompt.contains("· late ·") {
+                if runtime != nil {
                     imported += 1
                     if imported == 1 {
                         // Two arrivals while the model works wait for the next clock window.
@@ -447,14 +452,15 @@ import SQLite3
         runtime.tick(app: app, memories: library)
         try await settle()
         precondition(imported == 2 && runtime.history.cursor == secondDue)
-        // Move the next deadline off the even-hour schedule with an explicit scan.
+        // A one-off scan must leave the next automatic deadline alone.
+        let nextBeforeManual = runtime.nextTrigger
         clock.addTimeInterval(17 * 60)
         runtime.runNow(app: app, memories: library)
         try await settle()
-        precondition(imported == 2 && runtime.history.manualAnchor == clock)
+        precondition(imported == 2 && runtime.history.manualAnchor == nil)
         let anchor = runtime.history.manualAnchor
-        guard let anchoredDue = runtime.nextTrigger, anchoredDue == clock.addingTimeInterval(runtime.history.period) else {
-            preconditionFailure("manual scan did not move the next deadline")
+        guard let anchoredDue = runtime.nextTrigger, anchoredDue == nextBeforeManual && anchoredDue == secondDue.addingTimeInterval(runtime.history.period) else {
+            preconditionFailure("manual scan moved the next deadline")
         }
         clock.addTimeInterval(1)
         try add(14)
@@ -478,13 +484,13 @@ import SQLite3
         runtime.runNow(app: app, memories: library)
         try await settle()
         precondition(imported == 4 && !runtime.paused && runtime.history.seen.values.filter { $0.source == "wechat" }.count == 7)
-        precondition(runtime.history.manualAnchor == clock && runtime.nextTrigger == clock.addingTimeInterval(runtime.history.period))
+        let retainedDeadline = anchoredDue.addingTimeInterval(runtime.history.period)
+        precondition(runtime.history.manualAnchor == anchor && runtime.nextTrigger == retainedDeadline)
         precondition(library.save(record) && app.persist(todo) && app.dreamSafeAccess == .full)
         // No new hub revision. Only a manual scan sees this old row. A local
         // edit during that scan must preserve the same scope for the next tick.
         try add(15)
         clock.addTimeInterval(1)
-        let manualTime = clock
         editDuringImport = true
         runtime.runNow(app: app, memories: library)
         try await settle()
@@ -494,8 +500,8 @@ import SQLite3
         clock.addTimeInterval(65)
         runtime.tick(app: app, memories: library)
         try await settle()
-        precondition(imported == 6 && runtime.history.manualAnchor == manualTime && runtime.issue == nil)
-        precondition(runtime.nextTrigger == manualTime.addingTimeInterval(runtime.history.period))
+        precondition(imported == 6 && runtime.history.manualAnchor == anchor && runtime.issue == nil)
+        precondition(runtime.nextTrigger == retainedDeadline)
         precondition(runtime.history.seen.values.filter { $0.source == "wechat" }.count == 8)
         precondition(app.desk.todos.first { $0.id == todo.id }?.priority == true)
         print("PASS automatic tick resumes interrupted manual backfill without changing schedule or charging retries")
