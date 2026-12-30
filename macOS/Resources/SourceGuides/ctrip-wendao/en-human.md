@@ -2,22 +2,28 @@
 
 Read-only flight, hotel, attraction and itinerary search
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official API · **Estimated clicks**: 2 · **Official portal**: https://www.ctrip.com/wendao/openclaw
 
-![Ctrip Wendao](../../GuideImages/ctrip-wendao/en.svg)
+## Setup steps
 
-1. Ctrip Wendao authorization · Sign in with your personal Ctrip account at https://www.ctrip.com/wendao/openclaw to generate and copy your personal authorization code (API token).
+![Ctrip Wendao setup workflow](../../GuideImages/ctrip-wendao/en.svg)
 
-2. Oddot · Open Ctrip Wendao in Oddot and paste your personal authorization code. Oddot connects directly to Ctrip Wendao's official read-only API (https://wendao-skill-prod.ctrip.com) and stores the code only in macOS Keychain.
+![Ctrip Wendao official portal screenshot](../../GuideImages/ctrip-wendao/portal.png)
 
-3. Verify connection · Confirm the third-party notice and click Connect and sync to verify connectivity and available travel search tools.
+![Oddot setup screen](../../GuideImages/ctrip-wendao/ui-zh.png)
 
-4. Plan itineraries in Home chat · Look up flight reference fares, hotel info, attraction recommendations and multi-day travel guides in Home chat. Actual reservations must be completed separately in the official Ctrip app.
+1. Get a personal Ctrip Wendao token · Sign in at https://www.ctrip.com/wendao/openclaw to generate and copy your personal API token (or double-click the bundled `.command` script).
 
-## Read-only boundary and privacy
+2. Connect in Oddot with Smart paste · Open Ctrip Wendao and click Smart paste to fill your token (saved to macOS Keychain). Oddot connects directly to the official read-only endpoint (`https://wendao-skill-prod.ctrip.com/api/v1/query`).
 
-- 100% read-only with no booking: Supports flight, hotel, attraction and itinerary search only. Booking, payment, rebooking and cancellation are completely unsupported, and private order history or passenger IDs are never read.
-- Your personal authorization code stays only in macOS Keychain and is subject to official rate limits; never share it publicly.
-- Pause or disconnect anytime in details to clear the local code, and regenerate or revoke old codes on Ctrip's authorization page.
+3. Verify connection · Check the third-party confirmation and click Connect and sync to verify `query_travel` availability.
+
+4. Search travel guides (distinct from `ctrip-trips`) · Ask Home chat for reference fares, hotel details, attractions and multi-day itineraries. To offline-archive your personal Ctrip booking confirmations and refund states, use the separate offline `ctrip-trips` connector.
+
+## Privacy & security
+
+- Official read-only channel: Authorized via `https://www.ctrip.com/wendao/openclaw`. Strictly read-only — cannot book, pay, cancel or read private orders or ID numbers.
+- Distinction from `ctrip-trips`: `ctrip-wendao` searches public travel planning info online; `ctrip-trips` offline-parses your personal Ctrip confirmation emails and orders.
+- Credential safety: Personal tokens stay in macOS Keychain with HTTPS allowlists and no redirects; disconnect anytime and rotate tokens on the Ctrip Wendao portal.

@@ -1,30 +1,35 @@
 # WeCom
 
-Use WeCom on your phone to authorize a bot for selected work data. Your organization must allow bots and the features you select. An admin session in Chrome does not grant this permission.
+Scan with WeCom to pair a read-only bot for selected work data
 
-## Connect
+> **Channel**: Official API (built-in) · **Estimated clicks**: 2–3 · **Official portal**: https://developer.work.weixin.qq.com
 
-![WeCom](../../GuideImages/wecom/en.svg)
+## Setup steps
 
-1. Click “Scan with WeCom” and scan within five minutes. Check the organization, bot and permissions on your phone before confirming. No password, verification code or browser cookie is needed.
+![WeCom setup workflow](../../GuideImages/wecom/en.svg)
 
-2. Choose a scope that contains records. Only To-dos is selected initially. Ask your administrator for access or deselect any unavailable scopes.
+![Oddot setup screen](../../GuideImages/wecom/ui-zh.png)
 
-3. Click “Connect and sync”. Check the time and count, then expand “Recent local records”. An empty result verifies access but adds no memories.
+1. Scan with WeCom · Open WeCom in Oddot, click **Scan with WeCom**, and scan the QR code in mobile WeCom within 5 minutes. Confirm the organization, bot and scopes on your phone — no password, verification code or browser cookie is needed.
+
+2. Choose read-only scopes · Select at least one scope with data (To-dos is selected by default; Calendar, Meetings, Document index and Bot sessions are optional). Uncheck any scope your organization has not enabled.
+
+3. Connect and sync · Click Connect and sync, then check the sync timestamp, record count and Recent local records.
+
+4. Renew or switch organizations · WeCom bot authorizations typically expire every 7 days and Oddot warns ahead of expiry. Always click Disconnect before re-scanning or switching organizations.
 
 ## Data included
 
-- To-dos created in the last 30 calendar days, both open and completed.
-- Calendar items and scheduled meetings covering the previous 21 days, today and the next seven days. A scheduled meeting does not prove attendance. No media or transcripts are downloaded.
-- Document index for files visited within 30 days. Includes titles, types, modification times and available links. File contents stay in WeCom.
-- Bot sessions include recent conversation names and last activity times. Organizations with more than 10 members do not expose employee chat bodies, and no employee chat text is read or sent.
+- To-dos: open and completed items created within the last 30 calendar days.
 
-## Privacy and removal
+- Calendar & meetings: schedules from the past 21 days, today and the next 7 days (no recordings or transcripts).
 
-Oddot uses read operations only. The bundled official client reports calling process names to WeCom. Its credentials are encrypted locally in a dedicated directory with a local key fallback. Protect access to your Mac account.
+- Document index: titles, types, timestamps and links for documents accessed in the past 30 days (no document bodies).
 
-Sync runs every 20 minutes by default while Oddot is running. WeCom background authorization typically requires renewal every 7 days; Oddot reminds you to scan again when renewal is due or expires. A successful sync replaces the snapshot with your selected scope. With “Use in Oddot” on, selected records can inform search, Dreaming and reviews, and may be shared with your chosen model.
+- Bot sessions: recent bot session titles and timestamps only — never sends messages or reads employee chat text.
 
-If changing scope fails, sync still uses the last successful selection. Turn off “Use in Oddot” to pause.
+## Privacy & security
 
-Before scanning again, including after authorization expires or when switching bots or organizations, click “Disconnect” to remove local authorization files and the snapshot. Revoke the bot separately in WeCom. Existing memories are managed separately.
+- Official read-only channel: Oddot calls read-only query APIs only, never sends messages, and never reads employee direct/group chat bodies for organizations over 10 members. The bundled official WeCom client reports calling process names to WeCom.
+- Encrypted local storage: Authorization state is stored encrypted in a dedicated local directory on your Mac; protect your macOS user account.
+- Refresh & removal: Refreshes every 20 minutes while Oddot runs and retains prior snapshots if a scope change fails. Pause via Use in Oddot, or click Disconnect and revoke the bot in WeCom.

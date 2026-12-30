@@ -12,7 +12,33 @@ from .. import accounts
 
 
 class Problem(Exception):
-    pass
+    def __init__(self, message, *, retry_after=None, retried=False):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.retried = retried
+
+
+def _retry_after(headers, cap=5.0):
+    if headers is None:
+        return None
+    raw = headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        val = float(str(raw).strip())
+    except ValueError:
+        return None
+    return min(cap, max(0.0, val))
+
+
+def _is_secondary_rate_limit(code, headers):
+    if code == 429:
+        return True
+    if code != 403 or headers is None:
+        return False
+    if headers.get("Retry-After") is not None:
+        return True
+    return str(headers.get("X-RateLimit-Remaining", "")).strip() == "0"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -35,7 +61,13 @@ def checked(obj):
 
 
 def gh_path():
-    return shutil.which("gh") or "/opt/homebrew/bin/gh"
+    found = shutil.which("gh")
+    if found:
+        return found
+    for candidate in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh"):
+        if os.path.isfile(candidate):
+            return candidate
+    return "/opt/homebrew/bin/gh"
 
 
 def environment():
@@ -100,22 +132,39 @@ class UserTokenHTTP:
         token = self.provider()
         if not token:
             raise Problem("login_required")
-        request = Request(
-            "https://api.github.com/graphql",
-            data=payload,
-            headers={
-                "Authorization": "Bearer " + token,
-                "Content-Type": "application/json",
-                "User-Agent": "Oddot-Connectors",
-            },
-        )
-        try:
-            with self._open(request, timeout=80) as r:
-                return checked(json.load(r))
-        except HTTPError as e:
-            raise Problem("http_" + str(e.code)) from None
-        except (OSError, URLError, ValueError):
-            raise Problem("network_or_response") from None
+        for attempt in range(3):
+            request = Request(
+                "https://api.github.com/graphql",
+                data=payload,
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Content-Type": "application/json",
+                    "User-Agent": "Oddot-Connectors",
+                },
+            )
+            try:
+                with self._open(request, timeout=80) as r:
+                    return checked(json.load(r))
+            except HTTPError as e:
+                code = e.code
+                headers = getattr(e, "headers", None)
+                try:
+                    e.close()
+                except Exception:
+                    pass
+                ra = _retry_after(headers, cap=5.0)
+                secondary = _is_secondary_rate_limit(code, headers)
+                if (secondary or code in (502, 503, 504)) and attempt < 2:
+                    delay = ra if ra is not None else min(5.0, float(2**attempt))
+                    time.sleep(delay)
+                    continue
+                if code == 403 and secondary:
+                    raise Problem("rate_limited", retry_after=ra, retried=True) from None
+                raise Problem(
+                    "http_" + str(code), retry_after=ra, retried=(attempt > 0)
+                ) from None
+            except (OSError, URLError, ValueError):
+                raise Problem("network_or_response") from None
 
 
 VIEWER = "viewer {id login}"
@@ -216,18 +265,28 @@ class API:
                 break
             except Problem as e:
                 if (
-                    str(e)
+                    getattr(e, "retried", False)
+                    or str(e)
                     not in (
                         "timeout",
                         "network_or_response",
                         "gh_unavailable",
+                        "http_429",
                         "http_502",
                         "http_503",
+                        "http_504",
+                        "rate_limited",
                     )
                     or attempt == 2
                 ):
                     raise
-                time.sleep(2**attempt)
+                ra = getattr(e, "retry_after", None)
+                delay = (
+                    min(5.0, max(0.0, float(ra)))
+                    if isinstance(ra, (int, float))
+                    else min(5.0, float(2**attempt))
+                )
+                time.sleep(delay)
         user = data.get("viewer") or {}
         if not user.get("id") or not user.get("login"):
             raise Problem("login_required")

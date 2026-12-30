@@ -2,11 +2,15 @@
 
 Read accessible issues, state, descriptions and updates.
 
-Third-party connector. Verify the publisher and scope before granting access.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://linear.app/settings/api
 
-![Linear](../../GuideImages/linear/en.svg)
+## Setup steps
+
+![Linear setup workflow](../../GuideImages/linear/en.svg)
+
+![Oddot setup screen](../../GuideImages/linear/ui-zh.png)
 
 1. Linear · Sign in at https://linear.app/settings/api and open Security & access.
 
@@ -16,6 +20,8 @@ Third-party connector. Verify the publisher and scope before granting access.
 
 4. Oddot · Connect and check up to 1000 recently updated issues. Revoke and replace expired keys in Linear.
 
-## Sync and privacy
+> Quick-start tip: Oddot supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 Refreshes every 20 minutes while Oddot runs. When enabled, matching records may be sent to your selected model for search or review. Pause or disconnect in details.

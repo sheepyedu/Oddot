@@ -1,23 +1,27 @@
 # Local Market MCP
 
-Local FinanceMCP or AKShare-One read-only market bridge
+Local FinanceMCP, AKShare-One or akshare-mcp read-only bridge
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Community self-hosted bridge · **Estimated clicks**: 2 · **Project**: https://github.com/guangxiangdebizi/FinanceMCP
 
-![Local Market MCP](../../GuideImages/finance-local/en.svg)
+## Setup steps
 
-1. Run a local market MCP · Start `FinanceMCP` or `AKShare-One MCP` on your Mac or trusted LAN host and keep any upstream data provider keys inside that local process.
+![Local Market MCP setup workflow](../../GuideImages/finance-local/en.svg)
 
-2. Bind in Oddot · Open Local Market MCP in Oddot and enter your localhost or LAN MCP endpoint and optional local access token (saved strictly in macOS Keychain).
+![Oddot setup screen](../../GuideImages/finance-local/ui-zh.png)
 
-3. Verify tools · Click Connect and sync to confirm connectivity and inspect the available read-only market lookup tools.
+1. Start a local market MCP server · Run `FinanceMCP` (`:3000/mcp`), `AKShare-One` (`:8081/mcp`) or `akshare-mcp` (`:8000/mcp`) on your Mac or trusted LAN with upstream data credentials kept inside your local process (or double-click the bundled `.command` script to probe running ports).
 
-4. Research in Home chat · Query multi-market quotes, fund NAVs, macro indicators and public financial statements directly in Home chat.
+2. 1-click auto-detected port fill in Oddot · Open Local Market MCP: Oddot automatically probes localhost `:3000`, `:8081` and `:8000` on open and displays green 1-click fill chips for any running server (presets for `FinanceMCP :3000/mcp`, `AKShare-One :8081/mcp` and `Local :8000/mcp` are also available; optional local token supports Smart paste).
 
-## Safety and disclaimer
+3. Verify read-only tools · Check the third-party confirmation and click Connect and sync to validate connectivity and load read-only market and filing tools.
 
-- Strictly read-only market research: never connects to brokerage accounts and never supports order placement, trading or transfers.
-- Upstream market keys stay inside your own local service; Oddot only talks to your local/LAN MCP bridge. Pause or disconnect anytime in details.
-- Market quotes and financial summaries are for informational research only and do not constitute investment advice; quotes may be delayed, so always verify against official exchange disclosures.
+4. Query quotes & filings in Home chat · Enable Use in Oddot to compare equities, funds, macro indicators and public financial statements.
+
+## Privacy & security
+
+- Self-hosted local/LAN bridge: Restricts endpoints to loopback, private LAN or `.local` hosts only (blocks untrusted public hosts and cloud metadata IPs to prevent SSRF).
+- Strictly read-only: Never connects to brokerage trading accounts and never places orders, cancels trades or transfers funds.
+- Research disclaimer: Quotes and financial metrics are for personal research only and are not investment advice; data may be delayed — always verify against official exchange filings.

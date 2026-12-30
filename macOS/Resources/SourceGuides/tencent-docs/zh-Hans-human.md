@@ -2,9 +2,15 @@
 
 近期在线文档索引与官方远程 MCP 读写
 
+> **接入方式**：官方通道（原生内置） · **预计点击**：约 2–3 次 · **官方入口**：https://docs.qq.com/open/auth/mcp.html
+
 ## 操作步骤
 
-![腾讯文档](../../GuideImages/tencent-docs/zh-Hans.svg)
+![腾讯文档 接入流程](../../GuideImages/tencent-docs/zh-Hans.svg)
+
+![腾讯文档 官方页面实机截图](../../GuideImages/tencent-docs/portal.png)
+
+![奇异点实机配置界面](../../GuideImages/tencent-docs/ui-zh.png)
 
 1. 腾讯文档 · 使用 QQ 或微信访问 https://docs.qq.com/open/auth/mcp.html，生成 1 年期个人 MCP Token。
 
@@ -14,7 +20,9 @@
 
 4. 首页对话读写 · 连接后可在首页对话按需调用腾讯文档官方远程 MCP 读写文档、表格、脑图与流程图；涉及创建或修改的写操作前，奇异点会强制请你确认。
 
-## 同步与隐私
+> 快捷操作提示：凭证栏支持一键「智能粘贴」（直接粘贴整段 `mcpServers` JSON、`curl` 命令或含参数链接自动提取密钥）。
+
+## 隐私与安全
 
 - 默认每 20 分钟在奇异点运行时更新近期文档索引；详细正文仅在你对话调用时按需读取。
 - 开启「用于奇异点」后，同步的文档索引可用于检索、整理和复盘，可能发送给所选模型。

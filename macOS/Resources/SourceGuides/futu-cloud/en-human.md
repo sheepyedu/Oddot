@@ -2,11 +2,17 @@
 
 Live market quotes, watchlists and read-only holdings
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://mcp.futunn.com/mcp
 
-![Futu Cloud](../../GuideImages/futu-cloud/en.svg)
+## Setup steps
+
+![Futu Cloud setup workflow](../../GuideImages/futu-cloud/en.svg)
+
+![Futu Cloud official portal screenshot](../../GuideImages/futu-cloud/portal.png)
+
+![Oddot setup screen](../../GuideImages/futu-cloud/ui-zh.png)
 
 1. Futu Cloud authorization · Sign in through Futu's official cloud MCP endpoint (https://mcp.futunn.com/mcp) to obtain your access token. Start with read-only permissions only (such as `quote:read` and `trade:read`), and leave trading write scopes (`trade:write`) unchecked.
 
@@ -16,7 +22,9 @@ Third-party connector. Verify the publisher and access scope to protect your pri
 
 4. Quotes, watchlists and holdings · Query live quotes, watchlists and portfolio holdings in Home chat. If your token includes any write capability, Oddot enforces an explicit confirmation prompt before any change runs.
 
-## Permissions and privacy
+> Quick-start tip: Oddot supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 - Start with read-only scopes: Grant only quote and portfolio read permissions first and avoid trading write permissions to prevent accidental orders at the token level. Market data is informational only and is not investment advice.
 - Oddot never stores your Futu login password or trading PIN; authorization tokens remain solely in macOS Keychain.

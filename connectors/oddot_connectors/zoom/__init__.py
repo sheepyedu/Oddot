@@ -25,6 +25,17 @@ def stamp(value):
     return utc(d.timestamp())
 
 
+def _ts_val(value) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        d = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            raise ValueError("zoom_unknown_timezone")
+        return d.timestamp()
+    raise TypeError("invalid_timestamp")
+
+
 class Zoom(Http):
     def __init__(self, creds, days=30, chat=False):
         super().__init__("https://api.zoom.us/v2", creds["access"])
@@ -220,7 +231,7 @@ class Local:
             ):
                 row = json.loads(payload)
                 meta = row["meta"]
-                a, b = max(start, meta["start"]), min(end, meta["end"])
+                a, b = max(start, _ts_val(meta["start"])), min(end, _ts_val(meta["end"]))
                 if a >= b:
                     continue
                 yield Item(
@@ -263,12 +274,15 @@ class Local:
                 ".m4a": "recording",
                 ".zoom": "unconverted",
             }.get(path.suffix.lower())
-            if path.name.lower() in (
+            lower_name = path.name.lower()
+            if lower_name in (
                 "meeting_saved_chat.txt",
                 "chat.txt",
                 "zoom_chat.txt",
             ):
                 kind = "meeting_chat"
+            elif lower_name == "meeting_saved_closed_caption.txt":
+                kind = "captions"
             if kind:
                 yield path, kind
 

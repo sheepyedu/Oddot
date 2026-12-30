@@ -13,6 +13,40 @@ struct ThirdPartyMark:View {
             .padding(.vertical,3).padding(.horizontal,7).background(Aizuri.warning.opacity(0.09),in:.rect(cornerRadius:4)).fixedSize()
     }
 }
+struct TrustTierBadge: View {
+    @EnvironmentObject private var app: OddotStore
+    let tier: ExtraSource.TrustTier
+    private var tint: Color {
+        switch tier {
+        case .official: return Aizuri.jade
+        case .localOffline: return Aizuri.lake
+        case .community: return Aizuri.warning
+        }
+    }
+    private var icon: String {
+        switch tier {
+        case .official: return "checkmark.seal.fill"
+        case .localOffline: return "internaldrive.fill"
+        case .community: return "person.2.fill"
+        }
+    }
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: 9))
+            Text(tier.label(app.english))
+        }
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(tint)
+        .padding(.vertical, 3)
+        .padding(.horizontal, 7)
+        .background(tint.opacity(0.11), in: .rect(cornerRadius: 4))
+        .fixedSize()
+    }
+}
+@MainActor final class ExchangeSearchBridge: ObservableObject {
+    static let shared = ExchangeSearchBridge()
+    @Published var pendingQuery: String = ""
+}
 struct SourceWarning: View {
     @EnvironmentObject private var app:OddotStore
     var body: some View {
@@ -187,6 +221,7 @@ struct ConnectorExchange:View {
     private let market = ConnectorMarket.oddot
     @EnvironmentObject private var app:OddotStore
     @ObservedObject private var hub=ConnectorHub.shared
+    @ObservedObject private var searchBridge = ExchangeSearchBridge.shared
     @AppStorage(ExchangePackage.retryKey) private var retry=ExchangePackage.retryDefault
     @State private var items:[ExchangePackage]=[]
     @State private var waiting=false
@@ -194,6 +229,9 @@ struct ConnectorExchange:View {
     @State private var issue: Issue?
     @State private var approval:ExchangePackage?
     @State private var share:ConnectorInfo?
+    @State private var searchQuery = ""
+    @State private var selectedTier: ExtraSource.TrustTier? = nil
+    @State private var selectedCategory: ExtraSource.CatalogCategory? = nil
     let open:(ConnectorInfo)->Void
     private enum Issue { case catalog, download }
 
@@ -203,6 +241,43 @@ struct ConnectorExchange:View {
 
     private func scope(_ entry: ExchangePackage) -> String {
         entry.builtin.map { app.english ? $0.english : $0.scope } ?? entry.scope
+    }
+
+    private func tier(for entry: ExchangePackage) -> ExtraSource.TrustTier {
+        entry.builtin?.trustTier ?? .community
+    }
+
+    private var filteredItems: [ExchangePackage] {
+        let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return items.filter { entry in
+            if let selectedTier, tier(for: entry) != selectedTier { return false }
+            if let selectedCategory {
+                guard entry.builtin?.category == selectedCategory else { return false }
+            }
+            if !term.isEmpty {
+                if let src = entry.builtin {
+                    return src.matches(term) || entry.name.localizedCaseInsensitiveContains(term) || entry.scope.localizedCaseInsensitiveContains(term)
+                }
+                return [entry.id, entry.name, entry.scope].joined(separator: " ").localizedCaseInsensitiveContains(term)
+            }
+            return true
+        }
+    }
+
+    @ViewBuilder
+    private func filterPill(label: String, icon: String? = nil, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let icon { Image(systemName: icon).font(.system(size: 10)) }
+                Text(label).font(.caption.weight(active ? .semibold : .regular))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(active ? app.accent.opacity(0.16) : Aizuri.well, in: .capsule)
+            .foregroundStyle(active ? app.accent : Aizuri.ink)
+            .overlay(Capsule().strokeBorder(active ? app.accent.opacity(0.45) : Aizuri.rule, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
     }
 
     var body:some View {
@@ -224,13 +299,74 @@ struct ConnectorExchange:View {
                 HStack {
                     ConnectorLogo(id:item.id,size:24)
                     Button(item.title(app.english)){open(item)}.buttonStyle(.plain)
-                    if item.thirdParty { ThirdPartyMark() }
+                    if let extra = ExtraSource.info(item.id) {
+                        TrustTierBadge(tier: extra.trustTier)
+                    } else if item.thirdParty {
+                        ThirdPartyMark()
+                    }
                     Spacer()
                     Button(app.t("分享","Share"),systemImage:"square.and.arrow.up"){share=item}
                 }.padding(.horizontal,12).frame(height:44).printSurface(Aizuri.field, radius: 7)
             }
-            Text(app.t("其他连接器","Other connectors")).font(.headline).padding(.top,8)
+            HStack {
+                Text(app.t("其他连接器","Other connectors")).font(.headline)
+                Spacer()
+                if !items.isEmpty {
+                    Text(app.t("显示 \(filteredItems.count) / \(items.count)", "Showing \(filteredItems.count) / \(items.count)"))
+                        .font(.caption).foregroundStyle(Aizuri.secondary)
+                }
+            }.padding(.top,8)
             SourceWarning()
+
+            // Search bar & trust-tier / category filters
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Aizuri.secondary)
+                    TextField(
+                        app.t("搜索市场连接器，如 淘宝 / 美团 / 12306 / 小红书 / 地图 / 笔记",
+                              "Search catalog (e.g. Taobao, Meituan, 12306, maps, notes)"),
+                        text: $searchQuery
+                    )
+                    .textFieldStyle(.plain)
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(Aizuri.secondary)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .printSurface(Aizuri.field, radius: 8)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        filterPill(label: app.t("全部", "All"), active: selectedTier == nil) {
+                            selectedTier = nil
+                        }
+                        ForEach(ExtraSource.TrustTier.allCases, id: \.self) { tCase in
+                            filterPill(label: tCase.label(app.english), active: selectedTier == tCase) {
+                                selectedTier = (selectedTier == tCase) ? nil : tCase
+                            }
+                        }
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        filterPill(label: app.t("全部领域", "All categories"), active: selectedCategory == nil) {
+                            selectedCategory = nil
+                        }
+                        ForEach(ExtraSource.CatalogCategory.allCases, id: \.self) { cat in
+                            filterPill(label: cat.label(app.english), icon: cat.symbol, active: selectedCategory == cat) {
+                                selectedCategory = (selectedCategory == cat) ? nil : cat
+                            }
+                        }
+                    }
+                }
+            }
+
             Toggle(app.t("公开目录或下载超时时，允许直连网站重试一次","Allow one direct retry if public catalog or download requests time out"),isOn:$retry).font(.caption)
             if waiting || downloading {ProgressView().controlSize(.small)}
             if issue == .catalog {
@@ -240,11 +376,29 @@ struct ConnectorExchange:View {
                 Text(app.t("下载或校验失败，请刷新目录后重试。","Download or verification failed. Refresh the catalog and try again."))
                     .foregroundStyle(Aizuri.warning)
             }
-            ForEach(items) { entry in
+            if !waiting && !items.isEmpty && filteredItems.isEmpty {
+                HStack(spacing: 10) {
+                    Text(app.t("没有符合当前筛选条件的连接器。", "No connectors match the current filter."))
+                        .font(.callout).foregroundStyle(Aizuri.secondary)
+                    Button(app.t("重置筛选", "Reset filters")) {
+                        searchQuery = ""
+                        selectedTier = nil
+                        selectedCategory = nil
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 6)
+            }
+            ForEach(filteredItems) { entry in
                 HStack(spacing:12) {
                     ConnectorLogo(id:entry.id,size:34)
                     VStack(alignment:.leading,spacing:4) {
-                        HStack {Text(verbatim:title(entry)).fontWeight(.medium);ThirdPartyMark()}
+                        HStack(spacing: 6) {
+                            Text(verbatim:title(entry)).fontWeight(.medium)
+                            TrustTierBadge(tier: tier(for: entry))
+                            if entry.builtin == nil { ThirdPartyMark() }
+                        }
                         Text(verbatim:scope(entry)).font(.callout).foregroundStyle(Aizuri.secondary)
                     }
                     Spacer()
@@ -271,6 +425,19 @@ struct ConnectorExchange:View {
             Text(title(entry)+" · "+scope(entry)+"\n"+app.t(
                 "仅下载连接器定义和指南，不包含外部工具，也不会授予数据访问权限。",
                 "This downloads the definition and guide only. External tools are separate. No data access is granted."))
+        }
+        .onAppear {
+            if !searchBridge.pendingQuery.isEmpty {
+                searchQuery = searchBridge.pendingQuery
+                searchBridge.pendingQuery = ""
+            }
+        }
+        .onChange(of: searchBridge.pendingQuery) { _, next in
+            guard !next.isEmpty else { return }
+            searchQuery = next
+            selectedTier = nil
+            selectedCategory = nil
+            searchBridge.pendingQuery = ""
         }
         .task{await refresh()}
     }

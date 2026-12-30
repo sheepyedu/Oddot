@@ -14,7 +14,7 @@ enum SectionID: String, CaseIterable, Identifiable {
     }
     func title(_ en: Bool) -> String {
         switch self {
-        case .oddot: en ? "Oddot" : "奇异点"
+        case .oddot: OddotEdition.displayName
         case .memory: en ? "Memory" : "记忆"
         case .connectors: en ? "Connectors" : "连接器"
         case .work: "Work"
@@ -813,7 +813,10 @@ struct PersonalDesk: Codable {
     var accent: Color { tone.color }
     var locale: Locale { Locale(identifier: english ? "en_US" : "zh_CN") }
     var activeChat: ChatLog? { desk.chats.first(where: { $0.id == chatID }) }
-    func t(_ zh: String, _ en: String) -> String { english ? en : zh }
+    func t(_ zh: String, _ en: String) -> String {
+        if zh == "奇异点" && en == "Oddot" { return OddotEdition.displayName }
+        return english ? en : zh
+    }
     var userName: String {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.isEmpty, let login = GitHubIdentity.shared.login, !login.isEmpty { return login }

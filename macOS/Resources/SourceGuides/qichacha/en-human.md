@@ -1,23 +1,29 @@
 # Qichacha
 
-Company registry, legal risk, IP and executive lookup
+Company registry, judicial risk, IP and executive lookup
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official API / MCP · **Estimated clicks**: 2 · **Official portal**: https://agent.qcc.com
 
-![Qichacha](../../GuideImages/qichacha/en.svg)
+## Setup steps
 
-1. Qichacha MCP platform · Sign in at https://agent.qcc.com to obtain your personal token or API key. Personal accounts can access the 5 core databases covering company registry, legal risk, operations, intellectual property and executives (extended databases depend on account verification tier).
+![Qichacha setup workflow](../../GuideImages/qichacha/en.svg)
 
-2. Oddot · Open Qichacha in Oddot and paste your credential. Oddot connects directly to Qichacha's official remote MCP (https://agent.qcc.com/mcp) and saves your key only in macOS Keychain.
+![Qichacha official portal screenshot](../../GuideImages/qichacha/portal.png)
 
-3. Verify connection · Confirm the third-party notice and click Connect and sync to confirm server connectivity and available database tools.
+![Oddot setup screen](../../GuideImages/qichacha/ui-zh.png)
 
-4. Company diligence in Home chat · Enter a company name or executive name in Home chat to look up registry profiles, lawsuits and credit risks, trademarks, patents and executive affiliations.
+1. Get a Qichacha MCP token · Sign in at https://agent.qcc.com to obtain your Bearer token (personal accounts include the 5 core databases covering registry, risk, operations, IP and executives), or double-click the bundled `.command` script.
 
-## Quota and privacy
+2. Pick a sub-endpoint & Smart paste · Open Qichacha in Oddot: leave scope blank for default `/mcp/company/stream`, or click one-click presets for `/mcp/risk/stream` (Risk), `/mcp/ipr/stream` (IPR) or `/mcp/operation/stream` (Operation), then click Smart paste to fill your token (saved to Keychain).
 
-- Personal access scope: Personal accounts support read-only queries across Qichacha's 5 core databases; expanded archives and exact call quotas follow your Qichacha account tier and billing rules.
-- Strictly read-only public business lookups: Oddot never modifies platform records and sends only the company names or query filters you ask for.
-- Credentials stay only in macOS Keychain. Pause or disconnect anytime in details to clear local keys, and rotate or revoke credentials at https://agent.qcc.com.
+3. Verify connection · Check the third-party confirmation and click Connect and sync to load the verified read-only tool catalog.
+
+4. Run company due diligence in Home chat · Query company registry profiles, litigation/dishonest risks, trademarks/patents and executive affiliations on demand.
+
+## Privacy & security
+
+- Official remote MCP channel: Connects directly to `https://agent.qcc.com` sub-endpoints (`/mcp/company/stream`, `/mcp/risk/stream`, `/mcp/ipr/stream`, `/mcp/operation/stream`) with HTTPS allowlists and redirects blocked.
+- Account tiers & quotas: Core 5 databases are available on personal accounts; advanced datasets and quotas follow your Qichacha account tier.
+- Read-only & Keychain security: Strictly read-only public business lookups; tokens stay in macOS Keychain and can be revoked anytime at https://agent.qcc.com.

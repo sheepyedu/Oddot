@@ -19,6 +19,7 @@ enum OddotEdition: String, Sendable {
     }
 
     static var isDeepSeek: Bool { current == .deepseek }
+    static var displayName: String { isDeepSeek ? "奇异点" : "Oddot" }
     static var isCodex: Bool { current == .codex }
 
     // Resolve storage and service namespaces before any profile or resource read.

@@ -5,12 +5,16 @@ from .core import Http, Item
 
 
 def rich(parts):
-    return "".join(p.get("plain_text", "") for p in parts)
+    if not isinstance(parts, list):
+        return ""
+    return "".join(p.get("plain_text", "") for p in parts if isinstance(p, dict))
 
 
 def properties(page):
     result = {}
-    for k, p in page.get("properties", {}).items():
+    for k, p in (page.get("properties") or {}).items():
+        if not isinstance(p, dict):
+            continue
         t = p.get("type")
         v = p.get(t)
         if v is None:
@@ -20,9 +24,14 @@ def properties(page):
         elif t in ("number", "checkbox", "email", "phone_number", "url"):
             result[k] = v
         elif t in ("status", "select"):
-            result[k] = v.get("name")
+            result[k] = v.get("name") if isinstance(v, dict) else None
         elif t == "multi_select":
-            result[k] = [x["name"] for x in v]
+            if isinstance(v, list):
+                result[k] = [
+                    x["name"]
+                    for x in v
+                    if isinstance(x, dict) and x.get("name") is not None
+                ]
         elif t == "date":
             result[k] = v
     return result
@@ -56,19 +65,28 @@ class Notion(Http):
                     yield old
                 else:
                     time.sleep(0.36)
-                    data = self.request(f"/pages/{id}/markdown")
+                    try:
+                        data = self.request(
+                            f"/pages/{id}/markdown", params={"markdown_version": "v2"}
+                        )
+                    except RuntimeError as exc:
+                        if str(exc) in ("http_403", "http_404"):
+                            continue
+                        raise
+                    data = data if isinstance(data, dict) else {}
                     # Never persist signed attachment query strings in the Markdown.
                     body = re.sub(
                         r'(https?://[^\s?<>"]+)\?[^\s<>"\)]*(?:X-Amz-|X-Goog-)[^\s<>"\)]*',
                         r"\1",
-                        data["markdown"],
+                        data.get("markdown") or "",
                         flags=re.IGNORECASE,
                     )
+                    props = p.get("properties") or {}
                     title = next(
                         (
-                            rich(v["title"])
-                            for v in p["properties"].values()
-                            if v["type"] == "title"
+                            rich(v.get("title") or [])
+                            for v in props.values()
+                            if isinstance(v, dict) and v.get("type") == "title"
                         ),
                         "",
                     )
@@ -77,13 +95,17 @@ class Notion(Http):
                         last,
                         title,
                         body,
-                        p.get("last_edited_by", {}).get("id", ""),
-                        p["url"],
+                        (p.get("last_edited_by") or {}).get("id", ""),
+                        p.get("url") or "",
                         {
-                            "created": p["created_time"],
-                            "parent": p["parent"],
+                            "created": p.get("created_time") or "",
+                            "parent": p.get("parent") or {},
                             "properties": properties(p),
-                            **({"unknown_blocks": True} if data.get("unknown_block_ids") else {}),
+                            **(
+                                {"unknown_blocks": True}
+                                if data.get("unknown_block_ids")
+                                else {}
+                            ),
                             "partial": bool(
                                 data.get("truncated") or data.get("unknown_block_ids")
                             ),

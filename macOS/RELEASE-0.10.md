@@ -1,8 +1,8 @@
-# 奇异点 Oddot for Mac 0.10（构建 1）
+# Oddot for Mac 0.10（构建 4）
 
 从旧版首次升级，请先看[迁移和签名清单](../docs/UPGRADE.zh-CN.md)。本版使用新的应用标识和资料目录。Mac 负责保存资料、处理对话和执行 Work。手机网关和奇异点 Pulse 手表同步可以分别启用。
 
-Oddot 的 Codex 和 DeepSeek 两个独立更新通道均从构建 1 开始，各自保留原有资料目录。从使用较大构建号的内部测试版升级，请手动替换同一版本的应用一次。后续构建号递增，可通过应用内更新。流光首页输入时只显示外层光带，两套界面的轨道图标和标题栏已调小，青摺与流光的 Dock 图标使用相同的留白。
+两版均通过 Apple 公证。此次修复了更新后重启时日历和辅助功能显示未授权的问题，并修复已有 Work 历史时升级恢复可能失败的问题。两版分开存放资料并验证各自的更新。
 
 本版修复了首页顶部提示与光带之间的黑条。已有首次整理记录的资料库可以直接查看历史。如需继续自动整理，在「整理」中确认增量整理的来源与模型服务。流光待办改用小旗表示重要，用锁表示仅本机。
 
@@ -10,14 +10,14 @@ Oddot 的 Codex 和 DeepSeek 两个独立更新通道均从构建 1 开始，各
 
 ## 安装与启动
 
-1. 请在配备 Apple 芯片、运行 macOS 26 或更高版本的 Mac 上打开[下载页](https://syhy.work/oddot/)。使用 Codex 登录时选 `Oddot-0.10-1-codex-macOS-arm64.zip`，需要「模型与 API」时选 `Oddot-0.10-1-deepseek-macOS-arm64.zip`。将 ZIP 和对应的 `.zip.sha256` 文件放在同一目录，在该目录运行匹配的一行命令。看到 `OK` 后再解压。
+1. 请在配备 Apple 芯片、运行 macOS 26 或更高版本的 Mac 上打开[下载页](https://github.com/sheepyedu/Oddot/releases/tag/v0.10)。使用 Codex 登录时选 `Oddot-0.10-4-codex-macOS-arm64-notarized.zip`，需要「模型与 API」时选 `Oddot-0.10-4-deepseek-macOS-arm64-notarized.zip`。将 ZIP 和对应的 `.zip.sha256` 文件放在同一目录，在该目录运行匹配的一行命令。看到 `OK` 后再解压。
 
    ```sh
-   shasum -a 256 -c Oddot-0.10-1-codex-macOS-arm64.zip.sha256
-   shasum -a 256 -c Oddot-0.10-1-deepseek-macOS-arm64.zip.sha256
+   shasum -a 256 -c Oddot-0.10-4-codex-macOS-arm64-notarized.zip.sha256
+   shasum -a 256 -c Oddot-0.10-4-deepseek-macOS-arm64-notarized.zip.sha256
    ```
-2. 等待已有任务完成并退出旧应用。两个压缩包中都叫 `Oddot.app`，请分别解压到不同目录。如需并存，先在访达中将其中一个改名，例如 `Oddot Work.app`，再把两者移到 `~/Applications`。遇到替换提示请取消。升级时保留原文件名，核对要更新的那份应用。两种配置的资料和权限独立，升级无需删除资料。
-3. 本地签名的应用未经 Apple 公证。确认来源可信后按系统提示打开，必要时在「隐私与安全性」重新授权。先验证首页对话，再按「连接器 → 可使用」中的列表逐项接入。
+2. 两个 ZIP 均包含 `Oddot.app`。请分别解压。如需并存，在访达中先将 DeepSeek 版改名为 `Oddot DeepSeek.app`，再放进 `~/Applications`。手动更新前先保存工作并退出应用，确认版本对应后原位替换，保留资料目录。
+3. 正式安装包已使用 Developer ID 签名并通过 Apple 公证。在「设置 → 通用 → 系统权限」检查实际授权情况。首次从临时签名版本升级，系统可能要求重新确认。请只授予你需要的权限。
 
 ## 配置首页与 Dreaming
 
@@ -25,7 +25,7 @@ Oddot 的 Codex 和 DeepSeek 两个独立更新通道均从构建 1 开始，各
 
 如果没有该设置页，请安装 Codex CLI 并登录自己的账号。两种方式都可以先试发一条不含个人资料的消息，确认有回复后再授权整理。
 
-从源码构建时，先按[构建说明](../README.zh-CN.md#从源码构建)准备 Xcode、uv、zstd 和 Python 环境。在仓库根目录运行 `ODDOT_EDITION=codex CONFIGURATION=Release bash macOS/build.sh` 或 `ODDOT_EDITION=deepseek CONFIGURATION=Release bash macOS/build.sh`。运行 `bash macOS/Tools/build-editions.sh` 会将两套安装包及校验文件分别放进 `dist/codex/` 和 `dist/deepseek/`，不会自动安装。
+本地调试请按[构建说明](../README.zh-CN.md#从源码构建)准备 Xcode、uv、zstd 和 Python 环境，选择 Debug 配置。签名和公证流程见[发布清单](../docs/UPGRADE.zh-CN.md)。
 
 ## 连接器市场
 

@@ -2,9 +2,13 @@
 
 直接输入城市名获取实时与 3 日预报，也支持调用系统快捷指令。
 
+> **接入方式**：官方通道（原生内置） · **预计点击**：约 1–2 次 · **官方入口**：https://open-meteo.com/
+
 ## 操作步骤
 
-![天气](../../GuideImages/apple-weather/zh-Hans.svg)
+![天气 接入流程](../../GuideImages/apple-weather/zh-Hans.svg)
+
+![奇异点实机配置界面](../../GuideImages/apple-weather/ui-zh.png)
 
 1. Oddot · 打开天气，默认处于「城市直连（免配置）」模式。
 
@@ -14,6 +18,6 @@
 
 4. 可选快捷指令 · 若更想读取 Apple 天气 App，切到「Apple 快捷指令」，创建精确命名为 Oddot Weather 且末尾输出文本的快捷指令。
 
-## 同步与隐私
+## 隐私与安全
 
 默认每 20 分钟在 Oddot 运行时更新。开启「用于 Oddot」后，相关记录可用于检索、整理和复盘，可能发送给所选模型。可在详情页暂停或断开。

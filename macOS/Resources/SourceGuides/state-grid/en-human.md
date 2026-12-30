@@ -1,23 +1,27 @@
 # State Grid Power
 
-Offline electricity bill import and periodic usage summary
+Offline electricity bills & SQLite snapshots with TOU breakdown
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Local offline · **Estimated clicks**: 2 · **Official reference**: https://www.95598.cn
 
-![State Grid Power](../../GuideImages/state-grid/en.svg)
+## Setup steps
 
-1. Export electricity bills · Export your monthly power bills or usage statements (`.csv`, `.xlsx`, `.pdf` or JSON snapshot) from the official State Grid app or web portal and save them to your Mac.
+![State Grid Power setup workflow](../../GuideImages/state-grid/en.svg)
 
-2. Select in Oddot · Open State Grid Power in Oddot and pick the local exported files. No State Grid account sign-in, SMS code or network access is required.
+![Oddot setup screen](../../GuideImages/state-grid/ui-zh.png)
 
-3. Offline usage summary · Click Connect and sync to parse billing periods, total kWh, peak/valley breakdowns, tiered pricing progress and payable totals locally.
+1. Prepare local electricity snapshots · Save State Grid billing tables as `.xlsx`, `.csv`, `.json` or `.jsonl`, or point to a local `.sqlite`/`.db` database produced by `sgcc_electricity_new` (opened strictly read-only). Double-click the bundled `.command` script to stage files into `~/Documents/Oddot-Imports/state-grid/` (includes `sample-state-grid.csv`).
 
-4. Review seasonal trends · Check parsed billing periods; only turn on "Use in Oddot" if you want Oddot to compare seasonal usage or estimate remaining tier allowances in chat.
+2. Auto-detect, Scan Downloads or drag-and-drop · Open State Grid Power in Oddot: files in `~/Documents/Oddot-Imports/state-grid/` auto-detect on open, click **Scan Downloads** to pick a recent export, or drag and drop `.xlsx`/`.csv`/`.json`/`.sqlite` files onto the window. Zero login, zero SMS codes, zero network.
 
-## Privacy and safety
+3. Parse tiered & peak/valley usage offline · Check the third-party confirmation and click Connect and sync to extract billing periods, total kWh, sharp/peak/flat/valley TOU splits, tier progress and balance.
 
-- 100% local offline import: zero account login, zero built-in scrapers, zero stored plaintext passwords and zero account-ban risk.
-- Does not process bill payments; meter numbers and statements stay strictly on your Mac and are excluded from automatic Dreaming by default until you enable "Use in Oddot".
-- Disconnect anytime in details to erase the local snapshot while keeping your original bill files untouched.
+4. Review seasonal power trends · Verify period counts and optionally enable Use in Oddot to compare seasonal bills and remaining tier allowances.
+
+## Privacy & security
+
+- 100% local offline import: Parses `.xlsx`, `.csv`, `.json`, `.jsonl` and read-only `sgcc_electricity_new` SQLite databases (`mode=ro`); zero login, zero network and zero scraping.
+- File & safety guards: Never performs bill payment; rejects symlinks and files >64 MiB; supports UTF-8 and GB18030.
+- Local control: Utility account numbers and bills remain strictly on your Mac; disconnect anytime to remove the local index.

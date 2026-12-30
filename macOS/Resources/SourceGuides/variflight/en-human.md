@@ -2,11 +2,17 @@
 
 Live flight status, airport weather and rail-air trips
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://ai.variflight.com
 
-![VariFlight](../../GuideImages/variflight/en.svg)
+## Setup steps
+
+![VariFlight setup workflow](../../GuideImages/variflight/en.svg)
+
+![VariFlight official portal screenshot](../../GuideImages/variflight/portal.png)
+
+![Oddot setup screen](../../GuideImages/variflight/ui-zh.png)
 
 1. VariFlight AI Open Platform · Sign in at https://ai.variflight.com and copy your API key (new accounts include trial quota).
 
@@ -16,7 +22,9 @@ Third-party connector. Verify the publisher and access scope to protect your pri
 
 4. Home chat queries · Query live flight status, on-time rates, airport weather and rail-air transfer options in Home chat. Oddot applies default result-count and summary limits to help conserve your quota.
 
-## Quota and privacy
+> Quick-start tip: Oddot supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 - Strictly read-only queries; ticket booking, changes and payments are not supported.
 - Your API key is stored only in macOS Keychain, and quota usage is tracked in the VariFlight console.

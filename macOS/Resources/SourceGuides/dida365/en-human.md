@@ -2,20 +2,24 @@
 
 Projects, inbox, tasks, subtasks and due dates
 
-## Steps
+> **Channel**: Official API (built-in) · **Estimated clicks**: 2–3 · **Developer portal**: https://developer.dida365.com/manage
 
-![Dida365 / TickTick](../../GuideImages/dida365/en.svg)
+## Setup steps
 
-1. Developer portal · Open the OpenAPI developer console for your account domain (dida365.com or ticktick.com), create a personal app, obtain the Client ID and Client Secret, and set the redirect URI.
+![Dida365 / TickTick setup workflow](../../GuideImages/dida365/en.svg)
 
-2. Oddot · Open Dida365 / TickTick in Oddot, choose dida365.com or ticktick.com, authorize via browser OAuth, or paste an already authorized Access Token directly.
+![Oddot setup screen](../../GuideImages/dida365/ui-zh.png)
 
-3. Confirm credentials · Oddot connects via official OpenAPI v1, and all credentials are saved strictly in macOS Keychain.
+1. Pick service host & fastest auth shortcut · Open Dida365 / TickTick in Oddot and select `dida365.com` or `ticktick.com`. Fastest path: switch to **Manual access token**, sign in to web Dida365 / TickTick, open **Settings → Account → API Token**, and copy your personal token (no OAuth app needed).
 
-4. Connect and sync · Click Connect and sync. Oddot automatically reads your Inbox and project lists including tasks, subtasks and due dates; verify the count and sync time.
+2. Or use Browser OAuth · Under **Browser OAuth**, create an app in the developer portal (`developer.dida365.com/manage` or `developer.ticktick.com/manage`), click Copy in Oddot to set the Redirect URI to `http://127.0.0.1:18765/callback` (minimal read-only scope `tasks:read`), enter Client ID and Client Secret, and click Authorize in browser.
 
-## Sync and privacy
+3. Save token to Keychain · Manual token mode supports Smart paste; Oddot connects directly to official OpenAPI v1 and stores credentials exclusively in macOS Keychain.
 
-- Credentials stay only in your local macOS Keychain.
-- Refreshes every 20 minutes while Oddot runs. When "Use in Oddot" is enabled, matching task records can inform search, Dreaming and reviews, and may be sent to your selected model.
-- Pause or disconnect anytime in details to clear local credentials and snapshots, and revoke the app in your developer console.
+4. Connect and sync · Click Connect and sync to import your Inbox, projects, tasks, subtasks and due dates, then verify the record count and timestamp.
+
+## Privacy & security
+
+- Official OpenAPI v1 channel: Requests minimal read-only scope `tasks:read` with loopback callback `http://127.0.0.1:18765/callback` and connects only to `api.dida365.com/open/v1` or `api.ticktick.com/open/v1`.
+- Keychain-only credentials: Tokens never leave your Mac except to the selected official host.
+- Sync & revocation: Refreshes every 20 minutes while Oddot runs; disconnect anytime to wipe Keychain credentials and local cache, and revoke tokens in web Settings → Account.

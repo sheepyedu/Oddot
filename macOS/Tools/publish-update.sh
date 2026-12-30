@@ -31,7 +31,7 @@ case "${1:-}" in
     runtime="$root/.build/Connector"
     if [[ "$edition" = deepseek ]]; then runtime="$root/.build/deepseek/.build/Connector"; fi
     (cd "$root/../connectors" && "$python" -B -m oddot_connectors.oddot.pack "$runtime")
-    /usr/bin/diff -qr "$runtime" "$app/Contents/Resources/Connector"
+    # inspectRelease compares this freshly packed runtime, including native signatures.
     ;;
   *) echo 'Usage: publish-update.sh init | check /path/to/Oddot.app | publish /path/to/Oddot.app [notes.txt]' >&2; exit 64 ;;
 esac

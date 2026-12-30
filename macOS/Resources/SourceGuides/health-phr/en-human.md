@@ -1,23 +1,27 @@
 # Health & PHR
 
-Local Mirobody, Apple Health, Garmin and lab report archive
+Local Mirobody, Apple Health, Garmin & checkup report archive
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Local archive / Self-hosted MCP · **Estimated clicks**: 2 · **Apple guide**: https://support.apple.com/111776
 
-![Health & PHR](../../GuideImages/health-phr/en.svg)
+## Setup steps
 
-1. Prepare local health data · Run a self-hosted Mirobody PHR locally, or export Apple Health (`export.xml`), Garmin fitness archives and PDF/image physical exam reports to a local folder on your Mac.
+![Health & PHR setup workflow](../../GuideImages/health-phr/en.svg)
 
-2. Optional local OCR parsing · If you convert scanned lab reports to Markdown locally with MinerU before import, we recommend MinerU >= 4.5.3 with the `basic` profile, and always cross-check every value, unit and reference range against the original report.
+![Oddot setup screen](../../GuideImages/health-phr/ui-zh.png)
 
-3. Bind in Oddot · Open Health & PHR in Oddot, select your local folder or enter your local Mirobody endpoint (any token stays strictly in macOS Keychain), then click Connect and sync.
+1. Prepare local health exports or Mirobody · Supports Apple Health `export.zip` (parsed directly without manual unzipping), `export.xml`, Garmin CSV/JSON, Markdown checkup reports (`.md`, e.g. parsed locally with MinerU `>=4.5.3` `basic` mode and human-verified), or a folder of files; or run self-hosted Mirobody MCP (`:8080/mcp`) or the bundled `.command` script (includes `sample-health-phr.xml`).
 
-4. Organize personal trends · Review synced dates and record counts; only enable chat use if you want to summarize historical lab trends or prepare notes before a doctor visit.
+2. Auto-detect, Scan Downloads or drag-and-drop · Open Health & PHR in Oddot: files in `~/Documents/Oddot-Imports/health-phr/` auto-detect on open, click **Scan Downloads** to find a recent `export.zip`, or drag and drop files/folders onto the window. Running local Mirobody `:8080` servers also appear as 1-click chips.
 
-## Privacy and medical disclaimer
+3. Sync with timezone preservation · Check the third-party confirmation and click Connect and sync; original local timezone offsets are strictly preserved.
 
-- 100% local storage: health records and physical exam reports stay strictly on your Mac and are never uploaded to third-party health clouds.
-- Excluded from automatic Dreaming by default for medical privacy; only searchable in chat if you explicitly turn on "Use in Oddot" (relevant excerpts may then be sent to your selected model).
-- Not medical diagnosis: extracted values and summaries are strictly for personal health organization and do not constitute medical diagnosis, clinical advice or treatment plans; always verify against original reports and consult a qualified physician.
+4. Review personal health trends · Verify record counts and report dates; enable Use in Oddot only if you want summaries available in personal chat for visit prep.
+
+## Privacy & security
+
+- 100% local & isolated from Work: Health archives stay on your Mac, never upload to third-party health clouds, and stay excluded from Work contexts unless you explicitly enable Use in Oddot.
+- Archive & SSRF safety: Direct `export.zip` parsing enforces strict uncompressed-size limits and blocks symlinks/Zip Slip; local MCP bridges allow loopback/LAN hosts only.
+- Non-medical disclaimer: Summaries are for personal recordkeeping only and are not medical advice, diagnosis or treatment. Always rely on original lab reports and licensed clinicians.

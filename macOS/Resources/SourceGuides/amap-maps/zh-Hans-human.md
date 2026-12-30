@@ -4,9 +4,15 @@
 
 来自第三方的连接器。请核对发布者和读取范围，避免泄露个人信息。
 
+> **接入方式**：官方通道 · **预计点击**：约 2–3 次 · **官方入口**：https://lbs.amap.com
+
 ## 操作步骤
 
-![高德地图](../../GuideImages/amap-maps/zh-Hans.svg)
+![高德地图 接入流程](../../GuideImages/amap-maps/zh-Hans.svg)
+
+![高德地图 官方页面实机截图](../../GuideImages/amap-maps/portal.png)
+
+![奇异点实机配置界面](../../GuideImages/amap-maps/ui-zh.png)
 
 1. 高德开放平台 · 登录 https://lbs.amap.com，在控制台创建应用并申请「Web 服务」类型的 API Key。
 
@@ -15,6 +21,8 @@
 3. 验证连接 · 点「连接并同步」检测连通性与可用工具状态。
 
 4. 首页对话调用 · 绑定后即可在首页对话实时查询路线规划、周边 POI 检索、地理编码，以及一键唤起高德导航或打车的链接。
+
+> 快捷操作提示：凭证栏支持一键「智能粘贴」（直接粘贴整段 `mcpServers` JSON、`curl` 命令或含参数链接自动提取密钥）。
 
 ## 隐私与安全
 

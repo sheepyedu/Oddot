@@ -39,12 +39,19 @@ def pause():
 def deploy():
     if not (HOME / "settings.json").exists():
         raise Problem("bind_first")
-    if not Path(gh_path()).is_file():
+    use_token = (HOME / "use-token").exists()
+    gh = gh_path()
+    if not use_token and not Path(gh).is_file():
         raise Problem("install_gh")
     runner = HOME / "runner"
     with Engine().locked():
         stop()
         detached.stage_runner(runner, "github")
+        env_path = (
+            "/usr/bin:/bin:/usr/sbin:/sbin"
+            if use_token and not Path(gh).is_file()
+            else str(Path(gh).parent) + ":/usr/bin:/bin:/usr/sbin:/sbin"
+        )
         data = {
             "Label": LABEL,
             "ProgramArguments": [
@@ -64,7 +71,7 @@ def deploy():
             "EnvironmentVariables": {
                 **runtime_env.environment(),
                 "HOME": str(Path.home()),
-                "PATH": str(Path(gh_path()).parent) + ":/usr/bin:/bin:/usr/sbin:/sbin",
+                "PATH": env_path,
             },
         }
         PLIST.parent.mkdir(parents=True, exist_ok=True)

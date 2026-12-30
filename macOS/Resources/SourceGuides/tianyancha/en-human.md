@@ -1,23 +1,29 @@
 # Tianyancha
 
-Company graph, equity penetration and compliance due diligence
+Company graph, equity penetration and due diligence
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official API / MCP · **Estimated clicks**: 2 · **Official portal**: https://open.tianyancha.com
 
-![Tianyancha](../../GuideImages/tianyancha/en.svg)
+## Setup steps
 
-1. Tianyancha Open Platform · Sign in at https://open.tianyancha.com or Tianyancha's official MCP authorization portal to obtain your API token or access credential.
+![Tianyancha setup workflow](../../GuideImages/tianyancha/en.svg)
 
-2. Oddot · Open Tianyancha in Oddot and paste your token. Oddot connects directly to Tianyancha's official remote MCP (https://mcp.tianyancha.com/mcp) and stores credentials only in macOS Keychain.
+![Tianyancha official portal screenshot](../../GuideImages/tianyancha/portal.png)
 
-3. Verify connection · Confirm the third-party notice and click Connect and sync to confirm connectivity and available graph and diligence tools.
+![Oddot setup screen](../../GuideImages/tianyancha/ui-zh.png)
 
-4. Graph and ownership lookup · Enter a company name or registration ID in Home chat to inspect registry details, multi-layer equity penetration, beneficial owners, litigation risks and compliance signals.
+1. Get credentials from Tianyancha Open Platform · Sign in at https://open.tianyancha.com to obtain an OAuth Bearer token or static API key (or double-click the bundled `.command` script).
 
-## Quota and privacy
+2. Select `/mcp` or `/v1` preset & Smart paste · Open Tianyancha in Oddot: choose `OAuth (/mcp)` (blank scope -> `https://mcp.tianyancha.com/mcp`) for OAuth Bearer tokens, or click `API Key (/v1)` (`https://mcp.tianyancha.com/v1`) for static keys, then click Smart paste to fill credentials into macOS Keychain.
 
-- Strictly read-only business graph and due diligence queries; modifying platform records is not supported. Available endpoints and call quotas depend on your Tianyancha account plan.
-- Credentials stay only in macOS Keychain; only the company identifiers you specify in chat are sent to Tianyancha's official service.
-- Pause or disconnect anytime in details to clear local credentials, and manage or rotate tokens at https://open.tianyancha.com.
+3. Verify connection · Check the third-party confirmation and click Connect and sync to load the read-only company graph and due-diligence tools.
+
+4. Query equity graphs in Home chat · Look up company profiles, multi-layer ownership penetration, beneficial owners and compliance risks by company name or credit code.
+
+## Privacy & security
+
+- Official remote MCP channel: Supports both official endpoints — OAuth Bearer (`https://mcp.tianyancha.com/mcp`) and static API key (`https://mcp.tianyancha.com/v1`) — with HTTPS allowlists and no redirects.
+- Read-only & quota limits: Strictly read-only lookups; available datasets and usage quotas follow your Tianyancha Open Platform plan.
+- Keychain security: Credentials stay in macOS Keychain and only explicitly requested queries are sent; disconnect anytime and rotate tokens at https://open.tianyancha.com.

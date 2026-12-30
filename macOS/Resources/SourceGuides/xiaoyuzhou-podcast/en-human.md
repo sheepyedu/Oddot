@@ -2,11 +2,15 @@
 
 Tokenless episode show notes, chapters and top comments
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Local offline · **Estimated clicks**: 1–2 · **Import folder**: `~/Documents/Oddot-Imports/xiaoyuzhou-podcast/`
 
-![Xiaoyuzhou Podcast](../../GuideImages/xiaoyuzhou-podcast/en.svg)
+## Setup steps
+
+![Xiaoyuzhou Podcast setup workflow](../../GuideImages/xiaoyuzhou-podcast/en.svg)
+
+![Oddot setup screen](../../GuideImages/xiaoyuzhou-podcast/ui-zh.png)
 
 1. Copy public episode URLs · Copy the share link of any public Xiaoyuzhou podcast episode you want to summarize or archive.
 
@@ -16,7 +20,9 @@ Third-party connector. Verify the publisher and access scope to protect your pri
 
 4. Build podcast notes · Summarize key takeaways, compare episodes or organize reference notes directly in Home chat.
 
-## Safety and privacy
+> Quick-start tip: Oddot auto-detects `~/Documents/Oddot-Imports/xiaoyuzhou-podcast/` on open; accepts file/folder drag-and-drop; includes 1-click **Import clipboard**; plus the bundled `.command` helper script (preview with `sample-xiaoyuzhou-podcast.json`).
+
+## Privacy & security
 
 - Strictly tokenless read-only parsing: never asks for phone numbers, passwords or session cookies, never touches personal listening history and carries zero account-ban risk.
 - Reads only the public episode pages you explicitly supply; does not download copyrighted full audio tracks or run bulk scraping.

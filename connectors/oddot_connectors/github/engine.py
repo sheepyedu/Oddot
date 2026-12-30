@@ -305,7 +305,14 @@ class Engine:
         groups = ["issues", "prs", "releases"]
         if repo["hasDiscussionsEnabled"]:
             groups.append("discussions")
-        overview = self.api.overview(rid, groups)
+        try:
+            overview = self.api.overview(rid, groups)
+        except Problem as exc:
+            if "discussions" in groups and code(exc) == "forbidden":
+                groups = ["issues", "prs", "releases"]
+                overview = self.api.overview(rid, groups)
+            else:
+                raise
         for kind in groups:
             for x in self.api.nodes(kind, rid, first=overview[kind]):
                 rows.extend(conversation(self.api, uid, rid, kind, x))

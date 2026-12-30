@@ -4,9 +4,15 @@
 
 来自第三方的连接器。请核对发布者和读取范围，避免泄露个人信息。
 
+> **接入方式**：官方通道 · **预计点击**：约 2–3 次 · **官方入口**：https://ai.variflight.com
+
 ## 操作步骤
 
-![飞常准](../../GuideImages/variflight/zh-Hans.svg)
+![飞常准 接入流程](../../GuideImages/variflight/zh-Hans.svg)
+
+![飞常准 官方页面实机截图](../../GuideImages/variflight/portal.png)
+
+![奇异点实机配置界面](../../GuideImages/variflight/ui-zh.png)
 
 1. 飞友 AI 开放平台 · 访问 https://ai.variflight.com 登录并获取 API Key（新账号含体验额度）。
 
@@ -16,7 +22,9 @@
 
 4. 首页对话查询 · 在首页对话中查询实时航班动态、历史准点率、机场天气与空铁联运方案。奇异点默认附加返回条数与摘要限制，帮助你节省体验与调用额度。
 
-## 额度与隐私
+> 快捷操作提示：凭证栏支持一键「智能粘贴」（直接粘贴整段 `mcpServers` JSON、`curl` 命令或含参数链接自动提取密钥）。
+
+## 隐私与安全
 
 - 纯只读航班与行程信息查询，不支持订票、改签或支付。
 - API Key 仅保存在本机钥匙串；调用额度以飞友 AI 开放平台控制台统计为准。

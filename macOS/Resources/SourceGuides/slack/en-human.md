@@ -2,11 +2,15 @@
 
 Read message history for one authorized conversation.
 
-Third-party connector. Verify the publisher and scope before granting access.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://api.slack.com/apps
 
-![Slack](../../GuideImages/slack/en.svg)
+## Setup steps
+
+![Slack setup workflow](../../GuideImages/slack/en.svg)
+
+![Oddot setup screen](../../GuideImages/slack/ui-zh.png)
 
 1. Slack · Create an app for your workspace at https://api.slack.com/apps.
 
@@ -18,6 +22,8 @@ Third-party connector. Verify the publisher and scope before granting access.
 
 5. Oddot · If rate-limited, wait before retrying. Reinstall the app after changing scopes.
 
-## Sync and privacy
+> Quick-start tip: Oddot supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 Refreshes every 20 minutes while Oddot runs. When enabled, matching records may be sent to your selected model for search or review. Pause or disconnect in details.

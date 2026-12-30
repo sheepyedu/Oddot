@@ -2,9 +2,13 @@
 
 Read unlocked notes and their modification dates.
 
-## Steps
+> **Channel**: Official (built-in) · **Estimated clicks**: 1–2 · **Permissions**: macOS System Settings
 
-![Notes](../../GuideImages/apple-notes/en.svg)
+## Setup steps
+
+![Notes setup workflow](../../GuideImages/apple-notes/en.svg)
+
+![Oddot setup screen](../../GuideImages/apple-notes/ui-zh.png)
 
 1. Notes · Create a uniquely named folder with an unlocked note.
 
@@ -14,6 +18,6 @@ Read unlocked notes and their modification dates.
 
 4. Oddot · Sync and check the count. Locked notes and binary attachments are skipped.
 
-## Sync and privacy
+## Privacy & security
 
 Refreshes every 20 minutes while Oddot runs. When enabled, matching records may be sent to your selected model for search or review. Pause or disconnect in details.

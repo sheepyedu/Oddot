@@ -1,6 +1,7 @@
 """Zoom user OAuth with PKCE, fixed loopback listener, no client secret."""
 
 import base64
+import errno
 import fcntl
 import hashlib
 import secrets
@@ -43,8 +44,8 @@ def exchange(client, fields):
     permissions = set(data.get("scope", "").split())
     if (
         not permissions
-        or permissions - ALLOWED
         or not {MEETINGS, "user:read:user"} <= permissions
+        or any(":write" in s or ":delete" in s for s in permissions)
     ):
         raise RuntimeError("zoom_scope_mismatch")
     return {
@@ -131,7 +132,13 @@ def login(profile, client, manual=False):
                 f'<title>{title}</title><script>history.replaceState(null,"","/done")</script>{message}'.encode()
             )
 
-    with HTTPServer(("127.0.0.1", PORT), Handler) as server:
+    try:
+        server = HTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            raise RuntimeError("zoom_oauth_busy") from None
+        raise
+    with server:
         server.timeout = 2
         end = time.monotonic() + 480
         url = "https://zoom.us/oauth/authorize?" + urlencode(

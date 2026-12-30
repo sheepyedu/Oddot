@@ -24,6 +24,10 @@ FAMILIES = {
     "chrome": "Google/Chrome",
     "edge": "Microsoft Edge",
     "brave": "BraveSoftware/Brave-Browser",
+    "arc": "Arc/User Data",
+    "comet": "Comet",
+    "dia": "Dia/User Data",
+    "vivaldi": "Vivaldi",
 }
 MAX_SNAPSHOT = 256 * 1024 * 1024
 
@@ -158,11 +162,98 @@ def snapshot(path):
             time.sleep(0.15 * (attempt + 1))
 
 
+def _is_wal(path):
+    try:
+        with path.open("rb") as f:
+            hdr = f.read(20)
+        if len(hdr) >= 20 and hdr[18:20] == b"\x02\x02":
+            return True
+    except OSError:
+        pass
+    wal = Path(str(path) + "-wal")
+    try:
+        st = wal.lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_size > 0
+    except OSError:
+        return False
+
+
+def _copy_regular(src, dst, remaining):
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Problem("history_unavailable")
+        if st.st_size > remaining:
+            raise Problem("snapshot_too_large")
+        copied = 0
+        with os.fdopen(fd, "rb", closefd=False) as reader, dst.open("wb") as writer:
+            while True:
+                chunk = reader.read(1024 * 1024)
+                if not chunk:
+                    break
+                copied += len(chunk)
+                if copied > remaining:
+                    raise Problem("snapshot_too_large")
+                writer.write(chunk)
+        return copied
+    finally:
+        os.close(fd)
+
+
+def _temp_copy_open(path):
+    tmp = tempfile.TemporaryDirectory(prefix="oddot-browser-")
+    try:
+        os.chmod(tmp.name, 0o700)
+        dst = Path(tmp.name) / path.name
+        remaining = MAX_SNAPSHOT
+        remaining -= _copy_regular(path, dst, remaining)
+        for suffix in ("-wal", "-shm", "-journal"):
+            side = Path(str(path) + suffix)
+            try:
+                st = side.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise Problem("history_unavailable")
+            remaining -= _copy_regular(side, Path(str(dst) + suffix), remaining)
+        db = sqlite3.connect(dst.as_uri() + "?mode=ro", uri=True, timeout=3.0)
+        try:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("BEGIN")
+            db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            return db, tmp
+        except sqlite3.OperationalError:
+            db.close()
+            # WAL sidecar on the private copy may need recovery to build a fresh -shm.
+            db = sqlite3.connect(dst, timeout=3.0)
+            try:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                return db, tmp
+            except Exception:
+                db.close()
+                raise
+        except Exception:
+            db.close()
+            raise
+    except Exception:
+        tmp.cleanup()
+        raise
+
+
 @contextmanager
 def source(path, safari=False):
     ready(path)
-    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.35)
+    timeout = 3.0 if safari else 0.35
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=timeout)
     mode = "readonly"
+    tmp = None
     try:
         try:
             db.execute("PRAGMA query_only=ON")
@@ -170,17 +261,38 @@ def source(path, safari=False):
             db.execute("BEGIN")
             db.execute("SELECT count(*) FROM sqlite_master").fetchone()
         except sqlite3.OperationalError as exc:
-            if safari or getattr(exc, "sqlite_errorcode", 0) & 255 not in (5, 6):
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            wal = _is_wal(path)
+            if safari:
+                if not (wal and code in (5, 6, 8, 14)):
+                    raise
+                db.close()
+                db, tmp = _temp_copy_open(path)
+                mode = "temp_copy"
+            elif code in (5, 6):
+                db.close()
+                try:
+                    db = snapshot(path)
+                    mode = "memory_snapshot"
+                except Problem as snap_exc:
+                    if str(snap_exc) not in ("busy_journal", "history_changing"):
+                        raise
+                    db, tmp = _temp_copy_open(path)
+                    mode = "temp_copy"
+            elif wal and code in (8, 14):
+                db.close()
+                db, tmp = _temp_copy_open(path)
+                mode = "temp_copy"
+            else:
                 raise
-            db.close()
-            db = snapshot(path)
-            mode = "memory_snapshot"
         db.execute("PRAGMA temp_store=MEMORY")
         db.row_factory = sqlite3.Row
         db.text_factory = lambda x: x.decode("utf-8", "replace")
         yield db, mode
     finally:
         db.close()
+        if tmp is not None:
+            tmp.cleanup()
 
 
 def select(db, safari):

@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 DEVELOPER_DIR="$(bash macOS/Tools/developer-dir.sh)"
 export DEVELOPER_DIR
+: "${ODDOT_NOTARY_PROFILE:?Set the notarytool Keychain profile for production releases}"
 dist="$PWD/dist"
 [[ ! -L "$dist" ]] || { echo "Refusing linked output directory $dist" >&2; exit 1; }
 mkdir -p "$dist"
@@ -24,6 +25,8 @@ for edition in codex deepseek; do
   # The publisher includes the distribution audit and an independent
   # source comparison. Never ship a ZIP our update channel would reject.
   ODDOT_EDITION="$edition" bash macOS/Tools/publish-update.sh check "$app"
+  /usr/bin/python3 -B macOS/Tools/notarize-release.py "$app" "$PWD/macOS/.build/notary"
+  ODDOT_EDITION="$edition" bash macOS/Tools/publish-update.sh check "$app"
   /usr/bin/python3 connectors/tools/check_runtime_dependencies.py "$app"
   cmp "editions/$edition.json" "$app/Contents/Resources/$edition.json"
   info="$app/Contents/Info.plist"
@@ -39,6 +42,10 @@ for edition in codex deepseek; do
     /usr/bin/shasum -a 256 -c "$archive.sha256"
   )
   /usr/bin/python3 connectors/tools/check_distribution.py "$stage/$edition/$archive"
+  verify="$stage/verify-$edition"
+  /usr/bin/ditto -x -k "$stage/$edition/$archive" "$verify"
+  xcrun stapler validate "$verify/Oddot.app"
+  /usr/sbin/spctl --assess --type execute "$verify/Oddot.app"
   # Swap only this script's verified artifacts, keeping unrelated files in dist.
   if [[ -d "$output/Oddot.app" ]]; then
     mv "$output/Oddot.app" "$stage/$edition.previous.app"

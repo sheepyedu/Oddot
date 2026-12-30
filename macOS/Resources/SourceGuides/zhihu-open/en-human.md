@@ -2,22 +2,26 @@
 
 Read-only Q&A search, trending topics and public content
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official API · **Estimated clicks**: 2 · **Official portal**: https://openapi.zhihu.com
 
-![Zhihu Open](../../GuideImages/zhihu-open/en.svg)
+## Setup steps
 
-1. Zhihu Open Platform · Sign in at https://openapi.zhihu.com, create or open your app and copy the official API key or access credential.
+![Zhihu Open setup workflow](../../GuideImages/zhihu-open/en.svg)
 
-2. Oddot · Open Zhihu Open in Oddot and paste your credential. Oddot connects directly to Zhihu's official Open Platform endpoint (https://openapi.zhihu.com) and stores credentials only in macOS Keychain.
+![Oddot setup screen](../../GuideImages/zhihu-open/ui-zh.png)
 
-3. Verify connection · Confirm the third-party notice and click Connect and sync to verify connectivity and available public search tools.
+1. Get official OpenAPI credentials · Sign in at Zhihu Open Platform (https://openapi.zhihu.com) and copy your API Key / Access Secret (or double-click the bundled `.command` script). For full official remote SSE MCP, public collection pagination verification and local snapshots, use the `zhihu-mcp` connector instead.
 
-4. Search in Home chat · Query public Zhihu Q&A threads, real-time trending topics and curated discussion summaries directly in Home chat.
+2. Connect in Oddot with Smart paste · Open Zhihu Open and click Smart paste to fill credentials from a JSON snippet, `curl` command or raw key; optionally enter a search keyword (leave blank to sync the trending billboard). Credentials stay in macOS Keychain.
 
-## Read-only scope and privacy
+3. Verify connection · Check the third-party confirmation and click Connect and sync to verify connectivity to `https://openapi.zhihu.com`.
 
-- Strictly public read-only: Searches public Q&A, articles and trending topics only. Posting, commenting, upvoting and following are unsupported, and private messages, drafts or private collections are never accessed.
-- Credentials stay only in macOS Keychain, and rate limits or quotas follow the Zhihu Open Platform console.
-- Pause or disconnect anytime in details to clear local credentials, and rotate or revoke keys at https://openapi.zhihu.com.
+4. Read-only Home lookup · Once connected, ask Home chat to run `search_zhihu` for public Q&A, trending topics and discussion summaries.
+
+## Privacy & security
+
+- Official REST channel: Connects directly to official Zhihu OpenAPI (`https://openapi.zhihu.com`) for lightweight public search and trending topics; use `zhihu-mcp` for full official remote MCP and public collections.
+- Strictly public & read-only: Never posts, comments, likes, follows or reads private messages, drafts or private collections.
+- Security & revocation: Credentials stay in macOS Keychain with strict HTTPS allowlists and redirects blocked. Quotas follow Zhihu Open Platform terms; disconnect anytime and rotate keys at https://openapi.zhihu.com.

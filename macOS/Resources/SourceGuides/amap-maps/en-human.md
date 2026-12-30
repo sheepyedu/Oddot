@@ -2,11 +2,17 @@
 
 Routes, nearby places, geocoding and navigation links
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://lbs.amap.com
 
-![Amap Maps](../../GuideImages/amap-maps/en.svg)
+## Setup steps
+
+![Amap Maps setup workflow](../../GuideImages/amap-maps/en.svg)
+
+![Amap Maps official portal screenshot](../../GuideImages/amap-maps/portal.png)
+
+![Oddot setup screen](../../GuideImages/amap-maps/ui-zh.png)
 
 1. Amap Open Platform · Sign in at https://lbs.amap.com, create an app in the console and apply for a Web Service API key.
 
@@ -16,7 +22,9 @@ Third-party connector. Verify the publisher and access scope to protect your pri
 
 4. Home chat tools · Ask Oddot in Home chat for live route planning, nearby POI search, geocoding coordinates, and deep links to launch navigation or ride-hailing in Amap.
 
-## Privacy and safety
+> Quick-start tip: Oddot supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 - Connects directly to Amap's official remote MCP on demand without reading private device location history.
 - Your API key is stored only in macOS Keychain; only the places and route criteria in your query are sent to Amap.

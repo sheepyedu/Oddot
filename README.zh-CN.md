@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/486eb94e-c040-49df-b2c4-cbd6abea0b8c
 </p>
 
 <p align="center">
-  <a href="https://syhy.work/oddot/"><strong>下载 Mac 版</strong></a> ·
+  <a href="https://github.com/sheepyedu/Oddot/releases/latest"><strong>下载 Mac 版</strong></a> ·
   <a href="#安装奇异点"><strong>安装指南</strong></a> ·
   <a href="#核心亮点">核心亮点</a> ·
   <a href="#多端协作">多端协作</a> ·
@@ -226,11 +226,11 @@ iPhone 和 Apple Watch 的模拟器包只能在模拟器中运行。真机需要
 
 ## 安装奇异点
 
-[下载奇异点 0.10](https://syhy.work/oddot/) · [Codex 版](https://syhy.work/oddot/stable/Oddot-1.zip) · [DeepSeek 版](https://syhy.work/oddot/deepseek/stable/Oddot-DeepSeek-1.zip)
+[下载 Oddot 0.10（构建 4）](https://github.com/sheepyedu/Oddot/releases/tag/v0.10) · [Codex 版](https://github.com/sheepyedu/Oddot/releases/download/v0.10/Oddot-0.10-4-codex-macOS-arm64-notarized.zip) · [DeepSeek 版](https://github.com/sheepyedu/Oddot/releases/download/v0.10/Oddot-0.10-4-deepseek-macOS-arm64-notarized.zip)
 
-两个版本分别从构建 1 开始。使用较高构建号的测试版用户，请手动替换对应版本一次，保留原文件名和资料目录。
+两个安装包均已通过 Apple 公证。安装更新时保留原有的应用名称、安装位置和资料目录。从早期临时签名版本迁移时，macOS 可能要求重新确认权限。
 
-可从 [Oddot 仓库](https://github.com/sheepyedu/Oddot) 获取源码，按[下方步骤构建](#从源码构建)。已有安装包时，请先按 [Mac 安装说明](macOS/RELEASE-0.10.md) 核对来源、SHA-256 和签名。本地构建采用临时签名，未经 Apple 公证。
+可从 [Oddot 仓库](https://github.com/sheepyedu/Oddot) 获取源码，按[下方步骤构建](#从源码构建)。已有安装包时，请先按 [Mac 安装说明](macOS/RELEASE-0.10.md) 核对来源、SHA-256 和签名。本地 Debug 构建采用临时签名。
 
 如果已在使用奇异点，请在替换应用前保存草稿，等 Work 和同步完成后暂停定时任务，退出应用，并按[备份与回退清单](docs/UPGRADE.zh-CN.md)备份完整资料目录。
 
@@ -256,12 +256,12 @@ git clone https://github.com/sheepyedu/Oddot.git
 cd Oddot
 brew install uv zstd
 (cd connectors && uv sync --locked --python 3.12 --managed-python)
-CONFIGURATION=Release ./macOS/build.sh
+CONFIGURATION=Debug ./macOS/build.sh
 ```
 
-上面的命令默认使用 Codex，输出到 `macOS/.build/Derived/Build/Products/Release/Oddot.app`。需要「模型与 API」入口时，运行 `ODDOT_EDITION=deepseek CONFIGURATION=Release ./macOS/build.sh`，产物位于 `macOS/.build/Derived-deepseek/Build/Products/Release/`。显式指定 `ODDOT_EDITION=codex` 时，输出目录使用 `Derived-codex`。每次 Release 构建都会验证应用签名和内嵌运行环境。
+本地开发默认使用 Codex，输出到 `macOS/.build/Derived/Build/Products/Debug/Oddot.app`。通过 `ODDOT_EDITION=deepseek CONFIGURATION=Debug ./macOS/build.sh` 构建带「模型与 API」设置的版本。请勿用开发构建覆盖正式安装。
 
-如需一次打包两种配置，运行 `bash macOS/Tools/build-editions.sh`。`dist/codex/` 和 `dist/deepseek/` 各自包含应用、ZIP 和对应的 SHA-256 校验文件。复制到应用程序目录前，请先阅读 [Mac 安装说明](macOS/RELEASE-0.10.md)。
+正式发布需要配置对应团队的 Developer ID Application 签名身份及 Apple 公证凭据。维护者可按[发布清单](docs/UPGRADE.zh-CN.md)运行 `ODDOT_NOTARY_PROFILE=Oddot-Notary bash macOS/Tools/build-editions.sh`，生成两个 ZIP 及校验文件。
 
 <details>
 <summary><strong>离线检查与源码入口</strong></summary>

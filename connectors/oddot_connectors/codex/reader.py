@@ -1,14 +1,163 @@
 """Read-only source adapter. Also sent via stdin to Python on the selected SSH host."""
 
 import json
+import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, contextmanager
+from datetime import datetime
 from pathlib import Path
 
 UUID = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 ROLLOUT = re.compile(r"rollout-.*-(" + UUID.pattern + r")\.jsonl(?:\.zst)?$")
+
+
+def _ms(value):
+    if not value:
+        return 0
+    if isinstance(value, str) and not value.isdigit():
+        try:
+            return int(
+                datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000
+            )
+        except ValueError:
+            return 0
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return n if n >= 10**11 else n * 1000
+
+
+@contextmanager
+def _rollout_lines(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+        if path.suffix != ".zst":
+            yield f
+            return
+        try:
+            from compression import zstd
+        except ImportError:
+            if not shutil.which("zstd"):
+                raise RuntimeError("zstd_unavailable") from None
+            with subprocess.Popen(
+                ["zstd", "-dcq"],
+                stdin=f,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            ) as proc:
+                try:
+                    yield proc.stdout
+                finally:
+                    proc.stdout.close()
+                if proc.wait():
+                    raise RuntimeError("invalid_zstd")
+        else:
+            with zstd.open(f, "rb") as stream:
+                yield stream
+
+
+def _rollout_records(path):
+    with _rollout_lines(path) as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                if not line.endswith(b"\n"):
+                    break
+                raise ValueError("invalid_rollout") from None
+            if isinstance(row, dict) and isinstance(row.get("payload"), dict):
+                yield row
+
+
+def _rollout_meta(path):
+    try:
+        with closing(_rollout_records(path)) as events:
+            first = next(events, {})
+        return first["payload"] if first.get("type") == "session_meta" else {}
+    except (OSError, ValueError, RuntimeError):
+        return {}
+
+
+def _find_rollouts(native):
+    paths = {}
+    for name in ("sessions", "archived_sessions"):
+        folder = native / name
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        for p in folder.rglob("rollout-*.jsonl*"):
+            m = ROLLOUT.fullmatch(p.name)
+            if (
+                m
+                and not p.is_symlink()
+                and p.is_file()
+                and (
+                    m[1] not in paths
+                    or paths[m[1]].stat().st_mtime_ns < p.stat().st_mtime_ns
+                )
+            ):
+                paths[m[1]] = p
+    return paths
+
+
+def _visible(item):
+    kind = item.get("type")
+    if kind == "message":
+        role = item.get("role")
+        content = item.get("content")
+    elif kind in ("userMessage", "user_message"):
+        role = "user"
+        content = item.get("content", item.get("message"))
+    elif kind in ("agentMessage", "agent_message"):
+        role = "assistant"
+        content = item.get("text", item.get("message"))
+    else:
+        return None
+    if role not in ("user", "assistant") or item.get("hidden"):
+        return None
+    if isinstance(content, list):
+        content = "\n".join(
+            b["text"]
+            for b in content
+            if isinstance(b, dict)
+            and b.get("type") in ("text", "input_text", "output_text")
+            and isinstance(b.get("text"), str)
+        )
+    if isinstance(content, str) and content.strip() and "\x00" not in content:
+        if role == "user" and content.lstrip().startswith(
+            (
+                "<environment_context>",
+                "<permissions instructions>",
+                "# AGENTS.md instructions for ",
+                "<turn_aborted>",
+            )
+        ):
+            return None
+        return role, clean(content)
+    return None
+
+
+def _log_messages(path):
+    entries = []
+    canonical = set()
+    for row in _rollout_records(path):
+        if row.get("type") not in ("response_item", "event_msg"):
+            continue
+        pair = _visible(row["payload"])
+        if not pair:
+            continue
+        primary = row["type"] == "response_item"
+        if primary:
+            canonical.add(pair[0])
+        entries.append((primary, _ms(row.get("timestamp")), pair))
+    for n, (primary, stamp, pair) in enumerate(entries):
+        if primary or pair[0] not in canonical:
+            yield n, stamp, pair
 
 
 def connect(path):
@@ -53,7 +202,8 @@ def scan(home, *, include_orca=True):
     native, orca, journal = sources(home)
     state = versioned(native, "state")
     history = versioned(native, "thread_history")
-    if not state and not (include_orca and journal.is_file()):
+    paths = _find_rollouts(native)
+    if not state and not paths and not (include_orca and journal.is_file()):
         raise RuntimeError("no_source")
     available = set()
     if history:
@@ -64,23 +214,6 @@ def scan(home, *, include_orca=True):
                     "SELECT thread_id FROM thread_history_projection_state"
                 )
             }
-    paths = {}
-    for name in ("sessions", "archived_sessions"):
-        folder = native / name
-        if folder.is_symlink():
-            continue
-        for p in folder.rglob("rollout-*.jsonl*"):
-            m = ROLLOUT.fullmatch(p.name)
-            if (
-                m
-                and not p.is_symlink()
-                and p.is_file()
-                and (
-                    m[1] not in paths
-                    or paths[m[1]].stat().st_mtime_ns < p.stat().st_mtime_ns
-                )
-            ):
-                paths[m[1]] = p
     rows = {}
     if state:
         with connect(state) as db:
@@ -102,6 +235,27 @@ def scan(home, *, include_orca=True):
                     "history": str(history) if uid in available else None,
                     "resolved": int(bool(p) and str(p) != declared),
                 }
+    for uid, p in paths.items():
+        if uid in rows:
+            continue
+        meta = _rollout_meta(p)
+        st = p.stat()
+        mtime_ms = st.st_mtime_ns // 1_000_000
+        created = _ms(meta.get("createdAt") or meta.get("timestamp")) or mtime_ms
+        updated = max(_ms(meta.get("updatedAt")), mtime_ms)
+        archived = int("archived_sessions" in p.relative_to(native).parts)
+        rows[uid] = {
+            "id": uid,
+            "cwd": meta.get("cwd"),
+            "created": created,
+            "updated": updated,
+            "archived": archived,
+            "subagent": int("subagent" in str(meta.get("source") or "").lower()),
+            "rollout": str(p),
+            "bytes": st.st_size,
+            "history": str(history) if uid in available else None,
+            "resolved": 0,
+        }
     links = []
     empty = 0
     if include_orca and journal.is_file():
@@ -202,14 +356,40 @@ def page(home, request):
             ORDER BY i.ordinal LIMIT ?"""
     else:
         path = versioned(native, "thread_history")
-        if not path:
-            raise RuntimeError("history_unavailable")
         registry = versioned(native, "state")
-        if not registry:
-            raise RuntimeError("no_registry")
-        with connect(registry) as state:
-            if not state.execute("SELECT 1 FROM threads WHERE id=?", (uid,)).fetchone():
-                raise RuntimeError("missing_thread")
+        use_sqlite = False
+        if path and registry:
+            with connect(registry) as state:
+                use_sqlite = bool(
+                    state.execute("SELECT 1 FROM threads WHERE id=?", (uid,)).fetchone()
+                )
+        if not use_sqlite:
+            rollout = _find_rollouts(native).get(uid)
+            if rollout is not None:
+                output = []
+                for pos, stamp, (role, text) in _log_messages(rollout):
+                    if pos <= after:
+                        continue
+                    if len(output) == limit:
+                        return {"messages": output, "next": output[-1]["position"]}
+                    output.append(
+                        {
+                            "position": pos,
+                            "role": role,
+                            "at_ms": stamp,
+                            "text": text[skip : skip + chars],
+                            "truncated": len(text) > skip + chars,
+                            "next_char": skip + chars
+                            if len(text) > skip + chars
+                            else None,
+                        }
+                    )
+                return {"messages": output, "next": None}
+            if not path:
+                raise RuntimeError("history_unavailable")
+            if not registry:
+                raise RuntimeError("no_registry")
+            raise RuntimeError("missing_thread")
         sql = """SELECT rollout_ordinal,item_type,created_at_ms,item_json FROM thread_items
             WHERE thread_id=? AND item_type IN ('userMessage','agentMessage') AND rollout_ordinal>?
             ORDER BY rollout_ordinal LIMIT ?"""

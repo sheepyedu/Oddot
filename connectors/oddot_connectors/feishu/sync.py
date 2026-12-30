@@ -80,6 +80,8 @@ def body(m):
 
 
 def init(db, uid):
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA busy_timeout=30000")
     db.executescript("""
     PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS account(uid TEXT PRIMARY KEY);
@@ -152,7 +154,12 @@ class FeishuConnector(Reader):
             from .oauth import get_token
             from .transport import UserTokenHTTP
             creds=load("feishu","default")
-            transport = UserTokenHTTP(creds["app"],lambda: get_token(self.home))
+            transport = UserTokenHTTP(
+                creds["app"],
+                lambda force_refresh=False: get_token(
+                    self.home, force_refresh=force_refresh
+                ),
+            )
         self.transport = transport or OfficialCLI(self.home)
 
     def pages(self, path, **params):
@@ -362,6 +369,8 @@ class FeishuConnector(Reader):
         connection = (contextlib.nullcontext(shared) if shared is not None else
                       contextlib.closing(sqlite3.connect(self.db, timeout=30)))
         with connection as db:
+            if shared is None:
+                db.execute("PRAGMA busy_timeout=30000")
             last, members = db.execute(
                 "SELECT synced,members FROM chats WHERE id=?", (cid,)
             ).fetchone()

@@ -243,6 +243,11 @@ enum LiveMCP {
             case rawHeader(String)
             case queryParam(String)
             case apiKeyOrBearer(String)
+            case optionalApiKeyOrBearer(String)
+            case bearerOrQueryParam(String)
+            case queryParamOrBearer(String)
+            case tmcTenantOrBearer
+            case urlPathToken
         }
 
         let id: String
@@ -258,6 +263,7 @@ enum LiveMCP {
         let localTools: [ToolRecord]
         let allowsDynamicLocalEndpoint: Bool
         let defaultLocalPath: String?
+        let localActionSecretRequired: Bool?
 
         init(
             id: String,
@@ -272,7 +278,8 @@ enum LiveMCP {
             localPythonAction: String?,
             localTools: [ToolRecord],
             allowsDynamicLocalEndpoint: Bool = false,
-            defaultLocalPath: String? = nil
+            defaultLocalPath: String? = nil,
+            localActionSecretRequired: Bool? = nil
         ) {
             self.id = id
             self.zhName = zhName
@@ -287,6 +294,7 @@ enum LiveMCP {
             self.localTools = localTools
             self.allowsDynamicLocalEndpoint = allowsDynamicLocalEndpoint
             self.defaultLocalPath = defaultLocalPath
+            self.localActionSecretRequired = localActionSecretRequired
         }
 
         var isLocalOnly: Bool { endpoint == nil && !allowsDynamicLocalEndpoint && localPythonAction != nil }
@@ -295,6 +303,7 @@ enum LiveMCP {
         var allowedHosts: [String] { signedEndpoints.compactMap { $0.host?.lowercased() } }
 
         var localActionRequiresSecret: Bool {
+            if let explicit = localActionSecretRequired { return explicit }
             guard localPythonAction != nil else { return false }
             if isLocalOnly {
                 return auth != .none || id == "weread"
@@ -354,8 +363,9 @@ enum LiveMCP {
             zhName: "麦当劳",
             enName: "McDonald's",
             endpoint: URL(string: "https://mcp.mcd.cn")!,
+            alternateEndpoints: [URL(string: "https://mcp.mcd.cn/mcp-servers/mcd-mcp")!],
             auth: .bearerHeader,
-            disableSampling: false,
+            disableSampling: true,
             cacheTTL: 60,
             defaultArgs: [:],
             localPythonAction: nil,
@@ -383,6 +393,7 @@ enum LiveMCP {
             zhName: "RollingGo 酒店",
             enName: "RollingGo Hotel",
             endpoint: URL(string: "https://mcp.rollinggo.cn/mcp")!,
+            alternateEndpoints: [URL(string: "https://mcp.rollinggo.ai/mcp")!],
             auth: .bearerHeader,
             disableSampling: false,
             cacheTTL: 180,
@@ -435,16 +446,24 @@ enum LiveMCP {
                 ToolRecord(
                     connector: "weread",
                     name: "import_file",
-                    description: "Import a local WeRead notes or bookshelf export file into Oddot / 导入本地微信读书笔记或书架导出文件",
+                    description: "Upload a Markdown or HTML document to your WeRead bookshelf via /file/import / 将 Markdown 或 HTML 文档导入微信读书书架（/file/import）",
                     inputSchema: .object([
                         "type": .string("object"),
                         "properties": .object([
-                            "path": .object(["type": .string("string"), "description": .string("Local file path to import")]),
+                            "title": .object(["type": .string("string"), "description": .string("Document title on your WeRead bookshelf")]),
+                            "content": .object(["type": .string("string"), "description": .string("Markdown or HTML document body")]),
+                            "format": .object([
+                                "type": .string("string"),
+                                "enum": .array([.string("md"), .string("html")]),
+                                "default": .string("md"),
+                                "description": .string("Document format: md (default) or html"),
+                            ]),
+                            "path": .object(["type": .string("string"), "description": .string("Optional local Markdown or HTML file path")]),
                         ]),
-                        "required": .array([.string("path")]),
+                        "required": .array([.string("title"), .string("content")]),
                         "additionalProperties": .bool(false),
                     ]),
-                    annotations: ToolAnnotations(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false),
+                    annotations: ToolAnnotations(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true),
                     risk: .mutating
                 )
             ]
@@ -530,7 +549,13 @@ enum LiveMCP {
             id: "qichacha",
             zhName: "企查查",
             enName: "Qichacha",
-            endpoint: URL(string: "https://agent.qcc.com/mcp")!,
+            endpoint: URL(string: "https://agent.qcc.com/mcp/company/stream")!,
+            alternateEndpoints: [
+                URL(string: "https://agent.qcc.com/mcp/risk/stream")!,
+                URL(string: "https://agent.qcc.com/mcp/ipr/stream")!,
+                URL(string: "https://agent.qcc.com/mcp/operation/stream")!,
+                URL(string: "https://agent.qcc.com/mcp")!,
+            ],
             auth: .bearerHeader,
             disableSampling: false,
             cacheTTL: 300,
@@ -543,6 +568,7 @@ enum LiveMCP {
             zhName: "天眼查",
             enName: "Tianyancha",
             endpoint: URL(string: "https://mcp.tianyancha.com/mcp")!,
+            alternateEndpoints: [URL(string: "https://mcp.tianyancha.com/v1")!],
             auth: .bearerHeader,
             disableSampling: false,
             cacheTTL: 300,
@@ -669,7 +695,7 @@ enum LiveMCP {
             zhName: "Cubox 收藏",
             enName: "Cubox",
             endpoint: nil,
-            auth: .bearerHeader,
+            auth: .urlPathToken,
             disableSampling: false,
             cacheTTL: 0,
             defaultArgs: [:],
@@ -682,6 +708,7 @@ enum LiveMCP {
                     inputSchema: .object([
                         "type": .string("object"),
                         "properties": .object([
+                            "url": .object(["type": .string("string"), "description": .string("Optional web URL to bookmark")]),
                             "type": .object(["type": .string("string"), "description": .string("Bookmark type: url or memo")]),
                             "content": .object(["type": .string("string"), "description": .string("URL or memo content to save")]),
                             "title": .object(["type": .string("string"), "description": .string("Optional bookmark title")]),
@@ -689,13 +716,13 @@ enum LiveMCP {
                             "tags": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Optional tag list")]),
                             "folder": .object(["type": .string("string"), "description": .string("Optional target folder name")]),
                         ]),
-                        "required": .array([.string("content")]),
                         "additionalProperties": .bool(true),
                     ]),
                     annotations: ToolAnnotations(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true),
                     risk: .mutating
                 )
-            ]
+            ],
+            localActionSecretRequired: true
         ),
         Provider(
             id: "xiaoyuzhou-podcast",
@@ -782,6 +809,374 @@ enum LiveMCP {
             allowsDynamicLocalEndpoint: true,
             defaultLocalPath: "/mcp"
         ),
+        // MARK: Batch A-D Official Remote / Hybrid MCP Providers
+        Provider(
+            id: "flomo",
+            zhName: "flomo 浮墨笔记",
+            enName: "flomo Notes",
+            endpoint: URL(string: "https://flomoapp.com/mcp")!,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: "flomo_search",
+            localTools: [
+                ToolRecord(
+                    connector: "flomo",
+                    name: "flomo_search",
+                    description: "Search personal flomo memos read-only via official MCP / 通过 flomo 官方 MCP 只读检索个人浮墨笔记",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Search keywords or tag")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: true
+        ),
+        Provider(
+            id: "tencent-meeting-mcp",
+            zhName: "腾讯会议官方 MCP",
+            enName: "Tencent Meeting MCP",
+            endpoint: URL(string: "https://mcp.meeting.tencent.com/mcp")!,
+            alternateEndpoints: [URL(string: "https://mcp.meeting.tencent.com/mcp/wemeet-open/v1")!],
+            auth: .optionalApiKeyOrBearer("X-Tencent-Meeting-Token"),
+            disableSampling: false,
+            cacheTTL: 60,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        Provider(
+            id: "zhihu-mcp",
+            zhName: "知乎 MCP 与公开收藏夹",
+            enName: "Zhihu MCP & Collections",
+            endpoint: URL(string: "https://developer.zhihu.com/api/mcp/global_search/v1/sse")!,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 180,
+            defaultArgs: [:],
+            localPythonAction: "zhihu_mcp_search",
+            localTools: [
+                ToolRecord(
+                    connector: "zhihu-mcp",
+                    name: "zhihu_mcp_search",
+                    description: "Search Zhihu Q&A and public content via official Zhihu MCP / 通过知乎官方统一 MCP 只读检索问答与公开内容",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Search keywords or topic")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: true
+        ),
+        Provider(
+            id: "baidu-maps",
+            zhName: "百度地图",
+            enName: "Baidu Maps",
+            endpoint: URL(string: "https://mcp.map.baidu.com/mcp")!,
+            auth: .queryParamOrBearer("ak"),
+            disableSampling: true,
+            cacheTTL: 300,
+            defaultArgs: [:],
+            localPythonAction: "baidu_maps_query",
+            localTools: [
+                ToolRecord(
+                    connector: "baidu-maps",
+                    name: "baidu_maps_query",
+                    description: "Search Baidu Maps places, POIs, routes and geocoding / 通过百度地图检索地点、周边 POI、路线规划与地理编码",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Place, POI or address query")]),
+                            "city": .object(["type": .string("string"), "description": .string("Optional city or region name")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: true
+        ),
+        Provider(
+            id: "tencent-maps",
+            zhName: "腾讯地图",
+            enName: "Tencent Maps",
+            endpoint: URL(string: "https://mcp.map.qq.com/mcp")!,
+            auth: .queryParamOrBearer("key"),
+            disableSampling: true,
+            cacheTTL: 300,
+            defaultArgs: [:],
+            localPythonAction: "tencent_maps_query",
+            localTools: [
+                ToolRecord(
+                    connector: "tencent-maps",
+                    name: "tencent_maps_query",
+                    description: "Search Tencent Maps places, POIs and geocoding / 通过腾讯位置服务检索地点、周边 POI 与正逆地理编码",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Place, POI or address query")]),
+                            "city": .object(["type": .string("string"), "description": .string("Optional city or region name")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: true
+        ),
+        Provider(
+            id: "fliggy",
+            zhName: "飞猪 FlyAI",
+            enName: "Fliggy FlyAI",
+            endpoint: URL(string: "https://flyai.open.fliggy.com/mcp")!,
+            alternateEndpoints: [URL(string: "https://mcp.fliggy.com/mcp")!],
+            auth: .optionalBearerHeader,
+            disableSampling: true,
+            cacheTTL: 300,
+            defaultArgs: [:],
+            localPythonAction: "fliggy_query",
+            localTools: [
+                ToolRecord(
+                    connector: "fliggy",
+                    name: "fliggy_query",
+                    description: "Search Fliggy flights, hotels and attractions read-only / 通过飞猪 FlyAI 只读查询机票、酒店与景点比价",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Flight, hotel or attraction search query")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: true
+        ),
+        Provider(
+            id: "flight-master",
+            zhName: "航班管家 DAST",
+            enName: "Flight Master DAST",
+            endpoint: URL(string: "https://fly.huoli.com/mcp/dast_mcp")!,
+            auth: .optionalBearerHeader,
+            disableSampling: true,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        Provider(
+            id: "baidu-netdisk",
+            zhName: "百度网盘（官方只读 MCP）",
+            enName: "Baidu Netdisk (Read-Only MCP)",
+            endpoint: URL(string: "https://mcp-pan.baidu.com/sse")!,
+            auth: .queryParamOrBearer("access_token"),
+            disableSampling: false,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        Provider(
+            id: "smzdm",
+            zhName: "什么值得买 · 海纳比价",
+            enName: "SMZDM Haina Deals",
+            endpoint: URL(string: "https://gw-openapi.zhidemai.com/ai-mcp/streamable/mcp")!,
+            auth: .optionalApiKeyOrBearer("x-api-key"),
+            disableSampling: false,
+            cacheTTL: 180,
+            defaultArgs: [:],
+            localPythonAction: "smzdm_search",
+            localTools: [
+                ToolRecord(
+                    connector: "smzdm",
+                    name: "smzdm_search",
+                    description: "Search SMZDM Haina deals with separate page price, coupon terms and final price / 通过什么值得买海纳检索好价商品、优惠券条件与预估到手价",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Product keyword to compare prices")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: true
+        ),
+        Provider(
+            id: "tongcheng",
+            zhName: "同程旅行与商旅",
+            enName: "Tongcheng Travel & TMC",
+            endpoint: URL(string: "https://tmc.ly.com/mcp")!,
+            alternateEndpoints: [URL(string: "https://open.tmc.ly.com/mcp")!],
+            auth: .tmcTenantOrBearer,
+            disableSampling: true,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        // MARK: Batch B-D Dynamic Local MCP Bridge Providers
+        Provider(
+            id: "rail-12306-trips",
+            zhName: "12306 我的铁路行程",
+            enName: "12306 Personal Trips",
+            endpoint: nil,
+            auth: .optionalBearerHeader,
+            disableSampling: false,
+            cacheTTL: 60,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        Provider(
+            id: "xiaohongshu-community",
+            zhName: "小红书收藏（社区桥）",
+            enName: "Xiaohongshu Notes (Community)",
+            endpoint: nil,
+            auth: .optionalBearerHeader,
+            disableSampling: false,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        Provider(
+            id: "toutiao",
+            zhName: "今日头条（热榜桥）",
+            enName: "Toutiao (Hot Bridge)",
+            endpoint: nil,
+            auth: .optionalBearerHeader,
+            disableSampling: false,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: nil,
+            localTools: [],
+            allowsDynamicLocalEndpoint: true,
+            defaultLocalPath: "/mcp"
+        ),
+        // MARK: Batch A & C Pure Local Python Action Providers
+        Provider(
+            id: "weibo",
+            zhName: "微博",
+            enName: "Weibo",
+            endpoint: nil,
+            auth: .bearerHeader,
+            disableSampling: false,
+            cacheTTL: 120,
+            defaultArgs: [:],
+            localPythonAction: "weibo_search",
+            localTools: [
+                ToolRecord(
+                    connector: "weibo",
+                    name: "search_weibo",
+                    description: "Search public Weibo posts and hot topics read-only via OpenAPI / 通过微博开放平台只读检索公开微博与热搜话题",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "query": .object(["type": .string("string"), "description": .string("Weibo read-only search keyword")]),
+                        ]),
+                        "required": .array([.string("query")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: true
+        ),
+        Provider(
+            id: "sf-express",
+            zhName: "顺丰速运",
+            enName: "SF Express",
+            endpoint: nil,
+            auth: .none,
+            disableSampling: false,
+            cacheTTL: 0,
+            defaultArgs: [:],
+            localPythonAction: "sf_express_parse_waybill",
+            localTools: [
+                ToolRecord(
+                    connector: "sf-express",
+                    name: "sf_express_parse_waybill",
+                    description: "Offline parse SF Express waybills, shipping notices, masked mobile phones and official tracking URL / 本地离线解析顺丰运单号、寄件派送通知短信并生成官网查件链接（手机号自动脱敏）",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "text": .object(["type": .string("string"), "description": .string("SF Express waybill number or SMS notification text")]),
+                        ]),
+                        "required": .array([.string("text")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: false
+        ),
+        Provider(
+            id: "cainiao",
+            zhName: "菜鸟裹裹 / 菜鸟驿站",
+            enName: "Cainiao Parcel & Station",
+            endpoint: nil,
+            auth: .none,
+            disableSampling: false,
+            cacheTTL: 0,
+            defaultArgs: [:],
+            localPythonAction: "cainiao_parse_notice",
+            localTools: [
+                ToolRecord(
+                    connector: "cainiao",
+                    name: "cainiao_parse_notice",
+                    description: "Offline parse Cainiao arrival notices, station address, pickup deadline and masked pickup code / 本地离线解析菜鸟裹裹/菜鸟驿站到件通知、驿站地址与脱敏取件码（已取件自动清除）",
+                    inputSchema: .object([
+                        "type": .string("object"),
+                        "properties": .object([
+                            "text": .object(["type": .string("string"), "description": .string("Cainiao station or Guoguo arrival/pickup notification text")]),
+                            "reveal_code": .object(["type": .string("boolean"), "description": .string("Explicitly reveal uncollected pickup code (defaults to false masked; cleared once picked up)")]),
+                        ]),
+                        "required": .array([.string("text")]),
+                        "additionalProperties": .bool(true),
+                    ]),
+                    annotations: ToolAnnotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false),
+                    risk: .read
+                )
+            ],
+            localActionSecretRequired: false
+        ),
     ]
 
     static let providersByID: [String: Provider] = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
@@ -838,19 +1233,22 @@ enum LiveMCP {
         var headers: [String: String]
         var body: Data?
         var allowsDynamicLocalEndpoint: Bool
+        var expectedResponseID: Int?
 
         init(
             url: URL,
             method: String = "POST",
             headers: [String: String] = [:],
             body: Data? = nil,
-            allowsDynamicLocalEndpoint: Bool = false
+            allowsDynamicLocalEndpoint: Bool = false,
+            expectedResponseID: Int? = nil
         ) {
             self.url = url
             self.method = method
             self.headers = headers
             self.body = body
             self.allowsDynamicLocalEndpoint = allowsDynamicLocalEndpoint
+            self.expectedResponseID = expectedResponseID
         }
     }
 
@@ -892,8 +1290,10 @@ enum LiveMCP {
 
         private let session: URLSession
         private let redirectDelegate: NoLiveMCPRedirect
+        let timeout: TimeInterval
 
-        init(timeout: TimeInterval = 30) {
+        init(timeout: TimeInterval = 45) {
+            self.timeout = timeout
             let config = URLSessionConfiguration.ephemeral
             config.httpCookieStorage = nil
             config.httpShouldSetCookies = false
@@ -901,7 +1301,7 @@ enum LiveMCP {
             config.urlCache = nil
             config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             config.timeoutIntervalForRequest = timeout
-            config.timeoutIntervalForResource = max(timeout * 2, 60)
+            config.timeoutIntervalForResource = max(timeout * 2, 90)
             let delegate = NoLiveMCPRedirect()
             self.redirectDelegate = delegate
             self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
@@ -926,6 +1326,17 @@ enum LiveMCP {
             guard let http = rawResponse as? HTTPURLResponse else {
                 throw LiveError.invalidResponse("Non-HTTP response")
             }
+
+            var headers = [String: String]()
+            for (key, value) in http.allHeaderFields {
+                if let name = key as? String, let text = value as? String {
+                    headers[name] = text
+                }
+            }
+
+            if [301, 307, 308].contains(http.statusCode) {
+                return HTTPResponse(statusCode: http.statusCode, headers: headers, body: Data())
+            }
             if (300...399).contains(http.statusCode) {
                 throw LiveError.redirectBlocked
             }
@@ -940,24 +1351,245 @@ enum LiveMCP {
                 throw LiveError.resultTooLarge
             }
 
+            let contentType = headers.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value.lowercased() ?? ""
+            let earlyReturnSSE = contentType.contains("text/event-stream") && request.expectedResponseID != nil
+
             var buffer = Data()
             if http.expectedContentLength > 0 && http.expectedContentLength <= Int64(maxBytes) {
                 buffer.reserveCapacity(Int(http.expectedContentLength))
             }
-            for try await byte in asyncBytes {
-                if buffer.count >= maxBytes {
-                    throw LiveError.resultTooLarge
+
+            if earlyReturnSSE, let expectedID = request.expectedResponseID {
+                var currentLine = Data()
+                var dataLines = [String]()
+                for try await byte in asyncBytes {
+                    if buffer.count >= maxBytes {
+                        throw LiveError.resultTooLarge
+                    }
+                    buffer.append(byte)
+                    if byte == 0x0A { // '\n'
+                        if currentLine.last == 0x0D {
+                            currentLine.removeLast()
+                        }
+                        let line = String(decoding: currentLine, as: UTF8.self)
+                        currentLine.removeAll(keepingCapacity: true)
+                        if line.isEmpty {
+                            if !dataLines.isEmpty {
+                                let payload = dataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                                dataLines.removeAll(keepingCapacity: true)
+                                if !payload.isEmpty, payload != "[DONE]",
+                                   let parsed = try? JSONValue.parse(Data(payload.utf8)),
+                                   LiveMCP.matchJSONRPCFrame(parsed, expectedID: expectedID) != nil {
+                                    // Early-return immediately once the matching JSON-RPC id frame arrives.
+                                    break
+                                }
+                            }
+                        } else if line.hasPrefix("data:") {
+                            var value = line.dropFirst(5)
+                            if value.first == " " { value = value.dropFirst() }
+                            dataLines.append(String(value))
+                        }
+                    } else {
+                        currentLine.append(byte)
+                    }
                 }
-                buffer.append(byte)
+            } else {
+                for try await byte in asyncBytes {
+                    if buffer.count >= maxBytes {
+                        throw LiveError.resultTooLarge
+                    }
+                    buffer.append(byte)
+                }
             }
 
-            var headers = [String: String]()
-            for (key, value) in http.allHeaderFields {
-                if let name = key as? String, let text = value as? String {
-                    headers[name] = text
-                }
-            }
             return HTTPResponse(statusCode: http.statusCode, headers: headers, body: buffer)
+        }
+
+        func openLegacySSEStream(
+            request: HTTPRequest,
+            expectedHost: String,
+            maxBytes: Int
+        ) async throws -> LegacySSESession {
+            try LiveMCP.validateRequestEndpoint(
+                request.url,
+                expectedHost: expectedHost,
+                allowsDynamicLocalEndpoint: request.allowsDynamicLocalEndpoint
+            )
+            var urlRequest = URLRequest(url: request.url)
+            urlRequest.httpMethod = "GET"
+            urlRequest.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            urlRequest.httpShouldHandleCookies = false
+            for (name, value) in request.headers {
+                urlRequest.setValue(value, forHTTPHeaderField: name)
+            }
+            let (asyncBytes, rawResponse) = try await session.bytes(for: urlRequest)
+            guard let http = rawResponse as? HTTPURLResponse else {
+                throw LiveError.invalidResponse("Non-HTTP SSE response")
+            }
+            if (300...399).contains(http.statusCode) {
+                throw LiveError.redirectBlocked
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                throw LiveError.unauthorized
+            }
+            if http.statusCode == 429 {
+                throw LiveError.rateLimited
+            }
+            guard (200...299).contains(http.statusCode) else {
+                throw LiveError.httpError(http.statusCode, "Legacy SSE stream rejected")
+            }
+            let stream = LegacySSESession(
+                sseURL: request.url,
+                expectedHost: expectedHost,
+                allowsDynamicLocalEndpoint: request.allowsDynamicLocalEndpoint,
+                maxBytes: maxBytes
+            )
+            stream.startReading(asyncBytes)
+            return stream
+        }
+    }
+
+    actor LegacySSESession {
+        private let sseURL: URL
+        private let expectedHost: String
+        private let allowsDynamicLocalEndpoint: Bool
+        private let maxBytes: Int
+        private var readerTask: Task<Void, Never>?
+        private var resolvedEndpoint: URL?
+        private var endpointWaiters = [CheckedContinuation<URL, Error>]()
+        private var bufferedFrames = [Int: [String: JSONValue]]()
+        private var frameWaiters = [Int: CheckedContinuation<[String: JSONValue], Error>]()
+        private var terminalError: Error?
+
+        init(
+            sseURL: URL,
+            expectedHost: String,
+            allowsDynamicLocalEndpoint: Bool,
+            maxBytes: Int
+        ) {
+            self.sseURL = sseURL
+            self.expectedHost = expectedHost
+            self.allowsDynamicLocalEndpoint = allowsDynamicLocalEndpoint
+            self.maxBytes = maxBytes
+        }
+
+        nonisolated func startReading(_ asyncBytes: URLSession.AsyncBytes) {
+            let task = Task { [weak self] in
+                guard let self else { return }
+                await self.consume(asyncBytes)
+            }
+            Task { await self.setReaderTask(task) }
+        }
+
+        private func setReaderTask(_ task: Task<Void, Never>) {
+            readerTask = task
+        }
+
+        private func consume(_ asyncBytes: URLSession.AsyncBytes) async {
+            var currentLine = Data()
+            var eventType = "message"
+            var dataLines = [String]()
+            var eventBytes = 0
+
+            do {
+                for try await byte in asyncBytes {
+                    if Task.isCancelled { break }
+                    eventBytes += 1
+                    if eventBytes > maxBytes {
+                        finishWithError(LiveError.resultTooLarge)
+                        return
+                    }
+                    if byte == 0x0A {
+                        if currentLine.last == 0x0D { currentLine.removeLast() }
+                        let line = String(decoding: currentLine, as: UTF8.self)
+                        currentLine.removeAll(keepingCapacity: true)
+                        if line.isEmpty {
+                            try handleEvent(type: eventType, dataLines: dataLines)
+                            eventType = "message"
+                            dataLines.removeAll(keepingCapacity: true)
+                            eventBytes = 0
+                        } else if line.hasPrefix(":") {
+                            continue
+                        } else if line.hasPrefix("event:") {
+                            eventType = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                        } else if line.hasPrefix("data:") {
+                            var value = line.dropFirst(5)
+                            if value.first == " " { value = value.dropFirst() }
+                            dataLines.append(String(value))
+                        }
+                    } else {
+                        currentLine.append(byte)
+                    }
+                }
+                if !dataLines.isEmpty {
+                    try handleEvent(type: eventType, dataLines: dataLines)
+                }
+                finishWithError(LiveError.invalidResponse("Legacy SSE stream closed"))
+            } catch {
+                finishWithError(error)
+            }
+        }
+
+        private func handleEvent(type: String, dataLines: [String]) throws {
+            guard !dataLines.isEmpty else { return }
+            let payload = dataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !payload.isEmpty, payload != "[DONE]" else { return }
+            if type == "endpoint" || (resolvedEndpoint == nil && !payload.hasPrefix("{") && !payload.hasPrefix("[")) {
+                let target = try LiveMCP.validateSameOriginURL(
+                    location: payload,
+                    relativeTo: sseURL,
+                    expectedHost: expectedHost,
+                    allowsDynamicLocalEndpoint: allowsDynamicLocalEndpoint
+                )
+                resolvedEndpoint = target
+                let waiters = endpointWaiters
+                endpointWaiters.removeAll()
+                for w in waiters { w.resume(returning: target) }
+                return
+            }
+            guard let parsed = try? JSONValue.parse(Data(payload.utf8)),
+                  let obj = parsed.objectValue,
+                  let id = obj["id"]?.intValue
+            else { return }
+            if let waiter = frameWaiters.removeValue(forKey: id) {
+                waiter.resume(returning: obj)
+            } else {
+                bufferedFrames[id] = obj
+            }
+        }
+
+        private func finishWithError(_ error: Error) {
+            if terminalError == nil { terminalError = error }
+            let eWaiters = endpointWaiters
+            endpointWaiters.removeAll()
+            for w in eWaiters { w.resume(throwing: error) }
+            let fWaiters = frameWaiters
+            frameWaiters.removeAll()
+            for (_, w) in fWaiters { w.resume(throwing: error) }
+        }
+
+        func awaitEndpoint() async throws -> URL {
+            if let resolvedEndpoint { return resolvedEndpoint }
+            if let terminalError { throw terminalError }
+            return try await withCheckedThrowingContinuation { cont in
+                endpointWaiters.append(cont)
+            }
+        }
+
+        func awaitFrame(id: Int) async throws -> [String: JSONValue] {
+            if let frame = bufferedFrames.removeValue(forKey: id) {
+                return frame
+            }
+            if let terminalError { throw terminalError }
+            return try await withCheckedThrowingContinuation { cont in
+                frameWaiters[id] = cont
+            }
+        }
+
+        func close() {
+            readerTask?.cancel()
+            readerTask = nil
+            finishWithError(LiveError.transportFailure("SSE session closed"))
         }
     }
 
@@ -966,12 +1598,45 @@ enum LiveMCP {
               let host = url.host?.lowercased(),
               !host.isEmpty,
               host == expectedHost.lowercased(),
+              url.port == nil,
               url.user == nil,
               url.password == nil,
               url.fragment == nil
         else {
             throw LiveError.invalidEndpoint
         }
+    }
+
+    /// Validates a redirect `Location` or legacy SSE `event: endpoint` target:
+    /// strictly same-scheme, same-host, same-port, no userinfo/fragment, and passes endpoint guards.
+    static func validateSameOriginURL(
+        location: String,
+        relativeTo base: URL,
+        expectedHost: String,
+        allowsDynamicLocalEndpoint: Bool
+    ) throws -> URL {
+        let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let resolved = URL(string: trimmed, relativeTo: base)?.absoluteURL,
+              resolved.scheme?.lowercased() == base.scheme?.lowercased(),
+              normalizeHost(resolved.host) == normalizeHost(base.host),
+              resolved.port == base.port,
+              resolved.user == nil,
+              resolved.password == nil,
+              resolved.fragment == nil
+        else {
+            throw LiveError.redirectBlocked
+        }
+        do {
+            try validateRequestEndpoint(
+                resolved,
+                expectedHost: expectedHost,
+                allowsDynamicLocalEndpoint: allowsDynamicLocalEndpoint
+            )
+        } catch {
+            throw LiveError.redirectBlocked
+        }
+        return resolved
     }
 
     private static let blockedMetadataHosts: Set<String> = [
@@ -981,6 +1646,9 @@ enum LiveMCP {
         "instance-data",
         "instance-data.ec2.internal",
         "metadata.azure.internal",
+        "metadata.tencentyun.com",
+        "metadata.aliyun.com",
+        "100.100.100.200",
     ]
 
     private static func normalizeHost(_ host: String?) -> String? {
@@ -1040,12 +1708,13 @@ enum LiveMCP {
     private static func isBlockedIPv4(_ ip: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
         if ip.0 == 0 { return true }
         if ip.0 == 169 && ip.1 == 254 { return true }
+        if ip.0 == 100 && ip.1 == 100 && ip.2 == 100 && ip.3 == 200 { return true }
         if ip.0 >= 224 { return true }
         return false
     }
 
-    private static func isAllowedLocalHTTPv4(_ ip: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
-        if ip.0 == 127 && ip.1 == 0 && ip.2 == 0 && ip.3 == 1 { return true }
+    private static func isAllowedLocalIPv4(_ ip: (UInt8, UInt8, UInt8, UInt8)) -> Bool {
+        if ip.0 == 127 { return true }
         if ip.0 == 10 { return true }
         if ip.0 == 172 && (16...31).contains(ip.1) { return true }
         if ip.0 == 192 && ip.1 == 168 { return true }
@@ -1066,6 +1735,9 @@ enum LiveMCP {
         return true
     }
 
+    /// Strictly restricts dynamic local/LAN bridge endpoints (BOTH http and https)
+    /// to loopback (127.0.0.0/8, ::1, localhost), RFC1918 private LAN (10/8, 172.16/12, 192.168/16),
+    /// or *.local — never arbitrary public internet hosts (matching Python allow_public_https=False).
     static func validateDynamicLocalEndpoint(_ url: URL) throws {
         guard let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -1078,7 +1750,9 @@ enum LiveMCP {
         }
 
         let hostNoTrailingDot = host.hasSuffix(".") ? String(host.dropLast()) : host
-        if hostNoTrailingDot.isEmpty || blockedMetadataHosts.contains(hostNoTrailingDot) {
+        if hostNoTrailingDot.isEmpty
+            || blockedMetadataHosts.contains(hostNoTrailingDot)
+            || hostNoTrailingDot.hasSuffix(".internal") {
             throw LiveError.invalidEndpoint
         }
 
@@ -1096,19 +1770,13 @@ enum LiveMCP {
             let isV4Mapped = v6[0..<10].allSatisfy({ $0 == 0 }) && v6[10] == 0xFF && v6[11] == 0xFF
             if isV4Mapped {
                 let mapped = (v6[12], v6[13], v6[14], v6[15])
-                if isBlockedIPv4(mapped) {
-                    throw LiveError.invalidEndpoint
-                }
-                if scheme == "http" && !isAllowedLocalHTTPv4(mapped) {
+                guard !isBlockedIPv4(mapped), isAllowedLocalIPv4(mapped) else {
                     throw LiveError.invalidEndpoint
                 }
                 return
             }
-            if !isLoopback && v6[0..<12].allSatisfy({ $0 == 0 }) {
+            guard isLoopback else {
                 throw LiveError.invalidEndpoint
-            }
-            if scheme == "http" {
-                guard isLoopback else { throw LiveError.invalidEndpoint }
             }
             return
         }
@@ -1118,11 +1786,8 @@ enum LiveMCP {
         }
 
         if let v4 = parseCanonicalIPv4(host) {
-            if isBlockedIPv4(v4) {
+            guard !isBlockedIPv4(v4), isAllowedLocalIPv4(v4) else {
                 throw LiveError.invalidEndpoint
-            }
-            if scheme == "http" {
-                guard isAllowedLocalHTTPv4(v4) else { throw LiveError.invalidEndpoint }
             }
             return
         }
@@ -1131,26 +1796,10 @@ enum LiveMCP {
             throw LiveError.invalidEndpoint
         }
 
-        if scheme == "http" {
-            if host == "localhost" || isValidDotLocalHostname(host) {
-                return
-            }
-            throw LiveError.invalidEndpoint
+        if host == "localhost" || isValidDotLocalHostname(host) {
+            return
         }
-
-        guard !host.hasSuffix("."), host.count <= 253 else {
-            throw LiveError.invalidEndpoint
-        }
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard !labels.isEmpty else { throw LiveError.invalidEndpoint }
-        for label in labels {
-            guard !label.isEmpty, label.count <= 63,
-                  label.first != "-", label.last != "-",
-                  label.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" })
-            else {
-                throw LiveError.invalidEndpoint
-            }
-        }
+        throw LiveError.invalidEndpoint
     }
 
     static func validateRequestEndpoint(
@@ -1207,6 +1856,13 @@ enum LiveMCP {
         }
         if components.path.isEmpty || components.path == "/" {
             components.path = defaultPath.hasPrefix("/") ? defaultPath : "/" + defaultPath
+        } else {
+            while components.path.count > 1 && components.path.hasSuffix("/") {
+                components.path.removeLast()
+            }
+            if defaultPath == "/api/mcp" && components.path.lowercased().hasSuffix("/mcp_server/sse") {
+                components.path = "/api/mcp"
+            }
         }
         guard let resolved = components.url else {
             throw LiveError.invalidEndpoint
@@ -1298,13 +1954,31 @@ enum LiveMCP {
 
     static func resolveEndpoint(for provider: Provider, root: URL) throws -> URL {
         if provider.allowsDynamicLocalEndpoint {
-            guard let scope = readReceiptScope(root: root, connector: provider.id), !scope.isEmpty else {
+            if let scope = readReceiptScope(root: root, connector: provider.id), !scope.isEmpty {
+                let candidate = extractEndpointCandidate(from: scope)
+                let lowered = candidate.lowercased()
+                if lowered.hasPrefix("http://") || lowered.hasPrefix("https://") {
+                    if let parsed = URL(string: candidate),
+                       parsed.scheme?.lowercased() == "https",
+                       let host = normalizeHost(parsed.host),
+                       provider.allowedHosts.contains(host) {
+                        try validateEndpoint(parsed, expectedHost: host)
+                        return parsed
+                    }
+                    return try resolveDynamicLocalEndpoint(
+                        from: scope,
+                        defaultPath: provider.defaultLocalPath ?? "/mcp"
+                    )
+                }
+                if provider.endpoint == nil {
+                    return try resolveDynamicLocalEndpoint(
+                        from: scope,
+                        defaultPath: provider.defaultLocalPath ?? "/mcp"
+                    )
+                }
+            } else if provider.endpoint == nil {
                 throw LiveError.invalidEndpoint
             }
-            return try resolveDynamicLocalEndpoint(
-                from: scope,
-                defaultPath: provider.defaultLocalPath ?? "/mcp"
-            )
         }
         guard let primary = provider.endpoint else {
             throw LiveError.invalidEndpoint
@@ -1318,16 +1992,22 @@ enum LiveMCP {
         if !provider.alternateEndpoints.isEmpty,
            let scope = readReceiptScope(root: root, connector: provider.id) {
             let loweredScope = scope.lowercased()
+            let tokens = loweredScope.components(separatedBy: CharacterSet(charactersIn: " \t\r\n,;"))
             for alternate in provider.alternateEndpoints {
                 if let altHost = alternate.host?.lowercased() {
-                    let hostMatched = loweredScope.range(
+                    let exactURLMatched = loweredScope.contains(alternate.absoluteString.lowercased())
+                    let hostMatched = altHost != primary.host?.lowercased() && loweredScope.range(
                         of: "(?<![a-z0-9.-])" + NSRegularExpression.escapedPattern(for: altHost) + "(?![a-z0-9.-])",
                         options: .regularExpression
                     ) != nil
+                    let pathMatched = altHost == primary.host?.lowercased()
+                        && alternate.path != primary.path
+                        && !alternate.path.isEmpty
+                        && tokens.contains(where: { $0 == alternate.path.lowercased() || $0.hasSuffix(alternate.path.lowercased()) })
                     let aqaraRegionMatched = provider.id == "aqara-home"
                         && altHost == "agent.aqara.com"
                         && loweredScope.range(of: #"(?<![a-z0-9.-])global(?![a-z0-9.-])"#, options: .regularExpression) != nil
-                    if hostMatched || aqaraRegionMatched {
+                    if exactURLMatched || hostMatched || pathMatched || aqaraRegionMatched {
                         try validateEndpoint(alternate, expectedHost: altHost)
                         return alternate
                     }
@@ -1352,24 +2032,53 @@ enum LiveMCP {
         let provider: Provider
         private let secret: String
         private let endpointOverride: URL?
+        private let scopeHint: String?
+        private let retryDelayCap: TimeInterval
         private let transport: any Transport
         private let lock = NSLock()
         private var currentSessionID: String?
         private var negotiatedProtocolVersion: String = LiveMCP.protocolVersion
         private var nextRequestID: Int = 1
+        private var legacyPostEndpoint: URL?
+        private var legacySSESession: LegacySSESession?
+        private var legacyMockFrames = [Int: [String: JSONValue]]()
 
         var sessionID: String? { lock.withLock { currentSessionID } }
+        var protocolVersion: String { lock.withLock { negotiatedProtocolVersion } }
 
         init(
             provider: Provider,
             secret: String = "",
             endpointOverride: URL? = nil,
+            scopeHint: String? = nil,
+            retryDelayCap: TimeInterval = 5.0,
             transport: any Transport = URLSessionTransport.shared
         ) {
             self.provider = provider
             self.secret = secret
             self.endpointOverride = endpointOverride
+            self.scopeHint = scopeHint
+            self.retryDelayCap = retryDelayCap
             self.transport = transport
+        }
+
+        deinit {
+            let stream = lock.withLock { legacySSESession }
+            if let stream {
+                Task { await stream.close() }
+            }
+        }
+
+        func close() async {
+            let stream = lock.withLock { () -> LegacySSESession? in
+                let s = legacySSESession
+                legacySSESession = nil
+                legacyPostEndpoint = nil
+                return s
+            }
+            if let stream {
+                await stream.close()
+            }
         }
 
         private func allocateID() -> Int {
@@ -1383,7 +2092,8 @@ enum LiveMCP {
         static func initializePayload(
             id: Int = 1,
             disableSampling: Bool = false,
-            capabilities: [String: JSONValue] = [:]
+            capabilities: [String: JSONValue] = [:],
+            protocolVersion: String = LiveMCP.protocolVersion
         ) -> [String: JSONValue] {
             var caps = capabilities
             if disableSampling {
@@ -1394,7 +2104,7 @@ enum LiveMCP {
                 "id": .int(Int64(id)),
                 "method": .string("initialize"),
                 "params": .object([
-                    "protocolVersion": .string(LiveMCP.protocolVersion),
+                    "protocolVersion": .string(protocolVersion),
                     "capabilities": .object(caps),
                     "clientInfo": .object([
                         "name": .string("oddot"),
@@ -1404,40 +2114,81 @@ enum LiveMCP {
             ]
         }
 
+        private static func shouldRetryInitializeVersion(code: Int, message: String) -> Bool {
+            let lowered = message.lowercased()
+            if code == -32602 || code == -32600 {
+                return true
+            }
+            return lowered.contains("protocol") || lowered.contains("version") || lowered.contains("unsupported")
+        }
+
         @discardableResult
         func initialize(capabilities: [String: JSONValue] = [:]) async throws -> [String: JSONValue] {
-            let id = allocateID()
-            let payload = Self.initializePayload(
-                id: id,
-                disableSampling: provider.disableSampling,
-                capabilities: capabilities
-            )
-            let response = try await postRPC(payload: payload, expectedID: id)
-            guard let frame = response else {
-                throw LiveError.invalidResponse("Missing initialize response")
+            let versionsToTry = [LiveMCP.protocolVersion, "2025-03-26", "2024-11-05"]
+            var lastError: Error = LiveError.invalidResponse("Initialize failed")
+
+            for (idx, candidateVersion) in versionsToTry.enumerated() {
+                let id = allocateID()
+                let payload = Self.initializePayload(
+                    id: id,
+                    disableSampling: provider.disableSampling,
+                    capabilities: capabilities,
+                    protocolVersion: candidateVersion
+                )
+                let response: [String: JSONValue]?
+                do {
+                    response = try await postRPC(
+                        payload: payload,
+                        expectedID: id,
+                        isInitialize: true,
+                        isReadOnly: true,
+                        retriedSession: false
+                    )
+                } catch let LiveError.httpError(status, msg) where (status == 400 || status == 422) && idx + 1 < versionsToTry.count {
+                    lastError = LiveError.httpError(status, msg)
+                    continue
+                } catch {
+                    throw error
+                }
+
+                guard let frame = response else {
+                    throw LiveError.invalidResponse("Missing initialize response")
+                }
+                if let rpcError = frame["error"]?.objectValue {
+                    let code = rpcError["code"]?.intValue ?? -32000
+                    let message = LiveMCP.redact(rpcError["message"]?.stringValue ?? "Initialize failed", secrets: secretList)
+                    if idx + 1 < versionsToTry.count && Self.shouldRetryInitializeVersion(code: code, message: message) {
+                        lastError = Self.mapRPCError(code: code, message: message)
+                        continue
+                    }
+                    throw Self.mapRPCError(code: code, message: message)
+                }
+                guard let result = frame["result"]?.objectValue else {
+                    throw LiveError.invalidResponse("Missing initialize result")
+                }
+                if let version = result["protocolVersion"]?.stringValue,
+                   version.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) != nil {
+                    lock.withLock { negotiatedProtocolVersion = version }
+                } else {
+                    lock.withLock { negotiatedProtocolVersion = candidateVersion }
+                }
+                return result
             }
-            if let rpcError = frame["error"]?.objectValue {
-                let code = rpcError["code"]?.intValue ?? -32000
-                let message = LiveMCP.redact(rpcError["message"]?.stringValue ?? "Initialize failed", secrets: secretList)
-                throw Self.mapRPCError(code: code, message: message)
-            }
-            guard let result = frame["result"]?.objectValue else {
-                throw LiveError.invalidResponse("Missing initialize result")
-            }
-            if let version = result["protocolVersion"]?.stringValue,
-               version.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) != nil {
-                lock.withLock { negotiatedProtocolVersion = version }
-            }
-            return result
+            throw lastError
         }
 
         func sendInitializedNotification() async throws {
             let payload: [String: JSONValue] = [
                 "jsonrpc": .string("2.0"),
                 "method": .string("notifications/initialized"),
-                "params": .object([:]),
             ]
-            _ = try await postRPC(payload: payload, expectedID: nil)
+            _ = try await postRPC(
+                payload: payload,
+                expectedID: nil,
+                isInitialize: false,
+                isReadOnly: true,
+                retriedSession: false
+            )
         }
 
         func listTools() async throws -> [ToolRecord] {
@@ -1454,7 +2205,13 @@ enum LiveMCP {
                     "method": .string("tools/list"),
                     "params": .object(params),
                 ]
-                guard let frame = try await postRPC(payload: payload, expectedID: id) else {
+                guard let frame = try await postRPC(
+                    payload: payload,
+                    expectedID: id,
+                    isInitialize: false,
+                    isReadOnly: true,
+                    retriedSession: false
+                ) else {
                     throw LiveError.invalidResponse("Missing tools/list response")
                 }
                 if let rpcError = frame["error"]?.objectValue {
@@ -1469,12 +2226,18 @@ enum LiveMCP {
                 }
                 for item in items {
                     guard let obj = item.objectValue,
-                          let name = obj["name"]?.stringValue,
-                          !name.isEmpty,
-                          seenNames.insert(name).inserted
+                          let rawName = obj["name"]?.stringValue
                     else { continue }
-                    let description = obj["description"]?.stringValue ?? ""
-                    let inputSchema = obj["inputSchema"] ?? .object(["type": .string("object"), "properties": .object([:])])
+                    let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty, seenNames.insert(name).inserted else { continue }
+                    let trimmedDesc = (obj["description"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let description = String(trimmedDesc.unicodeScalars.prefix(4000))
+                    let inputSchema: JSONValue
+                    if let rawSchema = obj["inputSchema"], case .object = rawSchema {
+                        inputSchema = rawSchema
+                    } else {
+                        inputSchema = .object([:])
+                    }
                     let annotations = ToolAnnotations.from(obj["annotations"])
                     allTools.append(
                         ToolRecord(
@@ -1495,7 +2258,7 @@ enum LiveMCP {
             return allTools
         }
 
-        func callTool(name: String, arguments: [String: JSONValue]) async throws -> CallResult {
+        func callTool(name: String, arguments: [String: JSONValue], isReadOnly: Bool = false) async throws -> CallResult {
             let id = allocateID()
             let payload: [String: JSONValue] = [
                 "jsonrpc": .string("2.0"),
@@ -1506,7 +2269,13 @@ enum LiveMCP {
                     "arguments": .object(arguments),
                 ]),
             ]
-            guard let frame = try await postRPC(payload: payload, expectedID: id) else {
+            guard let frame = try await postRPC(
+                payload: payload,
+                expectedID: id,
+                isInitialize: false,
+                isReadOnly: isReadOnly,
+                retriedSession: false
+            ) else {
                 throw LiveError.invalidResponse("Missing tools/call response")
             }
             if let rpcError = frame["error"]?.objectValue {
@@ -1526,7 +2295,15 @@ enum LiveMCP {
         }
 
         private var secretList: [String] {
-            secret.isEmpty ? [] : [secret]
+            var values = [String]()
+            let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return values }
+            values.append(secret)
+            if provider.id == "tongcheng", let parsed = LiveMCP.parseTongchengSecret(trimmed) {
+                if !parsed.token.isEmpty { values.append(parsed.token) }
+                if let tid = parsed.tenantID, !tid.isEmpty { values.append(tid) }
+            }
+            return values
         }
 
         private static func mapRPCError(code: Int, message: String) -> LiveError {
@@ -1539,71 +2316,82 @@ enum LiveMCP {
                 || message.contains("令牌无效") {
                 return .unauthorized
             }
-            if code == 429 {
+            if code == 429 || lowered.contains("rate limit") || lowered.contains("quota") || message.contains("额度") || message.contains("限流") {
                 return .rateLimited
             }
             return .rpcError(code, message)
         }
 
-        private func postRPC(payload: [String: JSONValue], expectedID: Int?) async throws -> [String: JSONValue]? {
-            let baseEndpoint: URL
+        private func resolveBaseEndpoint() throws -> (url: URL, useDynamicLocal: Bool) {
             if let override = endpointOverride {
-                if provider.allowsDynamicLocalEndpoint {
+                let isSignedOfficial = (override.scheme?.lowercased() == "https"
+                    && (provider.signedEndpoints.contains(override)
+                        || (LiveMCP.normalizeHost(override.host).map { provider.allowedHosts.contains($0) } ?? false)
+                        || (provider.id == "qichacha" && LiveMCP.isSignedQichachaEndpoint(override))))
+                if isSignedOfficial {
+                    return (override, false)
+                } else if provider.allowsDynamicLocalEndpoint {
                     try LiveMCP.validateDynamicLocalEndpoint(override)
+                    return (override, true)
                 } else {
-                    guard provider.signedEndpoints.contains(override)
-                        || (provider.id == "qichacha" && LiveMCP.isSignedQichachaEndpoint(override))
-                    else {
-                        throw LiveError.invalidEndpoint
-                    }
-                }
-                baseEndpoint = override
-            } else {
-                guard let fixed = provider.endpoint else {
                     throw LiveError.invalidEndpoint
                 }
-                baseEndpoint = fixed
             }
-            guard let expectedHost = LiveMCP.normalizeHost(baseEndpoint.host) else {
+            guard let fixed = provider.endpoint else {
                 throw LiveError.invalidEndpoint
             }
-            let (requestURL, authHeaders) = try LiveMCP.applyAuth(
-                provider.auth,
-                secret: secret,
-                to: baseEndpoint
-            )
-            try LiveMCP.validateRequestEndpoint(
-                requestURL,
-                expectedHost: expectedHost,
-                allowsDynamicLocalEndpoint: provider.allowsDynamicLocalEndpoint
-            )
+            return (fixed, false)
+        }
 
-            let bodyString = LiveMCP.canonicalJSON(.object(payload))
-            let bodyData = Data(bodyString.utf8)
-
-            var headers: [String: String] = [
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-                "MCP-Protocol-Version": lock.withLock { negotiatedProtocolVersion },
-            ]
-            if let sid = lock.withLock({ currentSessionID }) {
-                headers["Mcp-Session-Id"] = sid
+        private func effectiveAuthMode(for baseEndpoint: URL, useDynamicLocal: Bool) -> Provider.AuthMode {
+            if provider.id == "tianyancha" && baseEndpoint.path.lowercased().hasPrefix("/v1") {
+                return .rawHeader("Authorization")
             }
-            for (name, value) in authHeaders {
-                headers[name] = value
+            if useDynamicLocal && secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .optionalBearerHeader
+            }
+            return provider.auth
+        }
+
+        private func ensureLegacySSESession(
+            sseURL: URL,
+            authHeaders: [String: String],
+            expectedHost: String,
+            useDynamicLocal: Bool
+        ) async throws -> (postURL: URL, liveStream: LegacySSESession?) {
+            if let existing = lock.withLock({ legacyPostEndpoint }) {
+                return (existing, lock.withLock { legacySSESession })
             }
 
-            let httpRequest = HTTPRequest(
-                url: requestURL,
-                method: "POST",
+            var headers = authHeaders
+            headers["Accept"] = "text/event-stream"
+            let sseRequest = HTTPRequest(
+                url: sseURL,
+                method: "GET",
                 headers: headers,
-                body: bodyData,
-                allowsDynamicLocalEndpoint: provider.allowsDynamicLocalEndpoint
+                body: nil,
+                allowsDynamicLocalEndpoint: useDynamicLocal
             )
+
+            if let urlTransport = transport as? URLSessionTransport {
+                let session = try await urlTransport.openLegacySSEStream(
+                    request: sseRequest,
+                    expectedHost: expectedHost,
+                    maxBytes: LiveMCP.maxResponseBytes
+                )
+                let postURL = try await session.awaitEndpoint()
+                lock.withLock {
+                    legacySSESession = session
+                    legacyPostEndpoint = postURL
+                }
+                return (postURL, session)
+            }
+
+            // Custom / MockTransport path for offline tests.
             let response: HTTPResponse
             do {
                 response = try await transport.send(
-                    httpRequest,
+                    sseRequest,
                     expectedHost: expectedHost,
                     maxBytes: LiveMCP.maxResponseBytes
                 )
@@ -1612,45 +2400,243 @@ enum LiveMCP {
             } catch {
                 throw LiveError.transportFailure(LiveMCP.redact(error.localizedDescription, secrets: secretList))
             }
-
-            if response.body.count > LiveMCP.maxResponseBytes {
-                throw LiveError.resultTooLarge
-            }
-            if (300...399).contains(response.statusCode) {
-                throw LiveError.redirectBlocked
-            }
-            if response.statusCode == 401 || response.statusCode == 403 {
-                throw LiveError.unauthorized
-            }
-            if response.statusCode == 429 {
-                throw LiveError.rateLimited
-            }
+            if (300...399).contains(response.statusCode) { throw LiveError.redirectBlocked }
+            if response.statusCode == 401 || response.statusCode == 403 { throw LiveError.unauthorized }
+            if response.statusCode == 429 { throw LiveError.rateLimited }
             guard (200...299).contains(response.statusCode) else {
-                let snippet = LiveMCP.redact(
-                    String(decoding: response.body.prefix(512), as: UTF8.self),
-                    secrets: secretList
-                )
+                let snippet = LiveMCP.redact(String(decoding: response.body.prefix(512), as: UTF8.self), secrets: secretList)
                 throw LiveError.httpError(response.statusCode, snippet)
             }
 
-            if let incomingSession = response.header("Mcp-Session-Id")?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !incomingSession.isEmpty,
-               incomingSession.count <= 256,
-               incomingSession.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) {
-                lock.withLock { currentSessionID = incomingSession }
+            let (rawEndpoint, frames) = LiveMCP.parseLegacySSEDocument(response.body)
+            guard let rawEndpoint else {
+                throw LiveError.invalidResponse("Legacy SSE stream missing endpoint event")
             }
-
-            guard let expectedID else {
-                return nil
-            }
-            return try LiveMCP.parseJSONRPCResponse(
-                data: response.body,
-                contentType: response.header("Content-Type"),
-                expectedID: expectedID
+            let validatedPostURL = try LiveMCP.validateSameOriginURL(
+                location: rawEndpoint,
+                relativeTo: sseURL,
+                expectedHost: expectedHost,
+                allowsDynamicLocalEndpoint: useDynamicLocal
             )
+            lock.withLock {
+                legacyPostEndpoint = validatedPostURL
+                for (fid, frame) in frames {
+                    legacyMockFrames[fid] = frame
+                }
+            }
+            return (validatedPostURL, nil)
         }
 
-        private static func extractToolText(from result: [String: JSONValue]) -> String {
+        private func postRPC(
+            payload: [String: JSONValue],
+            expectedID: Int?,
+            isInitialize: Bool,
+            isReadOnly: Bool,
+            retriedSession: Bool
+        ) async throws -> [String: JSONValue]? {
+            let (baseEndpoint, useDynamicLocal) = try resolveBaseEndpoint()
+            guard let expectedHost = LiveMCP.normalizeHost(baseEndpoint.host) else {
+                throw LiveError.invalidEndpoint
+            }
+            let authMode = effectiveAuthMode(for: baseEndpoint, useDynamicLocal: useDynamicLocal)
+            let (authedURL, authHeaders) = try LiveMCP.applyAuth(
+                authMode,
+                secret: secret,
+                to: baseEndpoint,
+                scopeHint: scopeHint,
+                providerID: provider.id,
+                allowEmptySecret: useDynamicLocal
+            )
+            try LiveMCP.validateRequestEndpoint(
+                authedURL,
+                expectedHost: expectedHost,
+                allowsDynamicLocalEndpoint: useDynamicLocal
+            )
+
+            let isLegacySSE = baseEndpoint.path.lowercased().hasSuffix("/sse")
+            var targetURL = authedURL
+            var activeLegacyStream: LegacySSESession?
+            if isLegacySSE {
+                let sessionInfo = try await ensureLegacySSESession(
+                    sseURL: authedURL,
+                    authHeaders: authHeaders,
+                    expectedHost: expectedHost,
+                    useDynamicLocal: useDynamicLocal
+                )
+                targetURL = sessionInfo.postURL
+                activeLegacyStream = sessionInfo.liveStream
+            }
+
+            let bodyString = LiveMCP.canonicalJSON(.object(payload))
+            let bodyData = Data(bodyString.utf8)
+
+            let allowRetry = isReadOnly && provider.id != "fliggy"
+            let maxAttempts = allowRetry ? 3 : 1
+
+            for attempt in 0..<maxAttempts {
+                var currentURL = targetURL
+                var redirectHops = 0
+
+                while true {
+                    var headers: [String: String] = [
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                    ]
+                    if !isInitialize && !isLegacySSE {
+                        headers["MCP-Protocol-Version"] = lock.withLock { negotiatedProtocolVersion }
+                    }
+                    let sentSessionID = lock.withLock { currentSessionID }
+                    if let sid = sentSessionID, !isLegacySSE {
+                        headers["Mcp-Session-Id"] = sid
+                    }
+                    for (name, value) in authHeaders {
+                        headers[name] = value
+                    }
+
+                    let httpRequest = HTTPRequest(
+                        url: currentURL,
+                        method: "POST",
+                        headers: headers,
+                        body: bodyData,
+                        allowsDynamicLocalEndpoint: useDynamicLocal,
+                        expectedResponseID: expectedID
+                    )
+
+                    let response: HTTPResponse
+                    do {
+                        response = try await transport.send(
+                            httpRequest,
+                            expectedHost: expectedHost,
+                            maxBytes: LiveMCP.maxResponseBytes
+                        )
+                    } catch let error as LiveError {
+                        throw error
+                    } catch {
+                        throw LiveError.transportFailure(LiveMCP.redact(error.localizedDescription, secrets: secretList))
+                    }
+
+                    if response.body.count > LiveMCP.maxResponseBytes {
+                        throw LiveError.resultTooLarge
+                    }
+
+                    // 1-hop strictly same-host, same-scheme, same-port path redirect for 301/307/308.
+                    if [301, 307, 308].contains(response.statusCode) {
+                        guard redirectHops == 0, let location = response.header("Location") else {
+                            throw LiveError.redirectBlocked
+                        }
+                        var nextURL = try LiveMCP.validateSameOriginURL(
+                            location: location,
+                            relativeTo: currentURL,
+                            expectedHost: expectedHost,
+                            allowsDynamicLocalEndpoint: useDynamicLocal
+                        )
+                        if nextURL.query == nil, let origQuery = currentURL.query, !origQuery.isEmpty,
+                           var comps = URLComponents(url: nextURL, resolvingAgainstBaseURL: false) {
+                            comps.percentEncodedQuery = origQuery
+                            if let merged = comps.url {
+                                nextURL = merged
+                            }
+                        }
+                        redirectHops += 1
+                        currentURL = nextURL
+                        continue
+                    }
+
+                    if (300...399).contains(response.statusCode) {
+                        throw LiveError.redirectBlocked
+                    }
+
+                    // Non-fatal no-op for notifications/initialized on servers returning 400/404/405/501.
+                    if expectedID == nil && [400, 404, 405, 501].contains(response.statusCode) {
+                        return nil
+                    }
+
+                    // 404 Session-Expiry Recovery: re-initialize once and retry when Mcp-Session-Id expired.
+                    if response.statusCode == 404,
+                       !isInitialize,
+                       expectedID != nil,
+                       sentSessionID != nil,
+                       !retriedSession,
+                       !isLegacySSE {
+                        lock.withLock { currentSessionID = nil }
+                        _ = try await initialize()
+                        try? await sendInitializedNotification()
+                        return try await postRPC(
+                            payload: payload,
+                            expectedID: expectedID,
+                            isInitialize: false,
+                            isReadOnly: isReadOnly,
+                            retriedSession: true
+                        )
+                    }
+
+                    if response.statusCode == 401 || response.statusCode == 403 {
+                        throw LiveError.unauthorized
+                    }
+
+                    if response.statusCode == 429 {
+                        if allowRetry && attempt + 1 < maxAttempts {
+                            let retryAfter = response.header("Retry-After").flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                            if let ra = retryAfter, ra > 5.0 {
+                                throw LiveError.rateLimited
+                            }
+                            let delay = min(max(retryAfter ?? 0.5, 0.01), retryDelayCap)
+                            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                            break
+                        }
+                        throw LiveError.rateLimited
+                    }
+
+                    if [502, 503, 504].contains(response.statusCode) {
+                        if allowRetry && attempt + 1 < maxAttempts {
+                            let delay = min(0.25 * Double(attempt + 1), retryDelayCap)
+                            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                            break
+                        }
+                    }
+
+                    guard (200...299).contains(response.statusCode) else {
+                        let snippet = LiveMCP.redact(
+                            String(decoding: response.body.prefix(512), as: UTF8.self),
+                            secrets: secretList
+                        )
+                        throw LiveError.httpError(response.statusCode, snippet)
+                    }
+
+                    if let incomingSession = response.header("Mcp-Session-Id")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !incomingSession.isEmpty,
+                       incomingSession.count <= 256,
+                       incomingSession.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) {
+                        lock.withLock { currentSessionID = incomingSession }
+                    }
+
+                    guard let expectedID else {
+                        return nil
+                    }
+
+                    // Legacy HTTP+SSE: HTTP 202 / empty POST body delivers response frame via GET SSE stream.
+                    if isLegacySSE && (response.statusCode == 202 || response.body.isEmpty) {
+                        if let activeLegacyStream {
+                            return try await activeLegacyStream.awaitFrame(id: expectedID)
+                        }
+                        if let buffered = lock.withLock({ legacyMockFrames.removeValue(forKey: expectedID) }) {
+                            return buffered
+                        }
+                        throw LiveError.invalidResponse("Legacy SSE response missing frame for id \(expectedID)")
+                    }
+
+                    return try LiveMCP.parseJSONRPCResponse(
+                        data: response.body,
+                        contentType: response.header("Content-Type"),
+                        expectedID: expectedID,
+                        providerID: provider.id
+                    )
+                }
+            }
+            throw LiveError.transportFailure("Request retries exhausted")
+        }
+
+        fileprivate static func extractToolText(from result: [String: JSONValue]) -> String {
             if let content = result["content"]?.arrayValue, !content.isEmpty {
                 var parts = [String]()
                 for item in content {
@@ -1682,56 +2668,207 @@ enum LiveMCP {
 
     // MARK: - Auth Formatting
 
+    static func parseTongchengSecret(_ raw: String) -> (token: String, tenantID: String?)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("{"),
+           let parsed = try? JSONValue.parse(Data(trimmed.utf8)),
+           let obj = parsed.objectValue {
+            let tid = (obj["tenant_id"]?.stringValue ?? obj["corp_id"]?.stringValue ?? obj["tenantId"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let tok = (obj["token"]?.stringValue ?? obj["api_key"]?.stringValue ?? obj["access_token"]?.stringValue ?? obj["secret"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !tok.isEmpty else { return nil }
+            return (stripBearerPrefix(tok), tid.isEmpty ? nil : tid)
+        }
+        let cleanAuth = stripHeaderPrefix(trimmed, headerName: "Authorization")
+        if cleanAuth.lowercased().hasPrefix("bearer ") {
+            let tok = stripBearerPrefix(cleanAuth)
+            guard !tok.isEmpty else { return nil }
+            return (tok, nil)
+        }
+        if let colon = trimmed.firstIndex(of: ":"), !trimmed.lowercased().hasPrefix("http") {
+            let left = String(trimmed[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let right = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !left.isEmpty && !right.isEmpty {
+                return (stripBearerPrefix(right), left)
+            }
+        }
+        return (trimmed, nil)
+    }
+
+    private static func appendQueryParam(_ name: String, value: String, to endpoint: URL) throws -> URL {
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+            throw LiveError.invalidEndpoint
+        }
+        var items = components.queryItems ?? []
+        items.removeAll { $0.name == name }
+        items.append(URLQueryItem(name: name, value: value))
+        components.queryItems = items
+        guard let finalURL = components.url else { throw LiveError.invalidEndpoint }
+        return finalURL
+    }
+
+    private static func normalizeScopeAuthHint(_ scopeHint: String?) -> String? {
+        guard let raw = scopeHint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+            return nil
+        }
+        let tokens = raw.components(separatedBy: CharacterSet(charactersIn: " \t\r\n,;|"))
+        for token in tokens {
+            if token == "bearer" || token == "auth=bearer" || token == "jwt" {
+                return "bearer"
+            }
+            if token == "ak" || token == "auth=ak" || token == "key" || token == "auth=key" || token == "query" {
+                return "query"
+            }
+        }
+        return nil
+    }
+
     static func applyAuth(
         _ mode: Provider.AuthMode,
         secret: String,
-        to endpoint: URL
+        to endpoint: URL,
+        scopeHint: String? = nil,
+        providerID: String? = nil,
+        allowEmptySecret: Bool = false
     ) throws -> (url: URL, headers: [String: String]) {
         let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isTencentMaps = providerID == "tencent-maps" || endpoint.host?.lowercased() == "mcp.map.qq.com"
+
+        func finalize(_ url: URL, _ headers: [String: String]) throws -> (URL, [String: String]) {
+            if isTencentMaps {
+                return (try appendQueryParam("format", value: "0", to: url), headers)
+            }
+            return (url, headers)
+        }
+
         switch mode {
         case .none:
-            return (endpoint, [:])
+            return try finalize(endpoint, [:])
+        case .urlPathToken:
+            guard !trimmed.isEmpty else {
+                if allowEmptySecret { return try finalize(endpoint, [:]) }
+                throw LiveError.missingCredentials
+            }
+            return try finalize(endpoint, [:])
         case .bearerHeader:
-            guard !trimmed.isEmpty else { throw LiveError.missingCredentials }
+            guard !trimmed.isEmpty else {
+                if allowEmptySecret { return try finalize(endpoint, [:]) }
+                throw LiveError.missingCredentials
+            }
             let clean = stripHeaderPrefix(trimmed, headerName: "Authorization")
             let token = stripBearerPrefix(clean)
             guard !token.isEmpty else { throw LiveError.missingCredentials }
-            return (endpoint, ["Authorization": "Bearer " + token])
+            return try finalize(endpoint, ["Authorization": "Bearer " + token])
         case .optionalBearerHeader:
-            guard !trimmed.isEmpty else { return (endpoint, [:]) }
+            guard !trimmed.isEmpty else { return try finalize(endpoint, [:]) }
             let clean = stripHeaderPrefix(trimmed, headerName: "Authorization")
             let token = stripBearerPrefix(clean)
-            guard !token.isEmpty else { return (endpoint, [:]) }
-            return (endpoint, ["Authorization": "Bearer " + token])
+            guard !token.isEmpty else { return try finalize(endpoint, [:]) }
+            return try finalize(endpoint, ["Authorization": "Bearer " + token])
         case .rawHeader(let headerName):
-            guard !trimmed.isEmpty else { throw LiveError.missingCredentials }
-            let value = stripHeaderPrefix(trimmed, headerName: headerName)
+            guard !trimmed.isEmpty else {
+                if allowEmptySecret { return try finalize(endpoint, [:]) }
+                throw LiveError.missingCredentials
+            }
+            var value = stripHeaderPrefix(trimmed, headerName: headerName)
+            // Strip stray leading "Bearer " for non-Authorization raw headers (Caiyun, Eastmoney) and Hellobike raw Authorization.
+            if headerName.lowercased() != "authorization" || providerID == "hellobike-hitch" {
+                value = stripBearerPrefix(value)
+            }
             guard !value.isEmpty else { throw LiveError.missingCredentials }
-            return (endpoint, [headerName: value])
+            return try finalize(endpoint, [headerName: value])
         case .queryParam(let paramName):
-            guard !trimmed.isEmpty else { throw LiveError.missingCredentials }
+            guard !trimmed.isEmpty else {
+                if allowEmptySecret { return try finalize(endpoint, [:]) }
+                throw LiveError.missingCredentials
+            }
             let value = stripQueryPrefix(trimmed, paramName: paramName)
             guard !value.isEmpty else { throw LiveError.missingCredentials }
-            guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
-                throw LiveError.invalidEndpoint
-            }
-            var items = components.queryItems ?? []
-            items.removeAll { $0.name == paramName }
-            items.append(URLQueryItem(name: paramName, value: value))
-            components.queryItems = items
-            guard let finalURL = components.url else { throw LiveError.invalidEndpoint }
-            return (finalURL, [:])
+            return try finalize(try appendQueryParam(paramName, value: value, to: endpoint), [:])
         case .apiKeyOrBearer(let headerName):
-            guard !trimmed.isEmpty else { throw LiveError.missingCredentials }
+            guard !trimmed.isEmpty else {
+                if allowEmptySecret { return try finalize(endpoint, [:]) }
+                throw LiveError.missingCredentials
+            }
             let cleanAuth = stripHeaderPrefix(trimmed, headerName: "Authorization")
             if cleanAuth.lowercased().hasPrefix("bearer ") {
                 let token = stripBearerPrefix(cleanAuth)
                 guard !token.isEmpty else { throw LiveError.missingCredentials }
-                return (endpoint, ["Authorization": "Bearer " + token])
+                return try finalize(endpoint, ["Authorization": "Bearer " + token])
             }
             let keyValue = stripHeaderPrefix(trimmed, headerName: headerName)
             guard !keyValue.isEmpty else { throw LiveError.missingCredentials }
-            return (endpoint, [headerName: keyValue])
+            if looksLikeJWT(keyValue) {
+                return try finalize(endpoint, ["Authorization": "Bearer " + keyValue, headerName: keyValue])
+            }
+            return try finalize(endpoint, [headerName: keyValue])
+        case .optionalApiKeyOrBearer(let headerName):
+            guard !trimmed.isEmpty else { return try finalize(endpoint, [:]) }
+            let cleanAuth = stripHeaderPrefix(trimmed, headerName: "Authorization")
+            if cleanAuth.lowercased().hasPrefix("bearer ") {
+                let token = stripBearerPrefix(cleanAuth)
+                guard !token.isEmpty else { return try finalize(endpoint, [:]) }
+                return try finalize(endpoint, ["Authorization": "Bearer " + token])
+            }
+            let keyValue = stripHeaderPrefix(trimmed, headerName: headerName)
+            guard !keyValue.isEmpty else { return try finalize(endpoint, [:]) }
+            return try finalize(endpoint, [headerName: keyValue])
+        case .bearerOrQueryParam(let paramName):
+            guard !trimmed.isEmpty else {
+                if allowEmptySecret { return try finalize(endpoint, [:]) }
+                throw LiveError.missingCredentials
+            }
+            let hint = normalizeScopeAuthHint(scopeHint)
+            let cleanAuth = stripHeaderPrefix(trimmed, headerName: "Authorization")
+            let isExplicitBearer = cleanAuth.lowercased().hasPrefix("bearer ")
+            let prefix = paramName + "="
+            let isExplicitParam = trimmed.hasPrefix(prefix)
+            let rawToken = isExplicitBearer ? stripBearerPrefix(cleanAuth) : stripQueryPrefix(trimmed, paramName: paramName)
+            guard !rawToken.isEmpty else { throw LiveError.missingCredentials }
+            if hint == "bearer" || (hint != "query" && (isExplicitBearer || (!isExplicitParam && looksLikeJWT(rawToken)))) {
+                return try finalize(endpoint, ["Authorization": "Bearer " + rawToken])
+            }
+            return try finalize(try appendQueryParam(paramName, value: rawToken, to: endpoint), [:])
+        case .queryParamOrBearer(let paramName):
+            guard !trimmed.isEmpty else {
+                if allowEmptySecret { return try finalize(endpoint, [:]) }
+                throw LiveError.missingCredentials
+            }
+            let hint = normalizeScopeAuthHint(scopeHint)
+            let cleanAuth = stripHeaderPrefix(trimmed, headerName: "Authorization")
+            let isExplicitBearer = cleanAuth.lowercased().hasPrefix("bearer ")
+            let prefix = paramName + "="
+            let isExplicitParam = trimmed.hasPrefix(prefix)
+            let rawToken = isExplicitBearer ? stripBearerPrefix(cleanAuth) : stripQueryPrefix(trimmed, paramName: paramName)
+            guard !rawToken.isEmpty else { throw LiveError.missingCredentials }
+            if hint == "bearer" || (hint != "query" && (isExplicitBearer || (!isExplicitParam && looksLikeJWT(rawToken)))) {
+                return try finalize(endpoint, ["Authorization": "Bearer " + rawToken])
+            }
+            return try finalize(try appendQueryParam(paramName, value: rawToken, to: endpoint), [:])
+        case .tmcTenantOrBearer:
+            guard !trimmed.isEmpty else { return try finalize(endpoint, [:]) }
+            guard let parsed = parseTongchengSecret(trimmed) else {
+                throw LiveError.missingCredentials
+            }
+            var headers = ["Authorization": "Bearer " + parsed.token]
+            if let tenantID = parsed.tenantID, !tenantID.isEmpty {
+                headers["X-TMC-Tenant-Id"] = tenantID
+            }
+            return try finalize(endpoint, headers)
+        }
+    }
+
+    private static func looksLikeJWT(_ value: String) -> Bool {
+        guard value.count >= 20 else { return false }
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return false }
+        return parts.allSatisfy { part in
+            !part.isEmpty && part.allSatisfy { ch in
+                ("A"..."Z").contains(ch) || ("a"..."z").contains(ch) || ("0"..."9").contains(ch)
+                    || ch == "-" || ch == "_" || ch == "="
+            }
         }
     }
 
@@ -1761,20 +2898,71 @@ enum LiveMCP {
 
     // MARK: - JSON & SSE Response Parser
 
+    static func parseLegacySSEDocument(_ data: Data) -> (endpoint: String?, frames: [Int: [String: JSONValue]]) {
+        let raw = String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var eventType = "message"
+        var dataLines = [String]()
+        var endpoint: String?
+        var frames = [Int: [String: JSONValue]]()
+
+        func flush() {
+            guard !dataLines.isEmpty else { return }
+            let payload = dataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            dataLines.removeAll(keepingCapacity: true)
+            guard !payload.isEmpty, payload != "[DONE]" else { return }
+            if eventType == "endpoint" || (endpoint == nil && !payload.hasPrefix("{") && !payload.hasPrefix("[")) {
+                endpoint = payload
+            } else if let parsed = try? JSONValue.parse(Data(payload.utf8)),
+                      let obj = parsed.objectValue,
+                      let id = obj["id"]?.intValue {
+                frames[id] = obj
+            }
+            eventType = "message"
+        }
+
+        for line in raw.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.isEmpty {
+                flush()
+                continue
+            }
+            if line.hasPrefix(":") { continue }
+            if line.hasPrefix("event:") {
+                eventType = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("data:") {
+                var value = line.dropFirst(5)
+                if value.first == " " { value = value.dropFirst() }
+                dataLines.append(String(value))
+            }
+        }
+        flush()
+        return (endpoint, frames)
+    }
+
     static func parseJSONRPCResponse(
         data: Data,
         contentType: String?,
-        expectedID: Int
+        expectedID: Int,
+        providerID: String? = nil
     ) throws -> [String: JSONValue] {
         guard data.count <= maxResponseBytes else { throw LiveError.resultTooLarge }
         let media = (contentType ?? "").lowercased()
+        let preview = String(decoding: data.prefix(256), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let loweredPreview = preview.lowercased()
+
+        // Provider-specific HTML / Missing KEY response check (e.g. Didi returning HTML 200 or Missing KEY).
+        if providerID == "didi-ride"
+            && (media.contains("text/html") || loweredPreview.hasPrefix("<!doctype") || loweredPreview.hasPrefix("<html") || loweredPreview.contains("missing key")) {
+            throw LiveError.unauthorized
+        }
+
         let isSSE: Bool
         if media.contains("text/event-stream") {
             isSSE = true
         } else if media.contains("application/json") {
             isSSE = false
         } else {
-            let preview = String(decoding: data.prefix(64), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             isSSE = !(preview.hasPrefix("{") || preview.hasPrefix("["))
         }
 
@@ -1783,26 +2971,72 @@ enum LiveMCP {
             do {
                 parsed = try JSONValue.parse(data)
             } catch {
+                if loweredPreview.contains("missing key") {
+                    throw LiveError.unauthorized
+                }
                 throw LiveError.invalidResponse("Malformed JSON-RPC body")
             }
-            if let obj = parsed.objectValue,
-               obj["status"]?.stringValue == "0",
-               (Set(["10001", "10002", "10003", "10004"]).contains(obj["infocode"]?.stringValue ?? "")
-                || (obj["info"]?.stringValue ?? "").uppercased().contains("INVALID_USER_KEY")) {
-                throw LiveError.unauthorized
-            }
-            if let obj = parsed.objectValue,
-               obj["result"] == nil || obj["result"]?.boolValue == false {
-                let topCode = obj["code"]?.stringValue ?? (obj["code"]?.intValue.map(String.init) ?? "")
-                let topMsg = obj["message"]?.stringValue ?? obj["msg"]?.stringValue ?? ""
-                if topCode == "401" || topCode == "403"
-                    || topMsg.contains("鉴权失败")
-                    || topMsg.contains("令牌无效")
-                    || topMsg.lowercased().contains("unauthorized") {
-                    throw LiveError.unauthorized
+            if let obj = parsed.objectValue {
+                // Amap HTTP 200 error mapping: 10003/10004/10010 -> rateLimited, 10001/10002/10009 -> unauthorized.
+                if obj["status"]?.stringValue == "0" {
+                    let infoCode = obj["infocode"]?.stringValue ?? ""
+                    let infoMsg = (obj["info"]?.stringValue ?? "").uppercased()
+                    if Set(["10003", "10004", "10010"]).contains(infoCode)
+                        || infoMsg.contains("DAILY_QUERY_OVER_LIMIT")
+                        || infoMsg.contains("ACCESS_TOO_FREQUENT") {
+                        throw LiveError.rateLimited
+                    }
+                    if Set(["10001", "10002", "10009"]).contains(infoCode)
+                        || infoMsg.contains("INVALID_USER_KEY")
+                        || infoMsg.contains("USERKEY_PLAT_NOMATCH") {
+                        throw LiveError.unauthorized
+                    }
+                }
+                // Kuaidi100 HTTP 200 error mapping: returnCode 601/408 -> unauthorized, 502 -> rateLimited, 400 -> invalidResponse.
+                if let returnCode = obj["returnCode"]?.stringValue ?? obj["returnCode"]?.intValue.map(String.init) {
+                    if returnCode == "601" || returnCode == "408" {
+                        throw LiveError.unauthorized
+                    }
+                    if returnCode == "502" {
+                        throw LiveError.rateLimited
+                    }
+                    if returnCode == "400" {
+                        throw LiveError.invalidResponse("Kuaidi100 rejected parameters (400)")
+                    }
+                }
+                // General & VariFlight / Fliggy / McDonald's quota / auth HTTP 200 error mapping.
+                if obj["result"] == nil || obj["result"]?.boolValue == false {
+                    let topCode = obj["code"]?.stringValue ?? (obj["code"]?.intValue.map(String.init) ?? "")
+                    let topMsg = obj["message"]?.stringValue ?? obj["msg"]?.stringValue ?? ""
+                    let lowTopMsg = topMsg.lowercased()
+                    if topCode == "429"
+                        || lowTopMsg.contains("quota")
+                        || lowTopMsg.contains("rate limit")
+                        || lowTopMsg.contains("too many requests")
+                        || topMsg.contains("额度")
+                        || topMsg.contains("限流")
+                        || topMsg.contains("频率") {
+                        throw LiveError.rateLimited
+                    }
+                    if topCode == "401" || topCode == "403"
+                        || topMsg.contains("鉴权失败")
+                        || topMsg.contains("令牌无效")
+                        || lowTopMsg.contains("unauthorized")
+                        || lowTopMsg.contains("missing key") {
+                        throw LiveError.unauthorized
+                    }
                 }
             }
             if let match = matchJSONRPCFrame(parsed, expectedID: expectedID) {
+                if let providerID, Set(["variflight", "fliggy", "mcdonalds"]).contains(providerID),
+                   let resObj = match["result"]?.objectValue,
+                   resObj["isError"]?.boolValue == true {
+                    let text = Client.extractToolText(from: resObj)
+                    let lowText = text.lowercased()
+                    if lowText.contains("quota") || lowText.contains("rate limit") || text.contains("额度") || text.contains("限流") || text.contains("次数已用完") {
+                        throw LiveError.rateLimited
+                    }
+                }
                 return match
             }
             throw LiveError.invalidResponse("No matching JSON-RPC response id")
@@ -1891,6 +3125,9 @@ enum LiveMCP {
             return String(number)
         case .double(let number):
             guard number.isFinite else { return "null" }
+            if number.rounded() == number && abs(number) < 9e15 {
+                return String(Int64(number))
+            }
             return String(number)
         case .string(let text):
             return escapeJSONString(text)
@@ -1957,29 +3194,48 @@ enum LiveMCP {
     private static let didiFinancialZhTerms: [String] = [
         "下单", "叫车", "取消订单", "取消叫车", "取消行程",
     ]
+    private static let hellobikeFinancialWords: Set<String> = [
+        "publish", "confirm", "cancel", "order", "book", "match", "create", "pay", "dispatch", "invite",
+    ]
+    private static let hellobikeFinancialActionWords: Set<String> = [
+        "publish", "confirm", "cancel", "book", "match", "create", "pay", "dispatch", "invite",
+    ]
+    private static let hellobikeReadPrefixes: [String] = [
+        "get_", "list_", "query_", "estimate_", "search_", "check_", "fetch_",
+        "hitch_get_", "hitch_list_", "hitch_query_", "hitch_estimate_", "hitch_search_", "hitch_check_", "hitch_fetch_",
+    ]
+    private static let hellobikeFinancialZhTerms: [String] = [
+        "发布行程", "确认约车", "约车", "下单", "取消行程", "取消", "邀请",
+    ]
     private static let futuFinancialToolWords: Set<String> = [
         "trade", "place", "cancel", "buy", "sell", "order",
+        "unlock", "withdraw", "transfer", "liquidate", "modify",
     ]
     private static let futuFinancialDescWords: Set<String> = [
         "trade", "buy", "sell", "cancel",
+        "unlock", "withdraw", "transfer", "liquidate", "modify",
     ]
     private static let futuFinancialZhTerms: [String] = [
-        "下单", "买入", "卖出", "撤单", "改单",
+        "下单", "买入", "卖出", "撤单", "改单", "解锁交易", "出金", "转账", "平仓",
     ]
     private static let smartHomeConnectors: Set<String> = [
         "aqara-home", "home-assistant",
     ]
     private static let smartHomeSecurityWords: Set<String> = [
         "lock", "unlock", "door", "alarm", "firmware", "upgrade", "arm", "disarm",
+        "ota", "garage", "valve",
     ]
     private static let smartHomeSecurityZhTerms: [String] = [
-        "门锁", "开锁", "解锁", "反锁", "布防", "撤防", "报警", "安防", "固件", "升级",
+        "门锁", "开锁", "解锁", "反锁", "布防", "撤防", "报警", "安防", "固件", "升级", "车库", "阀门",
     ]
     private static let smartHomeForcedMutatingPhrases: [String] = [
         "turn_on", "turn_off", "turn on", "turn off", "call_service", "call service",
     ]
     private static let smartHomeMutatingWords: Set<String> = [
         "control", "scene", "toggle", "trigger", "activate",
+    ]
+    private static let smartHomeActionToolParts: Set<String> = [
+        "set", "start", "stop", "pause", "open", "close", "run", "execute", "press", "play",
     ]
     private static let commerceOrderConnectors: Set<String> = [
         "luckin-coffee", "mcdonalds", "rollinggo-hotel",
@@ -1991,10 +3247,161 @@ enum LiveMCP {
     private static let commerceOrderZhTerms: [String] = [
         "建单", "下单", "锁价", "支付", "付款", "结算", "提交订单", "取消订单", "预订", "预定",
     ]
-    private static let mutatingWords: Set<String> = [
-        "create", "update", "edit", "write", "delete", "remove", "import", "send", "bind", "modify",
-        "save", "add", "post", "put", "patch",
+    private static let mcdonaldsFinancialWords: Set<String> = [
+        "redeem", "points",
     ]
+    private static let mcdonaldsMutatingWords: Set<String> = [
+        "claim", "bind",
+    ]
+    private static let mcdonaldsMutatingZhTerms: [String] = [
+        "领券", "领取", "兑换", "绑定", "积分",
+    ]
+    private static let travelBookingConnectors: Set<String> = [
+        "fliggy", "tongcheng",
+    ]
+    private static let travelBookingWords: Set<String> = [
+        "book", "order", "pay", "create", "cancel", "refund", "reserve", "submit", "issue", "approve",
+    ]
+    private static let travelBookingZhTerms: [String] = [
+        "预订", "预定", "下单", "支付", "付款", "退票", "改签", "取消订单", "出票", "审批",
+    ]
+    private static let tencentMeetingAlwaysMutatingWords: Set<String> = [
+        "book", "create", "modify", "update", "cancel", "delete", "end", "remove", "invite", "reschedule",
+    ]
+    private static let tencentMeetingMutatingWords: Set<String> = tencentMeetingAlwaysMutatingWords.union(["schedule"])
+    private static let baiduNetdiskMutatingWords: Set<String> = [
+        "upload", "create", "share", "sharelink", "link", "move", "copy", "rename",
+        "delete", "del", "remove", "mkdir", "make", "write",
+    ]
+    private static let baiduNetdiskReadExact: Set<String> = [
+        "file_list", "file_doc_list", "file_image_list", "file_video_list",
+        "file_meta", "file_keyword_search", "file_semantics_search",
+        "user_info", "get_quota",
+    ]
+    private static let xhsMutatingWords: Set<String> = [
+        "publish", "post", "comment", "reply", "like", "collect", "favorite",
+        "follow", "unfollow", "delete", "login", "logout", "qrcode",
+        "cookie", "cookies", "captcha", "verify", "upload", "auth", "interact",
+    ]
+    private static let xhsMutatingZhTerms: [String] = [
+        "发布", "发帖", "评论", "回复", "点赞", "收藏", "关注", "取消关注", "删除", "登录", "登出", "退出",
+        "扫码", "验证码", "验证", "上传", "授权", "互动",
+    ]
+    private static let xhsReadExact: Set<String> = [
+        "search_feeds", "list_feeds", "get_feed_detail", "get_user_profile", "user_profile",
+    ]
+    private static let toutiaoReadPrefixes: [String] = [
+        "get_", "list_", "query_", "search_", "fetch_", "hot_", "trending_", "news_",
+    ]
+    private static let flightMasterReadPrefixes: [String] = [
+        "get_", "list_", "query_", "search_", "fetch_", "check_", "predict_", "flight_", "airport_", "weather_",
+    ]
+    private static let ezBookkeepingFinancialExact: Set<String> = [
+        "add_transaction", "modify_transaction", "delete_transaction",
+        "create_transaction", "update_transaction", "remove_transaction", "import_transactions",
+    ]
+    private static let ezBookkeepingReadPrefixes: [String] = [
+        "get_", "list_", "query_", "search_", "fetch_", "summary_", "statistics_", "stat_",
+    ]
+    private static let flomoMutatingWords: Set<String> = [
+        "create", "add", "append", "update", "edit", "delete",
+    ]
+    private static let readOnlyExemptConnectors: Set<String> = [
+        "didi-ride", "mcdonalds", "rollinggo-hotel", "futu-cloud",
+        "aqara-home", "home-assistant", "hellobike-hitch",
+    ]
+    private static let readQueryPrefixes: [String] = [
+        "get_", "list_", "query_", "estimate_", "search_", "check_", "fetch_",
+    ]
+    private static let strictActionVerbs: Set<String> = [
+        "create", "book", "place", "submit", "cancel", "pay", "buy", "sell", "checkout",
+        "lock", "unlock", "withdraw", "transfer", "liquidate", "modify", "set", "toggle", "delete",
+        "del", "make", "remove", "publish", "confirm", "dispatch", "match", "arm", "disarm", "upgrade",
+        "ota", "reserve", "prepay", "purchase", "call", "request", "turn", "control",
+        "trigger", "activate", "update", "edit", "write", "send", "post", "put", "patch",
+        "add", "save", "refund", "issue", "approve", "import", "upload", "share", "sharelink", "move",
+        "copy", "rename", "mkdir", "schedule", "end", "invite", "comment", "reply", "like",
+        "collect", "favorite", "follow", "unfollow", "login", "logout", "qrcode",
+        "cookie", "cookies", "captcha", "verify", "auth", "interact",
+        "claim", "redeem", "bind", "points", "start", "stop", "pause", "open", "close", "run", "execute", "press", "play",
+    ]
+    private static let strictZhActionTerms: [String] = [
+        "创建", "新建", "添加", "修改", "编辑", "更新", "删除", "移除", "清空", "覆盖", "写入", "保存", "发送",
+        "发布", "发帖", "评论", "回复", "点赞", "收藏", "关注", "取消", "下单", "建单", "预订", "预定",
+        "支付", "付款", "结算", "锁价", "买入", "卖出", "撤单", "改单", "出金", "转账", "平仓",
+        "退票", "改签", "出票", "审批", "上传", "分享", "移动", "重命名", "门锁", "开锁", "解锁", "反锁",
+        "布防", "撤防", "报警", "安防", "固件", "升级", "车库", "阀门", "领券", "领取", "兑换", "绑定",
+        "积分", "叫车", "约车", "邀请",
+    ]
+    private static let negatedZhPhrases: [String] = [
+        "免登录", "不登录", "无需登录", "无需授权", "不修改", "不删除", "不保存", "不发送",
+        "不支持订票", "不支持下单", "不支持预订", "已取件自动清除",
+    ]
+    private static func containsStrictZhAction(_ text: String) -> Bool {
+        var cleaned = text
+        for phrase in negatedZhPhrases where cleaned.contains(phrase) {
+            cleaned = cleaned.replacingOccurrences(of: phrase, with: "")
+        }
+        return strictZhActionTerms.contains(where: { cleaned.contains($0) })
+    }
+    private static let mutatingWords: Set<String> = [
+        "create", "update", "edit", "write", "delete", "del", "remove", "import", "send", "bind", "modify",
+        "save", "add", "post", "put", "patch", "claim", "redeem", "upload", "share", "rename", "move", "mkdir",
+    ]
+
+    private static func normalizedSnakeName(_ text: String) -> String {
+        var out = ""
+        let chars = Array(text)
+        for index in chars.indices {
+            let ch = chars[index]
+            if ch == "-" || ch == " " {
+                out.append("_")
+            } else if ch.isASCII && ch.isUppercase {
+                if index > 0 && (chars[index - 1].isLowercase || chars[index - 1].isNumber) {
+                    out.append("_")
+                }
+                out.append(ch.lowercased())
+            } else {
+                out.append(ch.lowercased())
+            }
+        }
+        return out
+    }
+
+    private static func isClearlyReadOnlyQuery(
+        tool: String,
+        description: String,
+        normalizedName: String,
+        toolParts: Set<String>,
+        descParts: Set<String>,
+        combined: String,
+        annotations: ToolAnnotations?
+    ) -> Bool {
+        guard annotations?.readOnlyHint == true, annotations?.destructiveHint != true else {
+            return false
+        }
+        guard readQueryPrefixes.contains(where: { normalizedName.hasPrefix($0) }) else {
+            return false
+        }
+        let allWords = toolParts.union(descParts)
+        guard allWords.isDisjoint(with: strictActionVerbs),
+              allWords.isDisjoint(with: mutatingWords),
+              !hasSetPrefix(tool),
+              !hasSetPrefix(description)
+        else {
+            return false
+        }
+        if containsStrictZhAction(combined) {
+            return false
+        }
+        for phrase in financialCompounds where containsTokenPhrase(combined, phrase: phrase) {
+            return false
+        }
+        for phrase in smartHomeForcedMutatingPhrases where containsTokenPhrase(combined, phrase: phrase) {
+            return false
+        }
+        return true
+    }
 
     static func classifyRisk(
         connector: String,
@@ -2005,14 +3412,165 @@ enum LiveMCP {
         let loweredTool = tool.lowercased()
         let loweredDesc = description.lowercased()
         let combined = loweredTool + " " + loweredDesc
+        let normalizedName = normalizedSnakeName(tool)
+        let toolParts = identifierWords(tool)
+        let descParts = identifierWords(description)
+        let allWords = toolParts.union(descParts)
+
+        // 0. E1 P1-5 / P0-1: Read-only query exemption ONLY when BOTH tool.name AND tool.description
+        // have zero EN/ZH action, write, financial or security verbs.
+        if readOnlyExemptConnectors.contains(connector),
+           isClearlyReadOnlyQuery(
+               tool: tool,
+               description: description,
+               normalizedName: normalizedName,
+               toolParts: toolParts,
+               descParts: descParts,
+               combined: combined,
+               annotations: annotations
+           ) {
+            return .read
+        }
+
+        // 0.5. Connector-specific fail-closed rules.
+        if connector == "tencent-meeting-mcp" {
+            if !allWords.isDisjoint(with: ["pay", "buy", "checkout", "trade"]) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: tencentMeetingAlwaysMutatingWords) || annotations?.destructiveHint == true {
+                return .mutating
+            }
+            let isScheduleReadQuery = readQueryPrefixes.contains(where: { normalizedName.hasPrefix($0) })
+                && allWords.isDisjoint(with: tencentMeetingAlwaysMutatingWords)
+                && !containsStrictZhAction(combined)
+            if !isScheduleReadQuery && !allWords.isDisjoint(with: tencentMeetingMutatingWords) {
+                return .mutating
+            }
+        } else if connector == "baidu-netdisk" {
+            for phrase in financialCompounds where containsTokenPhrase(combined, phrase: phrase) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: financialWords) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: baiduNetdiskMutatingWords)
+                || !allWords.isDisjoint(with: mutatingWords)
+                || hasSetPrefix(tool)
+                || hasSetPrefix(description)
+                || containsStrictZhAction(combined)
+                || annotations?.destructiveHint == true {
+                return .mutating
+            }
+            if baiduNetdiskReadExact.contains(normalizedName) {
+                return .read
+            }
+            return .mutating
+        } else if connector == "xiaohongshu-community" {
+            for phrase in financialCompounds where containsTokenPhrase(combined, phrase: phrase) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: financialWords) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: xhsMutatingWords)
+                || !allWords.isDisjoint(with: mutatingWords)
+                || xhsMutatingZhTerms.contains(where: { combined.contains($0) })
+                || containsStrictZhAction(combined)
+                || hasSetPrefix(tool)
+                || hasSetPrefix(description)
+                || annotations?.destructiveHint == true {
+                return .mutating
+            }
+            if xhsReadExact.contains(normalizedName)
+                || readQueryPrefixes.contains(where: { normalizedName.hasPrefix($0) }) {
+                return .read
+            }
+            return .mutating
+        } else if connector == "toutiao" {
+            for phrase in financialCompounds where containsTokenPhrase(combined, phrase: phrase) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: financialWords) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: xhsMutatingWords)
+                || !allWords.isDisjoint(with: mutatingWords)
+                || containsStrictZhAction(combined)
+                || hasSetPrefix(tool)
+                || hasSetPrefix(description)
+                || annotations?.destructiveHint == true {
+                return .mutating
+            }
+            if toutiaoReadPrefixes.contains(where: { normalizedName.hasPrefix($0) })
+                || !toolParts.isDisjoint(with: ["hot", "trending", "headlines", "news"]) {
+                return .read
+            }
+            return .mutating
+        } else if connector == "flight-master" {
+            for phrase in financialCompounds where containsTokenPhrase(combined, phrase: phrase) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: financialWords)
+                || !allWords.isDisjoint(with: travelBookingWords)
+                || travelBookingZhTerms.contains(where: { combined.contains($0) }) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: mutatingWords)
+                || containsStrictZhAction(combined)
+                || hasSetPrefix(tool)
+                || hasSetPrefix(description)
+                || annotations?.destructiveHint == true {
+                return .mutating
+            }
+            if flightMasterReadPrefixes.contains(where: { normalizedName.hasPrefix($0) }) {
+                return .read
+            }
+            return .mutating
+        } else if connector == "ezbookkeeping" {
+            if ezBookkeepingFinancialExact.contains(normalizedName)
+                || !allWords.isDisjoint(with: financialWords)
+                || (allWords.contains("transaction") && !allWords.isDisjoint(with: mutatingWords))
+                || !allWords.isDisjoint(with: ["transfer", "withdraw", "deposit", "refund"]) {
+                return .financial
+            }
+            if !allWords.isDisjoint(with: mutatingWords)
+                || containsStrictZhAction(combined)
+                || hasSetPrefix(tool)
+                || hasSetPrefix(description)
+                || annotations?.destructiveHint == true {
+                return .mutating
+            }
+            if ezBookkeepingReadPrefixes.contains(where: { normalizedName.hasPrefix($0) }) {
+                return .read
+            }
+            return .mutating
+        } else if connector == "hellobike-hitch" {
+            let isHitchReadQuery = hellobikeReadPrefixes.contains(where: { normalizedName.hasPrefix($0) })
+                && allWords.isDisjoint(with: hellobikeFinancialActionWords)
+                && allWords.isDisjoint(with: mutatingWords)
+                && !hellobikeFinancialZhTerms.contains(where: { combined.contains($0) })
+                && !containsStrictZhAction(combined)
+                && annotations?.destructiveHint != true
+            if isHitchReadQuery {
+                return .read
+            }
+            if !allWords.isDisjoint(with: hellobikeFinancialWords)
+                || hellobikeFinancialZhTerms.contains(where: { combined.contains($0) }) {
+                return .financial
+            }
+        } else if connector == "flomo" {
+            if !allWords.isDisjoint(with: flomoMutatingWords)
+                || normalizedName == "memo_create"
+                || containsStrictZhAction(combined)
+                || annotations?.destructiveHint == true {
+                return .mutating
+            }
+        }
 
         // 1. Financial / ordering / high-risk security actions ALWAYS require confirmation regardless of hints.
         for phrase in financialCompounds where containsTokenPhrase(combined, phrase: phrase) {
             return .financial
         }
-        let toolParts = identifierWords(tool)
-        let descParts = identifierWords(description)
-        let allWords = toolParts.union(descParts)
         if !allWords.isDisjoint(with: financialWords) {
             return .financial
         }
@@ -2039,6 +3597,20 @@ enum LiveMCP {
                 || commerceOrderZhTerms.contains(where: { combined.contains($0) }) {
                 return .financial
             }
+            if connector == "mcdonalds" {
+                if !allWords.isDisjoint(with: mcdonaldsFinancialWords) {
+                    return .financial
+                }
+                if !allWords.isDisjoint(with: mcdonaldsMutatingWords)
+                    || mcdonaldsMutatingZhTerms.contains(where: { combined.contains($0) }) {
+                    return .mutating
+                }
+            }
+        } else if travelBookingConnectors.contains(connector) {
+            if !allWords.isDisjoint(with: travelBookingWords)
+                || travelBookingZhTerms.contains(where: { combined.contains($0) }) {
+                return .financial
+            }
         }
 
         // 2. Connector-specific mutating actions.
@@ -2053,7 +3625,8 @@ enum LiveMCP {
                 return .mutating
             }
             if annotations?.readOnlyHint != true {
-                if !allWords.isDisjoint(with: smartHomeMutatingWords) {
+                if !allWords.isDisjoint(with: smartHomeMutatingWords)
+                    || !toolParts.isDisjoint(with: smartHomeActionToolParts) {
                     return .mutating
                 }
                 if hasSetPrefix(tool) || hasSetPrefix(description) {
@@ -2067,14 +3640,13 @@ enum LiveMCP {
             return .mutating
         }
 
-        // 4. Mutating keywords (unless explicitly marked readOnlyHint == true).
-        if annotations?.readOnlyHint != true {
-            if !allWords.isDisjoint(with: mutatingWords) {
-                return .mutating
-            }
-            if hasSetPrefix(tool) || hasSetPrefix(description) {
-                return .mutating
-            }
+        // 4. General mutating check: NEVER let readOnlyHint == true override explicit mutating verbs
+        // in tool name OR description!
+        if !allWords.isDisjoint(with: mutatingWords)
+            || hasSetPrefix(tool)
+            || hasSetPrefix(description)
+            || containsStrictZhAction(combined) {
+            return .mutating
         }
 
         return .read
@@ -2126,10 +3698,13 @@ enum LiveMCP {
         pattern: #"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}"#
     )
     private static let headerSecretRegex = try! NSRegularExpression(
-        pattern: #"(?i)((?:Authorization|X-API-Key|X-Caiyun-API-Key|X-QW-Api-Key|em_api_key)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',;\}\r\n]+"#
+        pattern: #"(?i)((?:Authorization|X-API-Key|X-Caiyun-API-Key|X-QW-Api-Key|em_api_key|X-TMC-Tenant-Id|x-luckin-token|X-Tencent-Meeting-Token)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s"',;\}\r\n]+"#
+    )
+    private static let bareJWTRegex = try! NSRegularExpression(
+        pattern: #"\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b"#
     )
     private static let querySecretRegex = try! NSRegularExpression(
-        pattern: #"(?i)([?&](?:key|api_key|apikey|token|access_token)=)[^&#\s"',;\}]+"#
+        pattern: #"(?i)([?&](?:key|ak|api_key|apikey|token|access_token)=)[^&#\s"',;\}]+"#
     )
     private static let sensitiveArgKeyRegex = try! NSRegularExpression(
         pattern: #"(?i)(?:secret|token|password|passwd|auth|api[_-]?key|cookie|credential)"#
@@ -2186,6 +3761,8 @@ enum LiveMCP {
         output = bearerRegex.stringByReplacingMatches(in: output, range: range2, withTemplate: "$1[REDACTED]")
         let range3 = NSRange(output.startIndex..., in: output)
         output = querySecretRegex.stringByReplacingMatches(in: output, range: range3, withTemplate: "$1[REDACTED]")
+        let range4 = NSRange(output.startIndex..., in: output)
+        output = bareJWTRegex.stringByReplacingMatches(in: output, range: range4, withTemplate: "[REDACTED]")
         return output
     }
 
@@ -2194,13 +3771,18 @@ enum LiveMCP {
     static func mergeDefaultArgs(
         provider: Provider,
         tool: String,
-        arguments: [String: JSONValue]
+        arguments: [String: JSONValue],
+        inputSchema: JSONValue? = nil
     ) -> [String: JSONValue] {
         guard let defaults = provider.defaultArgs[tool], !defaults.isEmpty else {
             return arguments
         }
+        let declaredProps = inputSchema?.objectValue?["properties"]?.objectValue
         var merged = arguments
         for (key, value) in defaults where merged[key] == nil || merged[key] == .null {
+            if let declaredProps, declaredProps[key] == nil {
+                continue
+            }
             merged[key] = value
         }
         return merged
@@ -2361,12 +3943,33 @@ enum LiveMCP {
             throw LiveError.invalidArguments
         }
         let fm = FileManager.default
-        let dir = root.appendingPathComponent(connector, isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let resolvedRoot = realpath(root.path, nil) else {
+            throw LiveError.sourceUnavailable
+        }
+        defer { free(resolvedRoot) }
+        let dir = URL(fileURLWithPath: String(cString: resolvedRoot), isDirectory: true)
+            .appendingPathComponent(connector, isDirectory: true)
+        var existingStat = stat()
+        if lstat(dir.path, &existingStat) == 0 {
+            guard (existingStat.st_mode & S_IFMT) == S_IFDIR else {
+                throw LiveError.sourceUnavailable
+            }
+        } else {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        guard try dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+            throw LiveError.sourceUnavailable
+        }
         let dbURL = dir.appendingPathComponent("snapshot.sqlite3")
         var connection: OpaquePointer?
         defer { sqlite3_close(connection) }
-        guard sqlite3_open_v2(dbURL.path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+        guard sqlite3_open_v2(
+            dbURL.path,
+            &connection,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW,
+            nil
+        ) == SQLITE_OK,
               let db = connection
         else { throw LiveError.sourceUnavailable }
 
@@ -2415,16 +4018,27 @@ enum LiveMCP {
         }
     }
 
-    private static func availableTools(root: URL, provider: Provider) -> [ToolRecord] {
+    private static func availableTools(
+        root: URL,
+        provider: Provider,
+        secretProvider: SecretProvider = defaultSecretProvider
+    ) -> [ToolRecord] {
         let fromDB = loadSnapshotTools(root: root, connector: provider.id)
-        if provider.localTools.isEmpty {
+        var candidateLocal = provider.localTools
+        if ExtraSource.optionalTokenBacked.contains(provider.id) && provider.localActionRequiresSecret {
+            let saved = (try? secretProvider(root, provider.id))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if saved.isEmpty {
+                candidateLocal = []
+            }
+        }
+        if candidateLocal.isEmpty {
             return fromDB
         }
         if fromDB.isEmpty {
-            return provider.localTools
+            return candidateLocal
         }
         let existingNames = Set(fromDB.map(\.name))
-        let missingLocal = provider.localTools.filter { !existingNames.contains($0.name) }
+        let missingLocal = candidateLocal.filter { !existingNames.contains($0.name) }
         return fromDB + missingLocal
     }
 
@@ -2504,7 +4118,8 @@ enum LiveMCP {
         allowedSources: Set<String>,
         query: String,
         connector: String? = nil,
-        limit: Int = maxDiscoverResults
+        limit: Int = maxDiscoverResults,
+        secretProvider: SecretProvider = defaultSecretProvider
     ) -> [DiscoveredTool] {
         let cleanedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanedQuery.isEmpty, cleanedQuery.count <= 200 else { return [] }
@@ -2521,7 +4136,7 @@ enum LiveMCP {
         var candidates = [(provider: Provider, tool: ToolRecord)]()
         for id in targetIDs {
             guard let provider = providersByID[id] else { continue }
-            for tool in availableTools(root: root, provider: provider) {
+            for tool in availableTools(root: root, provider: provider, secretProvider: secretProvider) {
                 candidates.append((provider, tool))
             }
         }
@@ -2684,7 +4299,8 @@ enum LiveMCP {
     static func discover(
         root: URL,
         allowedSources: Set<String>,
-        args: WorkBridge.Dict
+        args: WorkBridge.Dict,
+        secretProvider: SecretProvider = defaultSecretProvider
     ) -> (String, Bool) {
         guard let rawQuery = args["query"] as? String else {
             return errorJSON(.invalidArguments, detail: "Missing query")
@@ -2716,7 +4332,8 @@ enum LiveMCP {
             allowedSources: allowedSources,
             query: query,
             connector: connectorFilter,
-            limit: maxDiscoverResults
+            limit: maxDiscoverResults,
+            secretProvider: secretProvider
         )
         let payload: WorkBridge.Dict = [
             "tools": results.map { $0.toDict() },
@@ -2785,12 +4402,13 @@ enum LiveMCP {
     static func requiresConfirmation(
         root: URL,
         allowedSources: Set<String>,
-        args: WorkBridge.Dict
+        args: WorkBridge.Dict,
+        secretProvider: SecretProvider = defaultSecretProvider
     ) -> PendingAction? {
         guard case .success(let parsed) = parseCallArgs(allowedSources: allowedSources, args: args) else {
             return nil
         }
-        let tools = availableTools(root: root, provider: parsed.provider)
+        let tools = availableTools(root: root, provider: parsed.provider, secretProvider: secretProvider)
         guard let baseline = tools.first(where: { $0.name == parsed.toolName }) else {
             return nil
         }
@@ -2801,7 +4419,12 @@ enum LiveMCP {
         guard baseline.risk != .read else {
             return nil
         }
-        let merged = mergeDefaultArgs(provider: parsed.provider, tool: parsed.toolName, arguments: parsed.arguments)
+        let merged = mergeDefaultArgs(
+            provider: parsed.provider,
+            tool: parsed.toolName,
+            arguments: parsed.arguments,
+            inputSchema: baseline.inputSchema
+        )
         return PendingAction(
             connector: parsed.connector,
             providerNameZh: parsed.provider.zhName,
@@ -3038,7 +4661,7 @@ enum LiveMCP {
         case .failure(let issue): return errorJSON(issue)
         }
 
-        let tools = availableTools(root: root, provider: parsed.provider)
+        let tools = availableTools(root: root, provider: parsed.provider, secretProvider: secretProvider)
         guard let baseline = tools.first(where: { $0.name == parsed.toolName }) else {
             return errorJSON(.toolNotFound, detail: "Tool not found in synced connector metadata")
         }
@@ -3059,11 +4682,12 @@ enum LiveMCP {
             )
         }
 
-        // 3. Inject provider default arguments without overriding explicit user values.
+        // 3. Inject provider default arguments without overriding explicit user values (intersected with schema).
         let effectiveArguments = mergeDefaultArgs(
             provider: parsed.provider,
             tool: parsed.toolName,
-            arguments: parsed.arguments
+            arguments: parsed.arguments,
+            inputSchema: baseline.inputSchema
         )
 
         // 4. Local python action path (anonymous read / credentialed local action / hybrid local tool).
@@ -3128,29 +4752,54 @@ enum LiveMCP {
             return (cached, true)
         }
 
+        let isLocalDynamic = parsed.provider.allowsDynamicLocalEndpoint
+            && !(resolvedEndpoint.scheme?.lowercased() == "https"
+                 && (parsed.provider.signedEndpoints.contains(resolvedEndpoint)
+                     || (normalizeHost(resolvedEndpoint.host).map { parsed.provider.allowedHosts.contains($0) } ?? false)))
         var secret = ""
         switch parsed.provider.auth {
         case .none:
             break
-        case .optionalBearerHeader:
+        case .optionalBearerHeader, .optionalApiKeyOrBearer:
             secret = (try? secretProvider(root, parsed.connector))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        case .bearerHeader, .rawHeader, .queryParam, .apiKeyOrBearer:
-            do {
-                secret = try secretProvider(root, parsed.connector).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !secret.isEmpty else { return errorJSON(.missingCredentials) }
-            } catch {
-                return errorJSON(.missingCredentials)
+        case .tmcTenantOrBearer:
+            if isLocalDynamic {
+                secret = (try? secretProvider(root, parsed.connector))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            } else {
+                do {
+                    secret = try secretProvider(root, parsed.connector).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !secret.isEmpty else { return errorJSON(.missingCredentials) }
+                } catch {
+                    return errorJSON(.missingCredentials)
+                }
+            }
+        case .bearerHeader, .rawHeader, .queryParam, .apiKeyOrBearer, .bearerOrQueryParam, .queryParamOrBearer, .urlPathToken:
+            if isLocalDynamic {
+                secret = (try? secretProvider(root, parsed.connector))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            } else {
+                do {
+                    secret = try secretProvider(root, parsed.connector).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !secret.isEmpty else { return errorJSON(.missingCredentials) }
+                } catch {
+                    return errorJSON(.missingCredentials)
+                }
             }
         }
-        let secrets = secret.isEmpty ? [] : [secret]
+        var secrets = secret.isEmpty ? [String]() : [secret]
+        if parsed.provider.id == "tongcheng", let parsedTMC = parseTongchengSecret(secret) {
+            if !parsedTMC.token.isEmpty { secrets.append(parsedTMC.token) }
+            if let tid = parsedTMC.tenantID, !tid.isEmpty { secrets.append(tid) }
+        }
 
+        let receiptScope = readReceiptScope(root: root, connector: parsed.connector)
+        let client = Client(
+            provider: parsed.provider,
+            secret: secret,
+            endpointOverride: resolvedEndpoint,
+            scopeHint: receiptScope,
+            transport: transport
+        )
         do {
-            let client = Client(
-                provider: parsed.provider,
-                secret: secret,
-                endpointOverride: resolvedEndpoint,
-                transport: transport
-            )
             _ = try await client.initialize()
             try await client.sendInitializedNotification()
 
@@ -3159,16 +4808,24 @@ enum LiveMCP {
             guard let remoteTool = remoteTools.first(where: { $0.name == parsed.toolName }),
                   remoteTool.digest == baseline.digest
             else {
+                await client.close()
                 return errorJSON(
                     .toolSchemaChanged,
                     detail: "Remote tool definition changed unexpectedly. Please re-sync this connector and confirm before retrying."
                 )
             }
-            guard max(baseline.risk, remoteTool.risk) == .read || confirmed else {
+            let effectiveRisk = max(baseline.risk, remoteTool.risk)
+            guard effectiveRisk == .read || confirmed else {
+                await client.close()
                 return errorJSON(.confirmationRequired, detail: "User confirmation is required for this action.")
             }
 
-            let result = try await client.callTool(name: parsed.toolName, arguments: effectiveArguments)
+            let result = try await client.callTool(
+                name: parsed.toolName,
+                arguments: effectiveArguments,
+                isReadOnly: effectiveRisk == .read
+            )
+            await client.close()
             let safeText = redact(result.text, secrets: secrets)
             if safeText.utf8.count > maxResponseBytes {
                 return errorJSON(.resultTooLarge)
@@ -3178,8 +4835,10 @@ enum LiveMCP {
             }
             return (safeText, !result.isError)
         } catch let issue as LiveError {
+            await client.close()
             return errorJSON(issue, secrets: secrets)
         } catch {
+            await client.close()
             return errorJSON(.transportFailure(redact(error.localizedDescription, secrets: secrets)), secrets: secrets)
         }
     }
@@ -3198,7 +4857,7 @@ enum LiveMCP {
     ) async -> (String, Bool) {
         switch name {
         case discoverToolName:
-            return discover(root: root, allowedSources: allowedSources, args: args)
+            return discover(root: root, allowedSources: allowedSources, args: args, secretProvider: secretProvider)
         case callToolName:
             return await execute(
                 root: root,

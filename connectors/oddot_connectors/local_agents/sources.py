@@ -40,7 +40,9 @@ def ms(value):
         return value
     if isinstance(value, str) and value.startswith("20"):
         try:
-            return int(datetime.fromisoformat(value).timestamp() * 1000)
+            return int(
+                datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000
+            )
         except ValueError:
             return None
     return None
@@ -110,50 +112,97 @@ def ag_workspace(raw):
     return None
 
 
+def is_ag_transcript(path, home, origin, uid):
+    if origin not in ("antigravity", "antigravity-cli") or not ID.fullmatch(uid):
+        return False
+    if not path.is_relative_to(home) or ".." in path.parts:
+        return False
+    parts = path.relative_to(home).parts
+    return (
+        len(parts) == 7
+        and parts[:6] == (".gemini", origin, "brain", uid, ".system_generated", "logs")
+        and parts[6].startswith("transcript")
+        and parts[6].endswith(".jsonl")
+        and exists(path, home)
+    )
+
+
 def antigravity(home):
     records = {}
     for name in ("antigravity", "antigravity-cli"):
         root = home / ".gemini" / name
         path = root / "conversation_summaries.db"
-        if not exists(path, home):
+        if exists(path, home):
+            with ro(path) as db:
+                db.execute("BEGIN")
+                visible = {
+                    x[0]
+                    for x in db.execute("""select distinct conversation_id from conversations_fts
+                    where length(user_step_byte_offsets)>0 or length(agent_step_byte_offsets)>0""")
+                }
+                for uid, ts, dirs, parent in db.execute(
+                    "select conversation_id,last_modified_time,workspace_uris,parent_conversation_id from conversation_summaries"
+                ):
+                    if not ID.fullmatch(uid):
+                        continue
+                    file = next(
+                        (
+                            p
+                            for ext in (".db", ".pb")
+                            if exists((p := root / "conversations" / (uid + ext)), home)
+                        ),
+                        None,
+                    )
+                    row = ref(
+                        "antigravity",
+                        uid,
+                        name,
+                        file,
+                        ms(ts),
+                        ag_workspace(dirs),
+                        path,
+                        uid in visible,
+                        parent if parent and ID.fullmatch(parent) else None,
+                    )
+
+                    def score(x):
+                        return (x["ready"], bool(x["path"]), x["updated"] or 0)
+
+                    if uid not in records or score(row) > score(records[uid]):
+                        records[uid] = row
+        brain = root / "brain"
+        if brain.is_symlink() or not brain.is_dir():
             continue
-        with ro(path) as db:
-            db.execute("BEGIN")
-            visible = {
-                x[0]
-                for x in db.execute("""select distinct conversation_id from conversations_fts
-                where length(user_step_byte_offsets)>0 or length(agent_step_byte_offsets)>0""")
-            }
-            for uid, ts, dirs, parent in db.execute(
-                "select conversation_id,last_modified_time,workspace_uris,parent_conversation_id from conversation_summaries"
-            ):
-                if not ID.fullmatch(uid):
-                    continue
-                file = next(
-                    (
-                        p
-                        for ext in (".db", ".pb")
-                        if exists((p := root / "conversations" / (uid + ext)), home)
-                    ),
-                    None,
-                )
-                row = ref(
-                    "antigravity",
-                    uid,
-                    name,
-                    file,
-                    ms(ts),
-                    ag_workspace(dirs),
-                    path,
-                    uid in visible,
-                    parent if parent and ID.fullmatch(parent) else None,
-                )
-
-                def score(x):
-                    return (x["ready"], bool(x["path"]), x["updated"] or 0)
-
-                if uid not in records or score(row) > score(records[uid]):
-                    records[uid] = row
+        for entry in brain.iterdir():
+            uid = entry.name
+            if not ID.fullmatch(uid) or entry.is_symlink() or not entry.is_dir():
+                continue
+            logs_dir = entry / ".system_generated" / "logs"
+            if logs_dir.is_symlink() or not logs_dir.is_dir():
+                continue
+            transcripts = [
+                p
+                for p in logs_dir.glob("transcript*.jsonl")
+                if exists(p, home) and p.stat().st_size > 0
+            ]
+            if not transcripts:
+                continue
+            latest = max(transcripts, key=lambda p: p.stat().st_mtime_ns)
+            prev = records.get(uid)
+            if prev and prev["ready"]:
+                continue
+            st = latest.stat()
+            records[uid] = ref(
+                "antigravity",
+                uid,
+                name,
+                latest,
+                st.st_mtime_ns // 1_000_000,
+                prev["project"] if prev else None,
+                latest,
+                True,
+                prev["parent"] if prev else None,
+            )
     return list(records.values())
 
 
@@ -170,6 +219,32 @@ def is_claude_log(path, home):
         and parts[3] in ("claude-code-sessions", "local-agent-mode-sessions")
         and parts[-4:-2] == (".claude", "projects")
     )
+
+
+def _claude_cwd(path):
+    try:
+        total = 0
+        with path.open("rb") as f:
+            for _ in range(16):
+                line = f.readline(65536)
+                if not line:
+                    break
+                total += len(line)
+                if total > 262144:
+                    break
+                if not line.strip():
+                    continue
+                try:
+                    obj = json.loads(line)
+                except (UnicodeError, ValueError):
+                    continue
+                if isinstance(obj, dict):
+                    found = workspace(obj.get("cwd"))
+                    if found:
+                        return found
+    except OSError:
+        pass
+    return None
 
 
 def claude(home):
@@ -191,6 +266,7 @@ def claude(home):
                 origin,
                 p,
                 p.stat().st_mtime_ns // 1000000,
+                cwd=_claude_cwd(p),
                 lookup=None,
                 ready=p.stat().st_size > 0,
                 parent=parent,
@@ -229,7 +305,7 @@ def claude(home):
                         lookup=p,
                     )
                 target = records[uid]
-                target["project"] = workspace(obj.get("cwd"))
+                target["project"] = workspace(obj.get("cwd")) or target["project"]
                 target["lookup"] = str(p)
                 links.append(("desktop", p.stem, "claude", uid))
                 for old in obj.get("previousCliSessionIds") or []:
@@ -355,7 +431,62 @@ def orca_messages(path, sid, provider, expected, after):
                 yield pos, role, ms(item.get("observedAt")), text
 
 
+def _ag_transcript_messages(path, after):
+    with path.open("rb") as f:
+        if after >= 0:
+            f.seek(after)
+            while True:
+                part = f.readline(LIMIT)
+                if not part or part.endswith(b"\n"):
+                    break
+        while True:
+            pos = f.tell()
+            line = f.readline(LIMIT + 1)
+            if not line:
+                break
+            if len(line) > LIMIT:
+                while line and not line.endswith(b"\n"):
+                    line = f.readline(LIMIT)
+                continue
+            if pos <= after or not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except (UnicodeError, ValueError):
+                if not line.endswith(b"\n"):
+                    break
+                continue
+            if not isinstance(item, dict):
+                continue
+            msg = item.get("message") if isinstance(item.get("message"), dict) else item
+            raw_role = msg.get("role") or item.get("role") or item.get("type")
+            if raw_role in ("model", "agent"):
+                role = "assistant"
+            elif raw_role in ("user", "assistant"):
+                role = raw_role
+            else:
+                continue
+            content = msg.get("content")
+            if content is None:
+                parts = msg.get("parts")
+                if isinstance(parts, list):
+                    content = "\n".join(
+                        p["text"]
+                        for p in parts
+                        if isinstance(p, dict) and isinstance(p.get("text"), str)
+                    )
+                else:
+                    content = msg.get("text")
+            text = blocks(content)
+            if text.strip():
+                stamp = ms(item.get("timestamp") or item.get("createdAt") or msg.get("timestamp"))
+                yield pos, role, stamp, text.strip()
+
+
 def ag_messages(path, uid, after):
+    if path.suffix.lower() == ".jsonl":
+        yield from _ag_transcript_messages(path, after)
+        return
     # Search projections store UTF-8 byte offsets, not character offsets.
     with ro(path) as db:
         last = after
@@ -376,7 +507,7 @@ def ag_messages(path, uid, after):
                     stop = pairs[i + 1][1] if i + 1 < len(pairs) else len(data)
                     if not (0 <= start <= stop <= len(data)):
                         raise ValueError("bad_offsets")
-                    text = data[start:stop].decode().strip()
+                    text = data[start:stop].decode("utf-8", "replace").strip()
                     if text and idx > last:
                         steps.append((idx, role, None, text))
             for step in sorted(steps):

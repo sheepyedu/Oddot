@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -105,6 +106,9 @@ class OfficialCLI:
                 if kind in ("missing_scope", "not_configured") or code in (
                     "99991679",
                     "99991403",
+                    "99991672",
+                    "99991663",
+                    "99991668",
                 ):
                     break
             except FileNotFoundError:
@@ -149,14 +153,49 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class _CannotForceRefresh(Exception):
+    pass
+
+
+_FEISHU_AUTH_RETRY_CODES = frozenset({99991663, 99991668, 99991677})
+_FEISHU_TRANSIENT_HTTP = frozenset({429, 502, 503, 504})
+
+
+def _retry_delay(headers, attempt, cap=3.0):
+    if headers is not None:
+        raw = headers.get("Retry-After")
+        if raw is not None:
+            try:
+                val = float(str(raw).strip())
+                if val >= 0:
+                    return min(cap, val)
+            except ValueError:
+                pass
+    return min(cap, 0.5 * (2**attempt))
+
+
 class UserTokenHTTP:
     """Host owns OAuth and refresh. Bind a single user token to one sync run."""
 
-    def __init__(self, app_id: str, token_provider: Callable[[], str]):
+    def __init__(self, app_id: str, token_provider: Callable[..., str]):
         self.app_id = app_id
         self.provider = token_provider
         self._token = None
+        self._lock = threading.Lock()
         self._open = build_opener(NoRedirect()).open
+
+    def _refresh_token(self, stale_token: str) -> str:
+        with self._lock:
+            if self._token and self._token != stale_token:
+                return self._token
+            try:
+                fresh = self.provider(force_refresh=True)
+            except TypeError:
+                raise _CannotForceRefresh() from None
+            if not fresh:
+                raise Problem("login_required")
+            self._token = fresh
+            return fresh
 
     def _read(self, endpoint, params):
         if not self._token:
@@ -164,20 +203,62 @@ class UserTokenHTTP:
         url = "https://open.feishu.cn" + endpoint
         if params:
             url += "?" + urlencode(params)
-        req = Request(url, headers={"Authorization": "Bearer " + self._token})
-        try:
-            with self._open(req, timeout=45) as response:
-                x = json.load(response)
-        except HTTPError as e:
-            raise Problem("http_" + str(e.code)) from None
-        except (URLError, OSError, ValueError):
-            raise Problem("network_or_response") from None
-        if x.get("code") != 0 or not isinstance(x.get("data"), dict):
-            code = x.get("code")
-            raise Problem(
-                "feishu_" + (str(code) if isinstance(code, int) else "response")
-            )
-        return x["data"]
+        refreshed = False
+        transient = 0
+        while True:
+            used_token = self._token
+            req = Request(url, headers={"Authorization": "Bearer " + used_token})
+            try:
+                with self._open(req, timeout=45) as response:
+                    x = json.load(response)
+            except HTTPError as e:
+                code = e.code
+                headers = getattr(e, "headers", None)
+                try:
+                    e.close()
+                except Exception:
+                    pass
+                if code == 401 and not refreshed:
+                    try:
+                        self._refresh_token(used_token)
+                    except _CannotForceRefresh:
+                        raise Problem("http_401") from None
+                    refreshed = True
+                    continue
+                if code in _FEISHU_TRANSIENT_HTTP and transient < 2:
+                    delay = _retry_delay(headers, transient, cap=3.0)
+                    transient += 1
+                    time.sleep(delay)
+                    continue
+                raise Problem("http_" + str(code)) from None
+            except (URLError, OSError):
+                if transient < 2:
+                    delay = _retry_delay(None, transient, cap=3.0)
+                    transient += 1
+                    time.sleep(delay)
+                    continue
+                raise Problem("network_or_response") from None
+            except ValueError:
+                raise Problem("network_or_response") from None
+            if not isinstance(x, dict):
+                raise Problem("feishu_response")
+            fcode = x.get("code")
+            if (
+                isinstance(fcode, int)
+                and fcode in _FEISHU_AUTH_RETRY_CODES
+                and not refreshed
+            ):
+                try:
+                    self._refresh_token(used_token)
+                except _CannotForceRefresh:
+                    raise Problem("feishu_" + str(fcode)) from None
+                refreshed = True
+                continue
+            if fcode != 0 or not isinstance(x.get("data"), dict):
+                raise Problem(
+                    "feishu_" + (str(fcode) if isinstance(fcode, int) else "response")
+                )
+            return x["data"]
 
     def identity(self):
         self._token = self.provider()

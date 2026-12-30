@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 
@@ -6,6 +7,7 @@ import Foundation
 @main enum UpdaterChecks {
     enum Problem: Error { case failed(String) }
     static let fm = FileManager.default
+    static var targetName: String { OddotEdition.isDeepSeek ? "Oddot DeepSeek.app" : "Oddot.app" }
 
     static func expect(_ condition: Bool, _ message: String) throws {
         if !condition { throw Problem.failed(message) }
@@ -24,17 +26,28 @@ import Foundation
         try expect(process.terminationStatus == 0, tool)
     }
 
-    static func successor() throws {
-        let target = Bundle.main.bundleURL
+    // Use the same canonical path for Launch Services and the parent. The
+    // normal temporary directory may be spelled /var or /private/var.
+    static var fixtureBase: URL {
+        URL(fileURLWithPath: String(cString: getpwuid(getuid()).pointee.pw_dir))
+            .appendingPathComponent("Library/Caches").resolvingSymlinksInPath()
+    }
+
+    @MainActor static func successor() throws {
+        let target = Bundle.main.bundleURL.resolvingSymlinksInPath()
         let parent = target.deletingLastPathComponent()
         guard CommandLine.arguments.count == 3, let id = UUID(uuidString: CommandLine.arguments[2]),
-            parent.path.hasPrefix(fm.temporaryDirectory.resolvingSymlinksInPath().path + "/OddotUpdaterTest-"),
-            parent.lastPathComponent == "Applications", target.lastPathComponent == "Oddot.app",
+            parent.path.hasPrefix(fixtureBase.path + "/OddotUpdaterTest-"),
+            parent.lastPathComponent == "Applications", target.lastPathComponent == targetName,
             Bundle.main.object(forInfoDictionaryKey: "CrashFixture") as? String != "yes"
         else { exit(2) }
+        // A CLI-only process exits before Launch Services can identify it.
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
         let token = UpdateInstall.acknowledgement(under: parent, ticket: id, pid: getpid())
         try UpdateInstall.writePrivate(Data(id.uuidString.utf8), to: token)
-        Thread.sleep(forTimeInterval: 0.6)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
     }
 
     @MainActor static func main() async throws {
@@ -42,7 +55,7 @@ import Foundation
             try successor()
             return
         }
-        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(
+        let root = fixtureBase.appendingPathComponent(
             "OddotUpdaterTest-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
@@ -50,9 +63,9 @@ import Foundation
         let apps = root.appendingPathComponent("Applications")
         let stable = root.appendingPathComponent("stable")
         let cache = root.appendingPathComponent("cache")
-        let old = apps.appendingPathComponent("Oddot.app")
+        let old = apps.appendingPathComponent(targetName)
         let package = stable.appendingPathComponent("Oddot.app")
-        let zip = stable.appendingPathComponent("Oddot-21.zip")
+        let zip = stable.appendingPathComponent(ReleaseFeed.archiveName(21))
         let manifest = stable.appendingPathComponent("manifest.json")
         let key = Curve25519.Signing.PrivateKey()
         func bundle(_ url: URL, _ build: Int, keyData: Data, crash: Bool = false) throws {
@@ -84,7 +97,7 @@ import Foundation
             let digest = try ReleaseFeed.digest(zip)
             let record = ReleaseFeed.Record(
                 bundleID: ReleaseFeed.bundleID, build: 21, version: "0.2.21", notes: "Test",
-                bytes: digest.bytes, sha256: digest.sha256, archive: "Oddot-21.zip")
+                bytes: digest.bytes, sha256: digest.sha256, archive: ReleaseFeed.archiveName(21))
             let payload = try ReleaseFeed.encode(record)
             let envelope = ReleaseFeed.Envelope(
                 payload: payload, signature: try key.signature(for: ReleaseFeed.context + payload))
@@ -158,6 +171,19 @@ import Foundation
         work.update(agent: .claude, directory: root)
         work.output = ["Finished fixture"]
         work.lines = [WorkLine(mine: false, text: "Secondary fixture")]
+        // A real app has a durable dispatch ledger and a full, one-use
+        // handoff. Normal launch reads the ledger, update launch defers to
+        // the handoff. Never dispatch a command while recovering either.
+        let prompt = Entry(user: true, text: "handoff")
+        let chat = ChatLog(entries: [prompt])
+        let jobs = (0..<5).map { index in
+            WorkLaunch(id: UUID(), parent: UUID(), chat: chat.id, profile: WorkLaunch.profileID(app.home),
+                       question: prompt.id, round: 1, request: nil, signature: "receipt",
+                       provider: WorkAgent.codex.rawValue, directory: root, level: WorkAccess.restricted.rawValue,
+                       text: "offline fixture", finished: Date(), status: index < 3 ? .succeeded : .cancelled,
+                       result: String(repeating: "x", count: 4500))
+        }
+        work.launches = jobs
         let ticket = UUID()
         func capture() throws -> URL { try UpdateHandoff.capture(app, work: work, ticket: ticket, build: 21) }
         app.draft = "not sent"
@@ -176,8 +202,19 @@ import Foundation
         try expect(
             try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600, "snapshot permissions")
         let fresh = OddotStore(dataFolder: app.home)
+        fresh.desk.chats = [chat]
+        for job in jobs { work.storeDispatch(job, app: fresh) }
+        let normal = WorkSession(defaults: defaults)
+        normal.restoreDispatches(from: fresh, arguments: ["Oddot"])
+        try expect(normal.launches.count == jobs.count, "regular restart must retain receipts")
+        try reject { _ = try UpdateHandoff.restore(fresh, work: normal, ticket: ticket) }
         let restored = WorkSession(defaults: defaults)
+        restored.restoreDispatches(from: fresh, arguments: ["Oddot", "--oddot-update-resume", ticket.uuidString])
+        try expect(restored.launches.isEmpty, "update launch must not preload truncated receipts")
         try expect(try UpdateHandoff.restore(fresh, work: restored, ticket: ticket) == 21, "snapshot build")
+        try expect(restored.launches.map(\.id) == jobs.map(\.id)
+                   && restored.launches.first?.result?.count == 4500 && restored.workers.isEmpty,
+                   "restore full jobs exactly once without replay")
         try expect(fresh.mode == .dream && fresh.section == .work && fresh.chatID == app.chatID, "navigation")
         try expect(
             restored.lines.first?.text == "Secondary fixture" && restored.output == work.output, "active Work context"
