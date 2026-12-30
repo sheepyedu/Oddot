@@ -89,7 +89,7 @@ find_python3() {
     printf '%s' "$cand"
     return 0
   fi
-  if [[ -x "/usr/bin/python3" ]] && xcode-select -p >/dev/null 2>&1; then
+  if [[ -x "/usr/bin/python3" ]] && { [[ "$(uname -s)" == Linux ]] || xcode-select -p >/dev/null 2>&1; }; then
     # Guarded fallback: avoids unguarded /usr/bin/python3 -I -B Xcode CLT stub crash on clean Macs
     printf '%s' "/usr/bin/python3"
     return 0
@@ -164,7 +164,7 @@ import_existing_file() {
     exit 1
   fi
   local size
-  size="$(stat -f%z "${src}")"
+  size="$(stat -f%z "${src}" 2>/dev/null || stat -c%s -- "${src}")"
   if (( size > MAX_BYTES )); then
     echo "错误：文件超过 64 MiB 安全上限。/ Error: File exceeds 64 MiB limit."
     exit 1

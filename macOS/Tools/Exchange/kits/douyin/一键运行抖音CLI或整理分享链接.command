@@ -32,7 +32,7 @@ find_python3() {
     printf '%s' "$cand"
     return 0
   fi
-  if [[ -x "/usr/bin/python3" ]] && xcode-select -p >/dev/null 2>&1; then
+  if [[ -x "/usr/bin/python3" ]] && { [[ "$(uname -s)" == Linux ]] || xcode-select -p >/dev/null 2>&1; }; then
     # Guarded fallback: avoids unguarded /usr/bin/python3 -I -B Xcode CLT stub crash on clean Macs
     printf '%s' "/usr/bin/python3"
     return 0

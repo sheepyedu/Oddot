@@ -29,7 +29,7 @@ find_python3() {
     printf '%s' "$cand"
     return 0
   fi
-  if [[ -x "/usr/bin/python3" ]] && xcode-select -p >/dev/null 2>&1; then
+  if [[ -x "/usr/bin/python3" ]] && { [[ "$(uname -s)" == Linux ]] || xcode-select -p >/dev/null 2>&1; }; then
     # Guarded fallback: avoids unguarded /usr/bin/python3 -I -B Xcode CLT stub crash on clean Macs
     printf '%s' "/usr/bin/python3"
     return 0
@@ -235,7 +235,7 @@ import_exported_file() {
         continue
       fi
       local sz
-      sz="$(stat -f%z "$f")"
+      sz="$(stat -f%z "$f" 2>/dev/null || stat -c%s -- "$f")"
       if (( sz > 67108864 )); then
         echo "跳过超大文件 (>64 MiB)：$f"
         continue
@@ -265,7 +265,7 @@ import_exported_file() {
       return
     fi
     local sz
-    sz="$(stat -f%z "$src")"
+    sz="$(stat -f%z "$src" 2>/dev/null || stat -c%s -- "$src")"
     if (( sz > 67108864 )); then
       echo "安全拦截：单文件超过 64 MiB 上限。"
       return

@@ -93,7 +93,7 @@ if [[ "${choice}" == "i" || "${choice}" == "I" ]]; then
     echo "错误：找不到文件 ${RAW_PATH} / Error: File not found."
     exit 1
   fi
-  size="$(stat -f%z "${RAW_PATH}")"
+  size="$(stat -f%z "${RAW_PATH}" 2>/dev/null || stat -c%s -- "${RAW_PATH}")"
   if (( size > MAX_BYTES )); then
     echo "错误：文件超过 64 MiB 限制。/ Error: File exceeds 64 MiB limit."
     exit 1

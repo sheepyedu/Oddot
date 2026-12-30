@@ -106,7 +106,7 @@ copy_one_file() {
     return 1
   fi
   local sz
-  sz="$(stat -f%z "$src")"
+  sz="$(stat -f%z "$src" 2>/dev/null || stat -c%s -- "$src")"
   if (( sz > MAX_BYTES )); then
     echo "安全拦截：单文件超过 64 MiB 上限 / Exceeds 64 MiB cap: $src"
     return 1
