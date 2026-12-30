@@ -31,3 +31,14 @@ enum GuidePack62658610Index {
         "en-agent.md": 9303..<10122,
     ]
 }
+
+// Existing local grants are bound to this exact guide archive.
+enum GuidePackFA0CAAE7Index {
+    static let sha256 = "fa0caae787cf99c1de87eaf194a1aa01ae218f5c32d636dd3a054f485fbfb3d8"
+    static let guides = [
+        "zh-Hans-human.md": 1763..<7447,
+        "zh-Hans-agent.md": 7493..<8376,
+        "en-human.md": 8417..<13883,
+        "en-agent.md": 13924..<14742,
+    ]
+}

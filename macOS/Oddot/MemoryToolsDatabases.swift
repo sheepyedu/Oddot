@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SQLite3
 
@@ -329,9 +328,8 @@ extension MemoryTools {
                     if indexOnly { result["reference_only"] = true }
                     return result
                 case SQLITE_ROW:
-                    let digest = SHA256.hash(data: Data((source + "\u{0}" + text(0)).utf8))
                     var item: Object = [
-                        "ref": digest.prefix(12).map { String(format: "%02x", $0) }.joined(),
+                        "ref": DreamInputs.reference(source, text(0)),
                         "title": Self.excerpt(text(3)), "excerpt": Self.excerpt(text(4)),
                     ]
                     if sqlite3_column_type(stmt, 1) == SQLITE_INTEGER {

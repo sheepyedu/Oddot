@@ -13,14 +13,14 @@ import time
 from pathlib import Path
 
 if __package__:
-    from . import runtime_env
+    from . import runtime_env, wechat_content
 else:
     # The signed app launches this adapter with -I -S, outside the package.
     # Load only its adjacent signed Connector payload (or the source checkout).
     directory = Path(__file__).resolve().parent
     modules = directory / "Connector/modules"
     sys.path.insert(0, str(modules if modules.is_dir() else directory.parent))
-    from oddot_connectors import runtime_env
+    from oddot_connectors import runtime_env, wechat_content
 
 
 def _default_reader() -> Path:
@@ -224,9 +224,7 @@ def _save(status):
 def _clean(value, length):
     if not isinstance(value, str):
         return ""
-    value = re.sub(
-        r"(?i)[0-9a-f]{64,}|(?:wxid_|gh_)[a-z0-9_\-]+|[a-z0-9_\-]+@chatroom", "…", value
-    )
+    value = wechat_content.clean(value)
     return " ".join(
         re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", value).split()
     )[:length]
@@ -241,13 +239,15 @@ def _label(value, raw):
 def _rows(items, limit, chat=""):
     rows = []
     for msg in items[:limit]:
-        # Text only. No inferred identity from a display name, status or group.
+        # Never infer ownership from a label or follow a path supplied by the reader.
         ts = msg.get("create_time")
-        if msg.get("type") != 1 or msg.get("recalled") or msg.get("is_recalled"):
+        if not any(
+            key in msg for key in ("type", "local_type", "localType")
+        ) or not wechat_content.kind_of(msg):
             continue
         if type(ts) is not int or not 0 < ts < 10**10:
             raise ReaderError("invalid_response")
-        body = _clean(msg.get("snippet") or msg.get("content"), 240)
+        body = _clean(wechat_content.render(msg), 240)
         if body:
             rows.append(
                 {
@@ -264,6 +264,8 @@ def _rows(items, limit, chat=""):
 def _import_scope():
     """Apply the desktop selection to CLI lookups as well as local searches."""
     path = STATE / "import-scope.json"
+    if STATE.is_symlink():
+        raise ReaderError("storage_error")
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -271,8 +273,10 @@ def _import_scope():
     if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
         raise ReaderError("storage_error")
     try:
-        data = json.loads(path.read_bytes())
-    except ValueError:
+        from oddot_connectors.wechat_media import regular
+
+        data = json.loads(regular(path, 4 * 1024 * 1024))
+    except (ValueError, OSError):
         raise ReaderError("storage_error") from None
     if (
         not isinstance(data, dict)
@@ -310,7 +314,7 @@ def _query(action, query, limit, choice, deadline):
 
 
 def _scoped_query(action, query, limit, choice, deadline, scope):
-    filters = {"refresh": False, "type_": 1, "compact": True, "limit": limit}
+    filters = {"refresh": False, "compact": False, "limit": limit}
     if action == "search":
         result = _rpc(
             "search_all",
@@ -321,7 +325,8 @@ def _scoped_query(action, query, limit, choice, deadline, scope):
             **filters,
         )
         rows = [
-            m for m in result["results"]
+            m
+            for m in result["results"]
             if _included(scope, m.get("session"), m.get("is_group") is True)
         ]
         return _rows(rows, limit)
@@ -367,12 +372,18 @@ def _scoped_query(action, query, limit, choice, deadline, scope):
         session=sessions[choice],
         latest=True,
         include_recalls=False,
-        max_chars=240,
+        max_chars=4096,
         **filters,
     )
     if result.get("session") != sessions[choice]:
         raise ReaderError("invalid_response")
-    return _rows(result["messages"], limit, chat=matches[0]["name"])
+    messages = [
+        msg
+        for msg in result["messages"]
+        if msg.get("session", sessions[choice]) == sessions[choice]
+        and _included(scope, sessions[choice], msg.get("is_group") is True)
+    ]
+    return _rows(messages, limit, chat=matches[0]["name"])
 
 
 def _perform(action, query, limit, choice, *, cached=False):
@@ -386,6 +397,8 @@ def _perform(action, query, limit, choice, *, cached=False):
     ):
         raise ReaderError("invalid_query")
     if cached:
+        if STATE.is_symlink():
+            raise ReaderError("storage_error")
         if action != "search" or not _snapshot().get("last_ok"):
             raise ReaderError("unavailable")
         _check_reader()

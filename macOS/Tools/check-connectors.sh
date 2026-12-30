@@ -18,5 +18,8 @@ sed '/@main struct OddotDesktop/,/^}/d' Oddot/OddotApp.swift > "$snapshot/OddotA
 xcrun swiftc -parse-as-library -whole-module-optimization -Onone -swift-version 5 -target "$(uname -m)-apple-macos26.0" "$snapshot"/*.swift Tools/ConnectorChecks.swift Tools/LocalConnectorChecks.swift Tools/WeChatSnapshotChecks.swift -o "$snapshot/run"
 mkdir -p "$snapshot/home" "$snapshot/Contents/Resources/OddotID" "$snapshot/Contents/Resources/Connector/python/bin"
 cp Resources/OddotID/connector_sources.py "$snapshot/Contents/Resources/OddotID/"
+modules="$snapshot/Contents/Resources/Connector/modules/oddot_connectors"
+mkdir -p "$modules"
+cp ../connectors/oddot_connectors/{__init__,wechat,wechat_content,wechat_media}.py "$modules/"
 ln -s "$python" "$snapshot/Contents/Resources/Connector/python/bin/python3.12"
 HOME="$snapshot/home" CFFIXED_USER_HOME="$snapshot/home" /usr/bin/sandbox-exec -f Tools/check-preferences.sb "$snapshot/run"

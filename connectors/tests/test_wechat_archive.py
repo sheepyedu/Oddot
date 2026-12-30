@@ -79,7 +79,7 @@ def test_chatlab(tmp_path, ext):
         )
     a, b = inspect_file(p, show=True)["rows"]
     assert a["mine"] is True and b["mine"] is False
-    assert a["id"] == b["reply_to"] and b["body"] is None
+    assert a["id"] == b["reply_to"] and b["body"] == "[图片] 引用 收到"
     assert a["group_id"] == "g1" and a["precision"] == "second"
 
 
@@ -113,3 +113,44 @@ def test_rejected(tmp_path, capsys, name, data):
     result = capsys.readouterr()
     assert not result.out and "unreadable_archive" in result.err
     assert str(p) not in result.err and data not in result.err
+
+
+def test_weflow_archive_does_not_follow_host_paths(tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("FORBIDDEN")
+    file = tmp_path / "weflow.json"
+    file.write_text(
+        json.dumps(
+            {
+                "talker": {"username": "wxid_abc@chatroom", "nickname": "Studio"},
+                "messages": [
+                    {
+                        "createTime": 1750000000,
+                        "isSend": 0,
+                        "localType": 34,
+                        "voiceText": "evening trip",
+                    },
+                    {
+                        "createTime": 1750000001,
+                        "isSend": 1,
+                        "localType": 49,
+                        "filePath": str(outside),
+                        "rawContent": "wxid_owner:\n<msg><appmsg><type>6</type><title>plan.md</title></appmsg></msg>",
+                    },
+                    {
+                        "createTime": 1750000002,
+                        "localType": 43,
+                        "caption": "private wxid_abc@chatroom",
+                    },
+                ],
+            }
+        )
+    )
+    result = inspect_file(file, show=True)
+    voice, document, video = result["rows"]
+    assert voice["body"] == "[语音] evening trip" and voice["mine"] is False
+    assert document["body"] == "[文件] plan.md" and document["mine"] is True
+    assert video["mine"] is None
+    assert all(
+        k not in str(result) for k in ("wxid_", "@chatroom", str(outside), "FORBIDDEN")
+    )

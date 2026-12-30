@@ -82,14 +82,14 @@ struct DaySignal: Identifiable, Sendable, Equatable {
 
     static func basis(_ id: String, english en: Bool) -> String {
         let id = ConnectorAccount.provider(id)
-        if id=="wechat-export" {return en ? "Sent and received text in the selected export":"导出文件中收发的文字消息"}
+        if id=="wechat-export" {return en ? "Sent and received messages in the selected export":"导出文件中收发的消息"}
         if let provider = ExtraSource.info(id) { return en ? provider.english:provider.scope }
         return switch id {
         case "browser": en ? "Visits on this Mac" : "本机浏览记录"
         case "oddot-pulse": en ? "Timestamped utterances from Oddot Pulse speech clips" : "奇异点 Pulse 人声交流片段中的带时间对话句数"
         case "just-press-record": en ? "Timestamped utterances from completed recordings" : "已完成录音中的带时间对话句数"
         case "messages", "whatsapp": en ? "Sent and received text messages" : "收发的文字消息"
-        case "wechat": en ? "Sent and received private and group texts" : "私聊和群聊中收发的文字消息"
+        case "wechat": en ? "Sent and received private and group messages" : "私聊和群聊中收发的消息"
         case "github": en ? "Your actions in active repositories" : "本人在已启用仓库的活动"
         case "feishu": en ? "Sent and received text and rich text" : "收发的文字和富文本"
         case "x": en ? "Post time or first observation" : "发布时间或扩展首次观察时间"

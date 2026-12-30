@@ -148,7 +148,7 @@ private enum LocalImportHelper {
         case "umetrip": return ["ics", "json", "jsonl", "csv"]
         case "air-china", "china-southern": return ["ofd", "xml", "eml", "json", "jsonl", "csv", "txt"]
         case "keep-fitness": return ["gpx", "json", "jsonl", "csv"]
-        case "wechat-export": return ["csv", "json", "jsonl", "ndjson"]
+        case "wechat-export": return ["csv", "json", "jsonl", "ndjson", "txt", "zip"]
         default: return nil
         }
     }
@@ -2399,8 +2399,8 @@ struct ExtraSourcePanel: View {
         case "wechat-export":
             VStack(alignment: .leading, spacing: 8) {
                 Text(t(
-                    "选择你有权读取的 CSV、JSON、JSONL 或 ChatLab 导出文件（最大 64 MB）。如果已有本地桥接文件，也可以直接选用。同步前请核对会话范围。",
-                    "Choose an authorized CSV, JSON, JSONL or ChatLab export (up to 64 MB), or use an existing local bridge file. Review the selected chats before syncing."
+                    "选择你有权读取的 CSV、JSON、JSONL、微信 TXT 或含媒体的 ZIP 导出文件（最大 64 MB）。如果已有本地桥接文件，也可以直接选用。同步前请核对会话范围。",
+                    "Choose an authorized CSV, JSON, JSONL, WeChat TXT or media ZIP export (up to 64 MB), or use an existing local bridge file. Review the selected chats before syncing."
                 )).font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button(t("使用桥接文件", "Use bridge file")) {
@@ -2417,7 +2417,7 @@ struct ExtraSourcePanel: View {
                 }
                 LocalImportBar(
                     source: source, scope: $scope, consent: $consent, result: $result,
-                    english: app.english, allowedExtensions: ["csv", "json", "jsonl", "ndjson"], allowDirectories: false
+                    english: app.english, allowedExtensions: ["csv", "json", "jsonl", "ndjson", "txt", "zip"], allowDirectories: false
                 )
                 HStack(spacing: 14) {
                     Link(t("浏览连接器市场", "Open connector catalog"), destination: ConnectorMarket.oddot.base)

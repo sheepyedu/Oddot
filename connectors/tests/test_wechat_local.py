@@ -138,14 +138,14 @@ def test_keyword_stdio(reader, capsys, monkeypatch):
         {
             "query": "展览",
             "refresh": False,
-            "type_": 1,
             "limit": 4,
-            "compact": True,
+            "compact": False,
             "include_index": False,
             "semantic": False,
         },
     )
-    first, second = response["rows"]
+    first, image, second = response["rows"]
+    assert image["body"] == "[图片]"
     assert first == {
         "time": 1797700000,
         "chat": "展览准备",
@@ -186,7 +186,7 @@ def test_multiple_candidates_always_require_choice(reader, capsys):
     assert calls[-1][0] == "messages"
     assert calls[-1][1]["session"] == "wxid_private"
     assert not calls[-1][1]["include_recalls"]
-    assert calls[-1][1]["latest"] and calls[-1][1]["type_"] == 1
+    assert calls[-1][1]["latest"] and "type_" not in calls[-1][1]
     result = invoke(capsys, "recent", "--peer", "不同查询", "--choice", token)
     assert "rows" not in result and calls[-1][0] == "resolve_session"
 
@@ -294,3 +294,35 @@ def test_desktop_scope_limits_lookup_and_cached_results(reader, capsys):
         invoke(capsys, "search", "--keyword", "room", "--cached", expected=1)["error"]
         == "storage_error"
     )
+
+
+def test_rich_reader_scope_and_redaction(reader, capsys):
+    calls, replies = reader
+    replies["messages"]["messages"] = [
+        {**MESSAGE, "type": 34, "voiceText": "voice note"},
+        {**MESSAGE, "type": 3, "ocr": "phone wxid_hidden"},
+        {**MESSAGE, "type": 43, "videoSummary": "demo"},
+        {
+            **MESSAGE,
+            "type": 49,
+            "content": "<msg><appmsg><type>57</type><title>yes</title><refermsg><content>plans</content></refermsg></appmsg></msg>",
+        },
+        {**MESSAGE, "type": 49, "content": "hidden", "session": "other@chatroom"},
+        {**MESSAGE, "type": 3, "ocrText": "token=hidden"},
+        {**MESSAGE, "type": 43, "caption": "hidden", "is_recalled": True},
+    ]
+    rows = invoke(capsys, "recent", "--peer", "研究室")["rows"]
+    assert [r["body"] for r in rows] == [
+        "[语音] voice note",
+        "[图片] phone ...",
+        "[视频] demo",
+        "[引用回复] yes · 引用 plans",
+        "[图片] [redacted]",
+    ]
+    assert {k for k, _ in calls} <= {
+        "health",
+        "sync",
+        "stats",
+        "resolve_session",
+        "messages",
+    }
