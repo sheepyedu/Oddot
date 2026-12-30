@@ -3419,10 +3419,33 @@ def wechat_filter(scope):
 
 
 def archive(path, *, scope=None, list_chats=False):
-    file=Path(path)
-    if file.is_symlink() or not file.is_file() or file.stat().st_size>64*1024*1024:raise Failure("size")
-    raw_bytes=file.read_bytes()
-    suffix=file.suffix.lower()
+    # The isolated runtime includes only the signed module tree. In a source
+    # checkout use the repository copy, never the export's directory or cwd.
+    resources = Path(__file__).resolve().parents[1]
+    modules = resources / "Connector/modules"
+    if not modules.is_dir() and resources.name == "Resources" and resources.parent.name == "macOS":
+        modules = resources.parents[1] / "connectors"
+    if str(modules) not in sys.path:
+        sys.path.insert(0, str(modules))
+    from oddot_connectors.wechat import Archive, native
+    from oddot_connectors.wechat_content import clean, kind_of, render
+    from oddot_connectors.wechat_media import EXTENSIONS, Media, regular
+    from zoneinfo import ZoneInfo
+
+    file = Path(path)
+    suffix = file.suffix.lower()
+    try:
+        raw_bytes = regular(file, 64 * 1024 * 1024)
+    except (OSError, ValueError):
+        raise Failure("size") from None
+    bundle = None
+    if suffix == ".zip":
+        try:
+            bundle = Archive(raw_bytes)
+            raw_bytes, suffix = bundle.data, bundle.suffix
+        except (ValueError, zipfile.BadZipFile, RuntimeError, OSError, zlib.error):
+            raise Failure("format") from None
+    media = Media(bundle.load if bundle else None, seconds=90)
     raw=None
     encodings=("utf-8-sig", "gb18030", "gbk") if suffix==".csv" else ("utf-8-sig",)
     for enc in encodings:
@@ -3457,7 +3480,22 @@ def archive(path, *, scope=None, list_chats=False):
             if iv:
                 member_names[iv] = name_val
 
-    if suffix==".csv":
+    if suffix == ".txt":
+        default_chat = file.stem
+        try:
+            rows = list(native(raw, bundle.members if bundle else set(), ZoneInfo("Asia/Shanghai")))
+        except ValueError:
+            raise Failure("format") from None
+        for index, row in enumerate(rows):
+            row["id"] = index + 1
+            row["accountName"] = row["sender"]
+            if row["attachment"]:
+                attachment = Path(row["attachment"])
+                ext = attachment.suffix.lower()[1:]
+                row["type"] = next((k for k, exts in EXTENSIONS.items() if ext in exts), "文件")
+                row["fileName"] = attachment.name
+                row["body"] = ""
+    elif suffix==".csv":
         rows=csv.DictReader(io.StringIO(raw))
     elif suffix in (".jsonl",".ndjson"):
         rows=[]
@@ -3466,6 +3504,8 @@ def archive(path, *, scope=None, list_chats=False):
             if not stripped:continue
             row = json.loads(stripped)
             if isinstance(row, dict) and row.get("_type") == "header" and isinstance(row.get("chatlab"), dict):
+                if is_chatlab or rows:
+                    raise Failure("format")
                 is_chatlab = True
                 chat_meta = dict(row.get("meta") or {})
                 default_chat = str(chat_meta.get("name") or "").strip() or None
@@ -3514,6 +3554,9 @@ def archive(path, *, scope=None, list_chats=False):
         else:
             rows=parsed
     if rows is None or (not isinstance(rows,(list,csv.DictReader))):raise Failure("format")
+    if is_chatlab and str(chat_meta.get("platform", "wechat")).lower() not in ("weixin", "wechat", "微信"):
+        raise Failure("format")
+    replies = {}
     includes = wechat_filter(scope) if scope is not None else None
     conversations = {}
     values={}
@@ -3526,25 +3569,26 @@ def archive(path, *, scope=None, list_chats=False):
                 or m.get("createTime")
                 or m.get("CreateTime")
                 or m.get("StrTime")
+                or m.get("create_time")
                 or m.get("时间")
             )
-        raw_text=m.get("text")
-        if raw_text is None:raw_text=m.get("body")
-        if raw_text is None:raw_text=m.get("content")
-        if raw_text is None:raw_text=m.get("StrContent")
-        if raw_text is None:raw_text=m.get("内容")
-        text=str(raw_text).strip() if raw_text is not None else ""
-        # Skip empty non-text rows (images, stickers, recalls) instead of failing the entire export.
-        if not text:continue
+        kind = kind_of(m, is_chatlab)
+        if not kind:
+            continue
+        if kind == "文字" and not any(m.get(k) for k in ("text","body","content","StrContent","内容","message_content","parsedContent")):
+            continue
         raw_chat = (
             m.get("chat")
-            or m.get("title")
+            or (m.get("title") if not default_chat or kind == "文字" else None)
             or m.get("会话")
             or m.get("Remark")
             or m.get("NickName")
             or m.get("TalkerId")
-            or m.get("talker")
             or default_chat
+            or m.get("talker")
+            or m.get("chat_id")
+            or m.get("session")
+            or chat_meta.get("groupId")
         )
         chat=str(raw_chat).strip() if raw_chat is not None else ""
         if not stamp or not chat:raise Failure("format")
@@ -3559,9 +3603,18 @@ def archive(path, *, scope=None, list_chats=False):
         if previous and previous["kind"] != conversation["kind"]:
             # An ambiguous identity must not show a different scope at import time.
             raise Failure("format")
+        conversation["name"] = clean(chat, 100) or "微信会话"
         conversations[identity] = conversation
         if list_chats or (includes and not includes(conversation)):
             continue
+        quoted = replies.get((identity, str(m.get("replyToMessageId") or "")), "")
+        text = render(m, chatlab=is_chatlab, media=media, quoted=quoted)
+        if not text:
+            continue
+        if m.get("platformMessageId"):
+            replies[(identity, str(m["platformMessageId"]))] = text[:512]
+        original_chat = chat
+        chat = conversation["name"]
         sender_id = str(m.get("sender") or m.get("senderUsername") or m.get("Sender") or "").strip()
         sender_label = str(
             m.get("accountName")
@@ -3579,13 +3632,31 @@ def archive(path, *, scope=None, list_chats=False):
             mine=1 if str(m.get("sender")).strip()==owner_id else 0
         else:
             mine=None
-        if sender_label and sender_label != chat and mine != 1:
-            if not (is_chatlab and owner_id and sender_id == owner_id):
-                if not text.startswith(f"[{sender_label}] "):
-                    text = f"[{sender_label}] {text}"
-        key=str(m.get("id") or m.get("localId") or m.get("MsgSvrID") or hashlib.sha256(json.dumps([stamp,mine,text],ensure_ascii=False).encode()).hexdigest())
-        event_id = [chat, key] if identity.startswith("name:") else [identity, chat, key]
-        values[(identity,key)]=entry(json.dumps(event_id,ensure_ascii=False),stamp,chat,text,mine)
+        show_sender = mine != 1 and not (is_chatlab and owner_id and sender_id == owner_id)
+
+        def labelled(body, sender, title):
+            if show_sender and sender and sender != title and not body.startswith(f"[{sender}] "):
+                return f"[{sender}] {body}"
+            return body
+
+        text = labelled(text, clean(sender_label, 100), chat)
+        if kind == "文字":
+            # Precompute the existing DreamInputs reference before discarding raw
+            # identifiers. A refresh must not queue the entire text history again.
+            raw_text = next((m[k] for k in ("text", "body", "content", "StrContent", "内容") if m.get(k) is not None), text)
+            original = labelled(str(raw_text).strip(), sender_label, original_chat)
+            key = str(m.get("id") or m.get("localId") or m.get("MsgSvrID") or
+                      hashlib.sha256(json.dumps([stamp,mine,original],ensure_ascii=False).encode()).hexdigest())
+            parts = [original_chat, key] if identity.startswith("name:") else [identity, original_chat, key]
+        else:
+            key = (m.get("platformMessageId") or m.get("serverId") or m.get("server_id")
+                   or m.get("MsgSvrID") or m.get("id") or m.get("localId") or m.get("local_id"))
+            if not key:
+                key = hashlib.sha256(json.dumps(m, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            parts = ["rich", identity, str(key)]
+        digest = hashlib.sha256(("wechat-export\0" + json.dumps(parts, ensure_ascii=False)).encode()).hexdigest()
+        event_id = "wx:" + digest[:24]
+        values[identity, str(key)] = entry(event_id, stamp, chat, text, mine)
     # A valid file filtered to zero must replace the previous cache, even
     # though a genuinely empty or damaged export remains a failed sync.
     if not conversations:raise Failure("empty")

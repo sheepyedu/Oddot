@@ -9,10 +9,20 @@ import SQLite3
     ) -> Int
 #endif
 
-/// Read only the reader's existing plaintext export. No process, network, key store
-/// or chat application's live container is needed for any operation here.
+/// Only the reader's existing plaintext export. The bundled rich-message helper
+/// receives scoped rows, never a live container, network address or credential.
 enum WeChatSnapshot {
     typealias ErrorCode = MemoryTools.Issue
+    // AppMsg subtypes occupy the upper word. Use the same set for all scoped scans.
+    private static let supported = "(local_type & 4294967295) IN (1,3,34,42,43,48,49,62)"
+    private static let privateID = try! NSRegularExpression(
+        pattern: #"[a-z0-9_-]+@chatroom|(?:wxid_|gh_)[a-z0-9_-]+|(?:aeskey|cdn\w*url|cookie|signature)\s*[:=]\s*\S+"#,
+        options: [.caseInsensitive])
+    private static func clean(_ text: String) -> String {
+        let value = MemoryTools.excerpt(text)
+        return privateID.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: "…")
+    }
+
     static func marker(_ root: URL) -> URL { root.appendingPathComponent("wechat/dreaming-v1") }
     static func permitted(_ root: URL) -> Bool {
         guard let grant = try? LocalConnector.read(marker(root), max: 128),
@@ -109,11 +119,11 @@ enum WeChatSnapshot {
         guard let p = sqlite3_column_text(s, i) else { return "" }
         return String(decoding: UnsafeBufferPointer(start: p, count: Int(sqlite3_column_bytes(s, i))), as: UTF8.self)
     }
-    private static func content(_ s: OpaquePointer) throws -> String {
-        let n = Int(sqlite3_column_bytes(s, 4))
+    private static func content(_ s: OpaquePointer, _ index: Int32 = 4) throws -> String {
+        let n = Int(sqlite3_column_bytes(s, index))
         guard n > 0, n <= 4 * 1024 * 1024 else { return "" }
-        if sqlite3_column_type(s, 4) == SQLITE_TEXT { return text(s, 4) }
-        guard let bytes = sqlite3_column_blob(s, 4) else { return "" }
+        if sqlite3_column_type(s, index) == SQLITE_TEXT { return text(s, index) }
+        guard let bytes = sqlite3_column_blob(s, index) else { return "" }
         if n >= 4, bytes.loadUnaligned(as: UInt32.self) == 0xFD2F_B528 {
             #if ODDOT_ZSTD
                 var output = [UInt8](repeating: 0, count: 1024 * 1024)
@@ -143,7 +153,7 @@ enum WeChatSnapshot {
                 guard !id.isEmpty, !id.hasPrefix("gh_") else { return }
                 let labels = [text(s, 1), text(s, 2)].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty && $0 != id && !$0.hasPrefix("wxid_") && !$0.contains("@chatroom") }
-                if let value = labels.first { people.names[id] = String(value.prefix(100)) }
+                if let value = labels.first { people.names[id] = String(clean(value).prefix(100)) }
                 if id.hasSuffix("@chatroom") {
                     people.groups.insert(id)
                 } else {
@@ -202,7 +212,7 @@ enum WeChatSnapshot {
             guard let table = conversations[peer] else { continue }
             try scan(
                 db,
-                "SELECT DISTINCT n.user_name FROM \(table) m JOIN Name2Id n ON n.rowid=m.real_sender_id WHERE m.local_type=1"
+                "SELECT DISTINCT n.user_name FROM \(table) m JOIN Name2Id n ON n.rowid=m.real_sender_id WHERE \(supported)"
             ) { s in
                 let sender = text(s, 0)
                 if sender != peer && !sender.isEmpty { counts[sender, default: 0] += 1 }
@@ -214,17 +224,18 @@ enum WeChatSnapshot {
     }
 
     struct Message {
-        let key: String, title: String, body: String, date: Date, mine: Bool?
+        let key: String, title: String, date: Date, mine: Bool?
+        var body: String
         let chat: String, sender: String
     }
     static func read(
         root: URL, start: Date, end: Date, matching query: String? = nil, chat: String = "", chatType: String? = nil,
-        changedTables: Set<String>? = nil, consume: (Message) throws -> Void
+        changedTables: Set<String>? = nil, referencesOnly: Bool = false, consume: (Message) throws -> Void
     ) throws {
         guard permitted(root) else { throw ErrorCode.unavailable }
         try scanMessages(
             root: root, start: start, end: end, matching: query, chat: chat, chatType: chatType,
-            changedTables: changedTables, consume: consume)
+            changedTables: changedTables, referencesOnly: referencesOnly, requiresGrant: true, consume: consume)
         guard permitted(root) else { throw ErrorCode.unavailable }
     }
 
@@ -253,7 +264,8 @@ enum WeChatSnapshot {
     }
     private static func scanMessages(
         root: URL, start: Date, end: Date, matching query: String?, chat: String = "", chatType: String? = nil,
-        changedTables: Set<String>? = nil, consume: (Message) throws -> Void
+        changedTables: Set<String>? = nil, referencesOnly: Bool = false, requiresGrant: Bool = false,
+        consume: (Message) throws -> Void
     ) throws {
         guard start < end else { throw ErrorCode.unavailable }
         let scope = try WeChatImportScope.load(root)
@@ -261,11 +273,38 @@ enum WeChatSnapshot {
         let people = try names(dir.contacts)
         let bounds = [Int64(ceil(start.timeIntervalSince1970)), Int64(ceil(end.timeIntervalSince1970))]
         var ids = Set<String>()
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        var pending = [(Message, [String: Any])]()
+        var bytes = 0
+        func emit(_ row: Message) throws {
+            guard !row.body.isEmpty || referencesOnly else { return }
+            if let query, !query.isEmpty, !row.title.localizedCaseInsensitiveContains(query),
+                !row.body.localizedCaseInsensitiveContains(query) { return }
+            try consume(row)
+        }
+        func flush() throws {
+            guard !pending.isEmpty else { return }
+            try Task.checkCancellation()
+            guard try WeChatImportScope.load(root) == scope, !requiresGrant || permitted(root)
+            else { throw ErrorCode.unavailable }
+            let seconds = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+            let data = try WeChatQuery.project(["batch": pending.map { $0.1 }, "seconds": seconds], timeout: seconds + 5)
+            let bodies = try JSONDecoder().decode([String].self, from: data)
+            guard bodies.count == pending.count else { throw ErrorCode.unavailable }
+            for (pair, body) in zip(pending, bodies) {
+                try Task.checkCancellation()
+                var message = pair.0
+                message.body = body
+                try emit(message)
+            }
+            pending.removeAll(keepingCapacity: true)
+            bytes = 0
+        }
         for file in dir.files {
             try MemoryTools.withReadOnlyDatabase(path: file.path) { db in
                 let keys = try tables(db, people: people, scope: scope)
                 let mine = try owner(db, keys, people)
-                for (peer, t) in keys {
+                for (peer, t) in keys.sorted(by: { $0.value < $1.value }) {
                     if let changedTables, !changedTables.contains(tableKey(file, t)) { continue }
                     let group = peer.hasSuffix("@chatroom")
                     if let chatType, (chatType == "group") != group { continue }
@@ -275,46 +314,70 @@ enum WeChatSnapshot {
                     {
                         continue
                     }
+                    var columns = Set<String>()
+                    if !referencesOnly {
+                        try scan(db, "PRAGMA table_info(\(t))") { columns.insert(text($0, 1)) }
+                    }
+                    let primary = referencesOnly ? "NULL" : "m.message_content"
+                    let compressed = columns.contains("compress_content") ? "m.compress_content" : "NULL"
+                    let packed = columns.contains("packed_info_data") ? "m.packed_info_data" : "NULL"
                     let sql = """
-                        SELECT m.local_id,m.server_id,m.create_time,n.user_name,m.message_content
+                        SELECT m.local_id,m.server_id,m.create_time,n.user_name,\(primary),m.local_type,
+                               \(compressed),CASE WHEN m.local_type=34 THEN \(packed) END
                         FROM \(t) m LEFT JOIN Name2Id n ON m.real_sender_id=n.rowid
-                        WHERE m.local_type=1 AND m.create_time>=?1 AND m.create_time<?2
+                        WHERE \(supported) AND m.create_time>=?1 AND m.create_time<?2
+                        ORDER BY m.local_id
                         """
                     try scan(db, sql, bounds) { s in
+                        let local = sqlite3_column_int64(s, 0), sid = sqlite3_column_int64(s, 1)
+                        let key = t + ":" + (sid != 0 ? "s\(sid)" : file.lastPathComponent + ":l\(local)")
+                        guard ids.insert(key).inserted else { return }
+                        let timestamp = sqlite3_column_int64(s, 2)
                         let sender = text(s, 3)
                         let fromMe: Bool? =
                             sender.isEmpty ? nil : (mine.map { $0 == sender } ?? (sender == peer ? false : nil))
-                        var body = try content(s)
+                        let name = fromMe == true ? "我" : people.display(sender)
+                        let title = (group ? "群聊 · " : "单聊 · ") + label + " · " + name
+                        var message = Message(key: key, title: title, date: Date(timeIntervalSince1970: Double(timestamp)),
+                                              mine: fromMe, body: "", chat: label, sender: name)
+                        if referencesOnly { try emit(message); return }
+                        let type = sqlite3_column_int64(s, 5) & 0xffff_ffff
+                        var body = (try? content(s, 6)) ?? ""
+                        if body.isEmpty { body = (try? content(s)) ?? "" }
                         if group, let range = body.range(of: ":\n"), body[..<range.lowerBound] == sender[...] {
                             body = String(body[range.upperBound...])
                         }
-                        let title =
-                            (group ? "群聊 · " : "单聊 · ") + label + " · "
-                            + (fromMe == true ? "我" : people.display(sender))
-                        if let query, !query.isEmpty, !title.localizedCaseInsensitiveContains(query),
-                            !body.localizedCaseInsensitiveContains(query)
-                        {
+                        if type == 1 {
+                            if let query, !query.isEmpty, !title.localizedCaseInsensitiveContains(query),
+                                !body.localizedCaseInsensitiveContains(query) { return }
+                            message.body = clean(body)
+                            try emit(message)
                             return
                         }
-                        guard !body.isEmpty else { return }
-                        let sid = sqlite3_column_int64(s, 1)
-                        let key =
-                            t + ":"
-                            + (sid != 0 ? "s\(sid)" : file.lastPathComponent + ":l\(sqlite3_column_int64(s,0))")
-                        guard ids.insert(key).inserted else { return }
-                        let date = Date(timeIntervalSince1970: Double(sqlite3_column_int64(s, 2)))
-                        try consume(
-                            Message(
-                                key: key, title: title, body: body, date: date, mine: fromMe, chat: label,
-                                sender: fromMe == true ? "我" : people.display(sender)))
+                        if body.utf8.count > 256 * 1024 { body = "" }
+                        var raw: [String: Any] = ["local_type": type, "content": body]
+                        let size = Int(sqlite3_column_bytes(s, 7))
+                        if size > 0, size <= 64 * 1024, let blob = sqlite3_column_blob(s, 7) {
+                            raw["packed"] = Data(bytes: blob, count: size).base64EncodedString()
+                            bytes += size
+                        }
+                        let ref: [String: Any] = [
+                            "base": file.deletingLastPathComponent().deletingLastPathComponent().path,
+                            "shard": file.lastPathComponent, "table": t, "peer": peer,
+                            "server": sid, "local": local, "time": timestamp,
+                        ]
+                        pending.append((message, ["message": raw, "ref": ref]))
+                        bytes += body.utf8.count
+                        if pending.count >= 512 || bytes >= 2 * 1024 * 1024 { try flush() }
                     }
                 }
             }
         }
+        try flush()
         guard try WeChatImportScope.load(root) == scope else { throw ErrorCode.unavailable }
     }
 
-    /// Count text metadata from the authorized chats only.
+    /// Count supported message metadata from the authorized chats only.
     static func messageHours(root: URL, day: DateInterval, calendar: Calendar) throws -> [Int] {
         guard permitted(root) else { throw ErrorCode.unavailable }
         let scope = try WeChatImportScope.load(root)
@@ -330,7 +393,7 @@ enum WeChatSnapshot {
                     let sql = """
                         SELECT m.local_id,m.server_id,m.create_time
                         FROM \(t) m
-                        WHERE m.local_type=1 AND m.create_time>=?1 AND m.create_time<?2
+                        WHERE \(supported) AND m.create_time>=?1 AND m.create_time<?2
                         """
                     try scan(db, sql, bounds) { s in
                         let server = sqlite3_column_int64(s, 1)
@@ -374,7 +437,7 @@ enum WeChatSnapshot {
             try MemoryTools.withReadOnlyDatabase(path: file.path) { db in
                 for t in try tables(db, people: people, scope: scope).values {
                     try scan(
-                        db, "SELECT MAX(create_time),COUNT(*),MAX(local_id),MIN(create_time) FROM \(t) WHERE local_type=1 AND create_time<?1",
+                        db, "SELECT MAX(create_time),COUNT(*),MAX(local_id),MIN(create_time) FROM \(t) WHERE \(supported) AND create_time<?1",
                         [until]
                     ) { s in
                         last = max(last, sqlite3_column_int64(s, 0))

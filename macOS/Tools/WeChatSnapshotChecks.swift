@@ -23,6 +23,12 @@ import SQLite3
         let allow = WeChatImportScope(mode: .allow, peers: ["id:team@chatroom"])
         let first = await refresh.refresh(source, root: root, selection: file.path, wechatScope: allow)
         precondition(first && source.receipt(root)?.count == 1 && source.receipt(root)?.wechatScope == allow)
+        let old = try DreamInputs.read(root: root, sources: [source.id], start: Date(timeIntervalSince1970: 1750000000),
+                                       end: Date(timeIntervalSince1970: 1750000002))
+        let legacyBody = #"["1750000001", null, "two"]"#
+        let oldKey = SHA256.hash(data: Data(legacyBody.utf8)).map { String(format: "%02x", $0) }.joined()
+        let oldRef = DreamInputs.reference(source.id, "[\"id:team@chatroom\", \"Studio\", \"\(oldKey)\"]")
+        precondition(old.rows.first?.ref == oldRef)
         try Data((csv + "\nNew,wxid_b,1750000002,three\nRenamed,team@chatroom,1750000003,four").utf8).write(to: file)
         let timed = await refresh.refresh(source, root: root)
         precondition(timed && source.receipt(root)?.count == 2 && source.receipt(root)?.wechatScope == allow)
@@ -58,10 +64,40 @@ import SQLite3
         try Data(csv.utf8).write(to: file)
         let resumed = await refresh.refresh(source, root: root)
         precondition(resumed && source.receipt(root)?.count == 0)
+        let richFile = root.appendingPathComponent("rich.jsonl")
+        let lines = """
+            {"_type":"header","chatlab":{"version":"0.0.2"},"meta":{"platform":"wechat","ownerId":"owner","groupId":"team@chatroom","name":"Studio"}}
+            {"_type":"message","sender":"owner","accountName":"Me","type":1,"timestamp":1750000001,"content":null,"ocrText":"orchard wxid_hidden","platformMessageId":"photo"}
+            {"_type":"message","sender":"p2","accountName":"B","type":2,"timestamp":1750000002,"content":null,"voiceText":"lakeside"}
+            {"_type":"message","sender":"p2","accountName":"B","type":3,"timestamp":1750000003,"content":null,"caption":"sailing"}
+            {"_type":"message","sender":"p2","accountName":"B","type":25,"timestamp":1750000004,"content":"weekend","replyToMessageId":"photo"}
+            """
+        try Data(lines.utf8).write(to: richFile)
+        let archiveHits = try WeChatQuery.searchArchive(richFile, keyword: "orchard")
+        precondition(archiveHits.count == 2 && archiveHits.first?.mine == true)
+        precondition(!archiveHits.contains { $0.body.contains("wxid_") })
+        let synced = await refresh.refresh(source, root: root, selection: richFile.path, wechatScope: allow)
+        precondition(synced && source.receipt(root)?.count == 4)
+        let exported = try DreamInputs.read(root: root, sources: [source.id], start: Date(timeIntervalSince1970: 1750000000),
+                                            end: Date(timeIntervalSince1970: 1750000010))
+        precondition(exported.rows.count == 4 && exported.rows[0].mine == true && exported.rows[1].mine == false)
+        let tools = MemoryTools(root: root, includePrivate: true, sources: [source.id])
+        for term in ["orchard", "lakeside", "sailing", "weekend"] {
+            let search = tools.invoke(["name": "database_search", "arguments": ["source": source.id, "query": term]])
+            let matches = search["items"] as? [MemoryTools.Object] ?? []
+            let expected = exported.rows.filter { $0.text.contains(term) }.map(\.ref)
+            precondition(!matches.isEmpty && Set(matches.compactMap { $0["ref"] as? String }) == Set(expected))
+        }
+        let removed = await refresh.refresh(source, root: root, selection: richFile.path, wechatScope: empty)
+        precondition(removed && source.receipt(root)?.count == 0)
+        let denied = tools.invoke(["name": "database_search", "arguments": ["source": source.id, "query": "orchard"]])
+        precondition((denied["items"] as? [MemoryTools.Object])?.isEmpty == true)
+        print("PASS offline archive, scoped export evidence, matching search references and cache revocation")
         print("PASS WeChat export list, manual and scheduled scope, rename, empty cache and failed change")
     }
 
     static func run(root: URL, hub: ConnectorHub) async throws {
+        precondition(WeChatPackage.approved(GuidePackFA0CAAE7Index.sha256))
         let fm = FileManager.default
         let folder = root.appendingPathComponent("wechat/snapshot")
         func seed(_ path: String, _ sql: String) throws {
@@ -94,7 +130,7 @@ import SQLite3
             INSERT INTO Name2Id VALUES ('p1',1),('p2',1),('room@chatroom',1),('gh_news',1),('owner',0);
             \(create)
             INSERT INTO \(table("p1")) VALUES (1,111,\(ts),1,'exhibition',1),(2,112,\(ts+1),5,'confirmed',1),
-                (3,113,\(ts+2),1,'FORBIDDEN_IMAGE',3),(4,114,\(ts+10),1,'outside window',1);
+                (3,113,\(ts+2),1,'FORBIDDEN_STICKER',47),(4,114,\(ts+10),1,'outside window',1);
             INSERT INTO \(table("p2")) VALUES (5,115,\(ts+3),5,'second chat',1),(6,116,\(ts+4),2,'验证码 000000',1);
             INSERT INTO \(table("room@chatroom")) VALUES (7,117,\(ts+5),1,'p1:'||char(10)||'group note',1);
             INSERT INTO \(table("gh_news")) VALUES (8,118,\(ts+6),4,'FORBIDDEN',1);
@@ -209,6 +245,52 @@ import SQLite3
         })
         try hub.setWeChatScope(.init())
         try await wait(hub)
+        // Seed after the scheduler assertions so its exact pending counts remain independent.
+        let rich = ts + 100
+        try seed("message/message_0.db", """
+            ALTER TABLE \(table("p1")) ADD COLUMN packed_info_data BLOB;
+            ALTER TABLE \(table("p1")) ADD COLUMN compress_content BLOB;
+            INSERT INTO \(table("p1")) VALUES
+            (100,300,\(rich),1,'<msg><voicemsg voicelength="2500"/></msg>',34,x'2a07120568656c6c6f',NULL),
+            (101,301,\(rich+1),1,'<msg><img width="720" height="540" ocr="sketch" aeskey="NEVER"/></msg>',3,NULL,NULL),
+            (102,302,\(rich+2),5,'<msg><videomsg playlength="7" caption="sunrise"/></msg>',43,NULL,NULL),
+            (103,303,\(rich+3),1,'',\(57 << 32 | 49),NULL,
+                '<msg><appmsg><type>57</type><title>yes</title><refermsg><content>lunch wxid_secret</content></refermsg></appmsg></msg>'),
+            (104,304,\(rich+4),1,'<msg><appmsg><type>19</type><recorditem><![CDATA[<recordinfo><datalist><dataitem><datadesc>hike</datadesc></dataitem></datalist></recordinfo>]]></recorditem></appmsg></msg>',49,NULL,NULL),
+            (105,305,\(rich+5),1,'<msg><appmsg><type>6</type><title>report.pdf</title></appmsg></msg>',49,NULL,NULL),
+            (106,306,\(rich+6),1,'<msg><appmsg><type>5</type><title>launch</title><url>https://invalid/?token=NEVER</url></appmsg></msg>',49,NULL,NULL),
+            (107,307,\(rich+7),1,'<msg><img ocr="token=NEVER"/></msg>',3,NULL,NULL),
+            (108,308,\(rich+8),1,'<msg><img ocr="NEVER"/>',3,NULL,NULL),
+            (109,309,\(rich+9),1,'NEVER',10000,NULL,NULL);
+            INSERT INTO \(table("room@chatroom")) VALUES (100,300,\(rich),1,
+                'p1:'||char(10)||'<msg><voicemsg transcript="onlygroup"/></msg>',34);
+            """)
+        let start = Date(timeIntervalSince1970: Double(rich))
+        let end = start.addingTimeInterval(20)
+        try WeChatImportScope(mode: .allow, group: false, peers: ["p1"]).save(root)
+        let batch = try DreamInputs.read(root: root, sources: ["wechat"], start: start, end: end)
+        let bodies = batch.rows.map(\.text).joined()
+        precondition(batch.unavailable.isEmpty && batch.rows.count == 9)
+        precondition(!bodies.contains("NEVER") && !bodies.contains("wxid_") && !bodies.contains("onlygroup"))
+        precondition(batch.rows[2].mine == nil && batch.rows[0].mine == false)
+        let metadata = try DreamInputs.read(root: root, sources: ["wechat"], start: start, end: end, referencesOnly: true)
+        precondition(Set(metadata.rows.map(\.ref)) == Set(batch.rows.map(\.ref)))
+        for term in ["hello", "sketch", "sunrise", "lunch", "hike", "report.pdf", "launch"] {
+            let local = try WeChatSnapshot.searchLocal(term, root: root)
+            let search = reader.invoke(["name": "database_search", "arguments": ["source": "wechat", "query": term]])
+            let result = search["items"] as? [MemoryTools.Object]
+            precondition(local.count == 1 && result?.count == 1, "missing rich hit \(term)")
+            precondition(result?.first?["ref"] as? String == batch.rows.first { $0.text.contains(term) }?.ref)
+        }
+        let last = try WeChatSnapshot.latestText(root)
+        precondition(last == start.addingTimeInterval(8) && tryHours(root, cal, start, end) == 9)
+        try WeChatImportScope(direct: false).save(root)
+        let room = try DreamInputs.read(root: root, sources: ["wechat"], start: start, end: end)
+        precondition(room.rows.count == 1 && room.rows.first?.text.contains("onlygroup") == true)
+        let excluded = try WeChatSnapshot.searchLocal("sketch", root: root)
+        precondition(excluded.isEmpty)
+        try WeChatImportScope().save(root)
+        print("PASS scoped media, AppMsg, metadata-only scans, opaque refs and redaction across WeChat search and Dreaming")
         try hub.setWeChatDreaming(false)
         try await wait(hub)
         precondition(reader.invoke(request)["error"] != nil && DreamImports(hub.items).revisions["wechat"] == nil)

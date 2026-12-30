@@ -24,6 +24,15 @@
 
 导出文件建议保留会话 ID（如 `chat_id`、`session`）和类型（如 `chat_type` 为 `direct` 或 `group`）。没有 ID 时按会话名精确匹配，同名会话会一起处理，改名后需要重新核对。类型未知的会话只在私聊和群聊都开启时参与筛选。
 
+## 语音、图片、视频和富消息
+
+本机快照、导出缓存及临时归档共用消息解析器。它保留引用与回复、合并转发的有限条目、文件名与大小、分享卡片标题和摘要。只取可读字段，不访问链接、CDN 或聊天中给出的本机路径。表情包、撤回和系统消息不进入整理。授权给模型的内容可能包含识别文字及转发内容。搜索结果和 Dreaming 沿用同一条消息的证据引用，不传媒体原件。
+
+- 微信原生类型和 [ChatLab 消息类型](https://docs.chatlab.fun/cn/standard/chatlab-format) 分开解释。支持 ChatLab JSON/JSONL、带 talker 的 WeFlow JSON 和微信 TXT。导出连接器也接受 CSV、NDJSON 和多会话桥接文件。保留 voiceText、transcript、ocrText、caption、subtitles 等字段可直接检索。引用 ID 只在同一会话里关联先前消息。
+- 单独选择文件只读该文件。若有媒体，可将一份记录和附件放入同一个 ZIP，使用相对记录所在目录的路径，例如 media/photo.png。媒体路径可来自 mediaPath、filePath、attachments[].path 或媒体消息正文。中文或英文微信 TXT 的独立附件行需与 ZIP 内名称一致。支持小型 UTF-8 文本附件。ZIP 限 64 MiB、5000 项，正文限 32 MiB，拒绝软链和越级路径，全程不解包到磁盘。
+- 本机只读工具可在明文快照的 media/Msg_会话摘要/ 下提供以 server_id 十进制值命名的明文附件，例如 123.png。没有服务端编号时采用 message_0.db-123.png 形式的分片名与本地编号。语音优先保留快照已有转写，也可按会话、时间与消息编号读取对应 message/media_数字.db 的 VoiceInfo。不会访问微信客户端目录，无法识别加密媒体时保留已有字段。
+- macOS 图片通过系统 Vision 识别。可选本机工具仅从 /opt/homebrew/bin、/usr/local/bin 和 /usr/bin 查找。视频由 ffmpeg 取开头和第 5 秒画面做 OCR。语音及视频前一分钟音轨可用 ffmpeg、whisper-cli 和本地模型 ~/.local/share/oddot-wechat-bridge/ggml-base.bin 转写。SILK 另需可从标准输入和输出处理 24 kHz PCM 的 silk_v3_decoder。缺少工具、模型、附件或解码超时时，保留消息类型、已有文字、时长等可用信息。单文件限 16 MiB，单次解码最多 10 秒，不下载工具、模型或附件。
+
 ## 补整理已导入的微信记录
 
 如果跳过了首次整理，在侧边栏点「首次 Dream」，核对来源并确认。已经完成首次整理、后来才导入微信的用户，可在 Dreaming 里点「立即整理」。本机快照需要单独开启「加入整理与首页检索」，导出文件按上次成功同步的会话范围处理。授权后，资料片段会提交给当前配置的模型服务，可能消耗账户用量。

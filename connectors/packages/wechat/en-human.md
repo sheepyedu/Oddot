@@ -10,7 +10,7 @@ To look up a message, choose a chat file you exported. For scheduled updates, Ho
 
 3. On the WeChat card in Oddot, turn on Use in Oddot at the top right. Search chats and Connect WeChat will appear below. If you’ve synced before, the button says Sync now. To come back later, open Import → Imported → WeChat.
 
-4. In Oddot, click Search chats → Choose archive. Select a ChatLab WeChat JSON export you have permission to read, enter part of a message and click Search. To try a sample, extract a copy of the ZIP in Finder and select `example.chatlab.json`. Searching for 展览 should return one example. For file searches, you’re all set.
+4. In Oddot, click Search chats → Choose archive. Select an authorized ChatLab JSON/JSONL, WeFlow JSON, WeChat TXT or ZIP export, enter part of a message and click Search. To try a sample, extract a copy of the ZIP in Finder and select `example.chatlab.json`. Searching for 展览 should return one example. For file searches, you’re all set.
 
 5. In Oddot, if a local reader is already configured, open Search chats → Snapshot. Click Use snapshot first if a file is selected. Check the last sync time and search for a familiar message. If you have yet to create a snapshot, continue to step 6.
 
@@ -24,7 +24,7 @@ To look up a message, choose a chat file you exported. For scheduled updates, Ho
 
 ## Permissions
 
-1. In the Mac file picker, select the JSON file you want to search. If prompted, check that Oddot is requesting access and click Allow. Searching an archive requires access only to the selected file.
+1. In the Mac file picker, select the archive you want to search. If prompted, check that Oddot is requesting access and click Allow. Searching an archive requires access only to the selected file.
 
 2. In Oddot, if the local reader is unavailable or its authorization has expired, ask the person who set it up to check the installation and authorization. The ZIP supplies the connector and its guides. The reader is set up separately. You can still search a file using step 4.
 
@@ -36,9 +36,11 @@ To look up a message, choose a chat file you exported. For scheduled updates, Ho
 
 ## Access and limits
 
-Archive search accepts UTF-8 ChatLab WeChat JSON files up to 32 MiB. Each search returns up to ten matches. Queries and results stay in the local search window. Choose the file again after closing it. A successful archive search verifies the file only. Connection status, scheduled sync and First Dream all depend on a local snapshot.
+Archive search accepts ChatLab JSON/JSONL, WeFlow JSON, WeChat TXT and ZIP files containing one transcript and its media. Use up to 32 MiB of UTF-8 text and a ZIP up to 64 MiB. Each search returns up to ten matches. Queries and results stay in the local search window. Choose the file again after closing it. A successful archive search verifies the file only. Connection status, scheduled sync and First Dream all depend on a local snapshot.
 
-Scheduled sync updates the snapshot. Memory reviews follow their own schedule and check for changes. To see when you sent messages, enable Include in Dreaming and Home search. Open Review → Activity by hour → Sources, select WeChat sent in Review sources and click Done. The chart counts text messages you sent in direct and group chats.
+Scheduled sync updates the snapshot. Memory reviews follow their own schedule and check for changes. To see when you sent messages, enable Include in Dreaming and Home search. Open Review → Activity by hour → Sources, select WeChat sent in Review sources and click Done. The chart counts messages sent and received in selected chats.
+
+Search quotes, forwarded conversations, file names, cards, transcripts, image text and video captions. A selected JSON or TXT file never grants access to adjacent files. Include media in a ZIP or an authorized snapshot for local recognition. Images use local OCR. Video and voice decoding require local tools, and speech recognition requires a local model. For missing, unsupported or oversized attachments (over 16 MiB), available text and message type remain searchable. Nothing downloads media or models. With Dreaming enabled, excerpts may include recognized text.
 
 ## Verification
 

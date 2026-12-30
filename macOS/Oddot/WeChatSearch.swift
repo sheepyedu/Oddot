@@ -18,8 +18,8 @@ enum WeChatQuery {
             switch self {
             case .invalid_archive:
                 en
-                    ? "Choose a readable WeChat ChatLab JSON file (up to 32 MiB). Check platform and timestamps in seconds."
-                    : "请选择可读的微信 ChatLab JSON（最大 32 MiB），检查平台字段和秒级时间戳。"
+                    ? "Choose a WeChat TXT, ChatLab JSON/JSONL, WeFlow JSON or ZIP archive. Use up to 32 MiB of text and second timestamps."
+                    : "请选择微信 TXT、ChatLab JSON、JSONL、WeFlow JSON 或 ZIP 归档。正文最大 32 MiB，请检查秒级时间戳。"
             case .invalid_query:
                 en ? "Enter 1–120 characters on one line." : "请在一行内输入 1 至 120 个字符。"
             case .not_installed:
@@ -50,49 +50,23 @@ enum WeChatQuery {
         }
     }
 
-    private struct Archive: Decodable {
-        struct Header: Decodable { let version: String }
-        struct Meta: Decodable {
-            let platform: String
-            let name, ownerId: String?
-        }
-        struct Message: Decodable {
-            let sender, accountName: String
-            let timestamp, type: Int
-            let content: String?
-        }
-        let chatlab: Header
-        let meta: Meta
-        let messages: [Message]
+    /// A fixed helper inside the signed runtime. No user-selected executable or working directory.
+    static func project(_ input: [String: Any], timeout: Double) throws -> Data {
+        let runtime = ConnectorRuntime.resources
+        return try ExtraSource.execute(
+            runtime.appendingPathComponent("python/bin/python3.12").path,
+            ["-I", "-S", "-B", runtime.appendingPathComponent("modules/oddot_connectors/wechat_content.py").path],
+            input: try JSONSerialization.data(withJSONObject: input), seconds: timeout)
     }
 
-    /// Offline mode never contacts an external reader, including on parse failure.
+    /// This one-off search has no import side effects. Only the selected archive is read.
     static func searchArchive(_ file: URL, keyword term: String) throws -> [Hit] {
         guard let term = keyword(term) else { throw Failure.invalid_query }
-        guard file.pathExtension.lowercased() == "json",
-            let data = try? LocalConnector.read(file, max: 32 * 1024 * 1024),
-            let archive = try? JSONDecoder().decode(Archive.self, from: data),
-            !archive.chatlab.version.isEmpty, !archive.messages.isEmpty,
-            ["wechat", "weixin", "微信"].contains(archive.meta.platform.lowercased())
-        else { throw Failure.invalid_archive }
-        var results: [Hit] = []
-        for entry in archive.messages {
-            try Task.checkCancellation()
-            guard !entry.sender.isEmpty, (1..<10_000_000_000).contains(entry.timestamp) else {
-                throw Failure.invalid_archive
-            }
-            guard results.count < 10, let text = entry.content,
-                let match = text.range(of: term, options: .caseInsensitive)
-            else { continue }
-            let start = text.index(match.lowerBound, offsetBy: -60, limitedBy: text.startIndex) ?? text.startIndex
-            let owner = archive.meta.ownerId ?? ""
-            results.append(
-                Hit(
-                    time: entry.timestamp, chat: String((archive.meta.name ?? "").prefix(64)),
-                    sender: String(entry.accountName.prefix(64)), body: String(text[start...].prefix(240)),
-                    mine: owner.isEmpty ? nil : owner == entry.sender))
-        }
-        return results
+        try Task.checkCancellation()
+        guard let data = try? project(["archive": file.path, "term": term], timeout: 40),
+              let hits = try? decode(data, status: 0) else { throw Failure.invalid_archive }
+        try Task.checkCancellation()
+        return hits
     }
 
     private struct Reply: Decodable {
@@ -248,7 +222,7 @@ struct WeChatSearch: View {
         let state = hub.items.first { $0.id == "wechat" }
         let stamp = state?.lastSync?.formatted(date: .abbreviated, time: .shortened) ?? "—"
         if let latest = state?.wechatLatest, state?.wechatDreaming == true {
-            return stamp + " · " + app.t("快照最新文字 ", "Latest text ")
+            return stamp + " · " + app.t("快照最新消息 ", "Latest message ")
                 + latest.formatted(date: .abbreviated, time: .shortened)
         }
         return stamp
@@ -280,12 +254,12 @@ struct WeChatSearch: View {
 
     private func chooseArchive() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
+        panel.allowedContentTypes = [.json, .plainText, .zip] + ["jsonl", "ndjson"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.message = app.t(
-            "选择 ChatLab 微信 JSON 文件。只在搜索时读取本机文件。",
-            "Choose a WeChat ChatLab JSON file. Only read locally when you search.")
+            "选择微信 TXT、ChatLab JSON、JSONL、WeFlow JSON 或含媒体的 ZIP。只在本机搜索。",
+            "Choose WeChat TXT, ChatLab JSON/JSONL, WeFlow JSON or a ZIP with media. Search stays on this Mac.")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         stop()
         archiveURL = url

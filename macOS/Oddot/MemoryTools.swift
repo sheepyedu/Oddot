@@ -202,7 +202,7 @@ struct MemoryTools {
                 ]), ["kind"]),
             tool(
                 "database_search",
-                "Find short excerpts in one enabled local Oddot SQLite cache. Use a source from memory_catalog. Local AI sources only index project names and update times. No attachment data. Search by keyword or local day. For WeChat only, pass chat to filter conversation names, chat_type=direct for one-to-one messages or group for groups. A name in query may match other chats.",
+                "Find short excerpts in one enabled local Oddot SQLite cache. Use a source from memory_catalog. Local AI sources only index project names and update times. WeChat excerpts can include transcripts, image text, video captions and rich messages. Raw attachments are excluded. Search by keyword or local day. For WeChat only, pass chat to filter conversation names, chat_type=direct for one-to-one messages or group for groups. A name in query may match other chats.",
                 paged([
                     "source": ["type": "string"], "query": query, "day": day,
                     "chat": query, "chat_type": Self.choices(["direct", "group"]),

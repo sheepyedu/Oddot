@@ -70,7 +70,8 @@ struct DreamInputs {
                     guard WeChatSnapshot.permitted(root) else { continue }
                     let first = input.batch.rows.count
                     do {
-                        try WeChatSnapshot.read(root: root, start: start, end: end, changedTables: changedWeChatTables) { message in
+                        try WeChatSnapshot.read(root: root, start: start, end: end, changedTables: changedWeChatTables,
+                                                referencesOnly: referencesOnly) { message in
                             input.append(
                                 "wechat", key: message.key, date: message.date, title: message.title,
                                 text: message.body, mine: message.mine,
@@ -217,7 +218,12 @@ struct DreamInputs {
     }
 
     static func reference(_ source: String, _ key: String) -> String {
-        hex(SHA256.hash(data: Data((source + "\0" + key).utf8)).prefix(12))
+        // New WeChat export caches precompute this digest to avoid storing a raw
+        // session key. Older caches carry the original JSON key and still hash here.
+        if source == "wechat-export", key.wholeMatch(of: #/wx:[0-9a-f]{24}/#) != nil {
+            return String(key.dropFirst(3))
+        }
+        return hex(SHA256.hash(data: Data((source + "\0" + key).utf8)).prefix(12))
     }
     private static let alphabet=Array("0123456789abcdef".utf8)
     static func hex(_ bytes:some Sequence<UInt8>)->String {
