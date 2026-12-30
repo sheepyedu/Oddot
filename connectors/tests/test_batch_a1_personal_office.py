@@ -679,12 +679,15 @@ def test_feishu_workspace_openapi_readonly_and_errors():
                     }
                 ).encode(),
             )
+        if uri.endswith("/docx/v1/documents/doc_api_1/raw_content"):
+            return 200, {}, json.dumps({"code": 0, "data": {"content": "正文路线图"}}).encode()
         raise AssertionError(f"unexpected Feishu URI: {uri}")
 
     rows = a1.feishu_workspace_sync(
         cs, "u_feishu_readonly_tok", "tenant=corp_x|calendar,tasks,docs", transport_raw=mock_feishu
     )
     assert len(rows) == 3
+    assert any("正文路线图" in row[4] for row in rows)
     keys = {r[0] for r in rows}
     assert keys == {
         "feishu-workspace:cal:corp_x:evt_api_1",

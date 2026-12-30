@@ -49,7 +49,7 @@ def verify(path):
 
 def native(root):
     return sorted(p for p in root.rglob('*')
-                  if p.is_file() and (p.suffix in {'.dylib', '.so'} or p.name == 'python3.12'))
+                  if p.is_file() and (p.suffix in {'.dylib', '.so'} or p.name in {'python3.12', 'feishu-media'}))
 
 
 def sign(app):

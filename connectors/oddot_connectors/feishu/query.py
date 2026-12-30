@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from .transport import DEFAULT_HOME
+from .transport import DEFAULT_HOME, Problem
 
 
 def ms(s):
@@ -23,7 +23,9 @@ def fmt(t):
     )
 
 
-def clean(s):
+def redact(s):
+    s = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1", s)
+    s = re.sub(r"(?i)(https?://[^\s?#]+)[?#]\S+", r"\1", s)
     s = re.sub(
         r"(?i)(?:sk-|ghp_|github_pat_|xox[baprs]-|AKIA|Bearer\s+)[\w.-]{10,}",
         "[凭据已遮盖]",
@@ -34,21 +36,53 @@ def clean(s):
         r"\1[已遮盖]",
         s,
     )
+    return s.replace("\0", "")
+
+
+def clean(s):
+    s = redact(s)
     return s[:3000] + ("…" if len(s) > 3000 else "")
 
 
 class Reader:
     def __init__(self, home=DEFAULT_HOME):
-        self.home = Path(home).expanduser().resolve()
+        home = Path(home).expanduser().absolute()
+        if any(
+            p.is_symlink()
+            and not (
+                str(p) in ("/tmp", "/var") and p.resolve() == Path("/private" + str(p))
+            )
+            for p in (home, *home.parents)
+        ):
+            raise Problem("unsafe_path")
+        self.home = home.resolve()
         self.db = self.home / "messages.sqlite3"
+        self.check_paths()
+
+    def check_paths(self):
+        if self.home.is_symlink() or any(
+            (self.home / name).is_symlink()
+            for name in (
+                "settings.json",
+                "sync.lock",
+                "status.json",
+                "use-token",
+                "messages.sqlite3",
+                "messages.sqlite3-wal",
+                "messages.sqlite3-shm",
+            )
+        ):
+            raise Problem("unsafe_path")
 
     def connect(self):
+        self.check_paths()
         db = sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True, timeout=8)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=on")
         return db
 
     def status(self):
+        self.check_paths()
         paused = (self.home / "paused").exists()
         status_path = self.home / "status.json"
         obj = (
@@ -107,7 +141,6 @@ class Reader:
         where = ["c.active", "NOT m.deleted", "m.kind!='system'"]
         params = []
         for value, expr in [
-            (keyword, "instr(lower(m.text),lower(?))"),
             (chat, "instr(lower(c.name||c.id),lower(?))"),
             (sender, 'instr(lower(coalesce(p.name,"")||m.sender),lower(?))'),
             (message_id, "m.id=?"),
@@ -115,6 +148,11 @@ class Reader:
             if value:
                 where.append(expr)
                 params.append(value)
+        if keyword:
+            where.append("""(instr(lower(m.text),lower(?)) OR (m.kind='merge_forward'
+                AND EXISTS (SELECT 1 FROM quotes q WHERE q.wrapper=m.id
+                    AND instr(lower(q.text),lower(?)))))""")
+            params.extend((keyword, keyword))
         if start:
             where.append("m.ts>=?")
             params.append(ms(start))
@@ -147,7 +185,7 @@ class Reader:
                     item["sender"] = (
                         "应用" if r["sender_id"].startswith("cli_") else "未知"
                     )
-                if message_id and r["kind"] == "merge_forward":
+                if (message_id or keyword) and r["kind"] == "merge_forward":
                     item["forwarded_quotes"] = [
                         {
                             "sender": x["name"] or x["sender"],
@@ -156,8 +194,8 @@ class Reader:
                             "text": clean(x["text"]),
                         }
                         for x in db.execute(
-                            "SELECT q.*,p.name FROM quotes q LEFT JOIN people p ON p.id=q.sender WHERE q.wrapper=? ORDER BY q.ts LIMIT 100",
-                            (r["id"],),
+                            "SELECT q.*,p.name FROM quotes q LEFT JOIN people p ON p.id=q.sender WHERE q.wrapper=? ORDER BY instr(lower(q.text),lower(?))>0 DESC,q.ts LIMIT 100",
+                            (r["id"], keyword),
                         )
                     ]
                 results.append(item)

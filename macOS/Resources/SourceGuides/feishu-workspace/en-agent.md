@@ -30,6 +30,14 @@ Machine-actionable setup, LiveMCP contract & error recovery for feishu-workspace
 
 4. **Verify receipt & snapshot**: Confirm `receipt.json` timestamp and record count (or valid on-demand connection), verify no `failure` file exists, and spot-check **Recent local records** for properly masked entries.
 
+## Document and meeting scope
+
+- The default OpenAPI selection is `calendar,docs,tasks`. Drive listings include readable Docx text. To select specific records, use `docx=ID,wiki=NODE,minutes=TOKEN,vc=MEETING_ID`. Replace the values with case-sensitive identifiers and keep only the entries you want. Wiki nodes must point to Docx. Append `,images` to read up to six embedded images from the first 100 blocks of selected documents per sync.
+- Minutes includes summaries, action items and transcripts. VC includes the topic, time and accessible notes and transcript documents. Grant the corresponding read permissions. Limited access or a request cap can yield partial results. Long text is split into searchable sections up to about 360,000 characters per item.
+- JSON/JSONL imports accept `docs`, `wiki`, `minutes` and `meetings` arrays with inline `raw_content`, `summary` or `transcript`. Include transcript text in the export. Paths and download links in these records are never opened.
+- Select an M4A, OGG, WAV, MP3, MP4 or MOV recording directly. For folder imports, name recordings with a `minutes-` or `vc-` prefix. Up to six recordings of at most 16 MiB each are analyzed locally. Video frames and up to two minutes of speech are sampled. If speech models are unavailable, file details and readable frame text remain. Missing dates fall back to the export file modification time.
+- Enable `feishu-workspace` separately in the privacy filter to review the final text with the paired local program before saving the snapshot.
+
 ## LiveMCP Tools & Safety Contract
 
 - **LiveMCP status & gates**: Snapshot-only connector (no remote LiveMCP write tools registered). Data syncs strictly read-only into local `snapshot.sqlite3` for Oddot Memory search with zero remote writes or financial actions.

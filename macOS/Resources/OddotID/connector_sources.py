@@ -10080,7 +10080,7 @@ def _bind_cs_adapter(fn):
 # Pure Python 3.12 closure factories (zero exec(), zero circular imports).
 # Bundled modules: 11
 
-# --- Staged Adapter: batch_a1_personal_office.py (sha256:b1f24c74ccf7d253) ---
+# --- Staged Adapter: batch_a1_personal_office.py (sha256:08f4f57c4ab760c4) ---
 def _load_batch_a1_personal_office():
     """Staged Batch A1 personal & office Oddot adapters (pure Python 3.12 stdlib only).
 
@@ -10228,8 +10228,8 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
             "id": "feishu-workspace",
             "zh": "飞书日历文档与任务",
             "en": "Feishu Workspace",
-            "scope_zh": "官方 OpenAPI 或 lark-cli 本地导出只读同步日程、文档与任务",
-            "scope_en": "Read-only calendar, docs and tasks via OpenAPI or lark-cli export",
+            "scope_zh": "通过只读 OpenAPI 或本地导出同步日程、任务、文档正文、妙记和视频会议记录",
+            "scope_en": "Read-only calendar, tasks, Docx, Wiki, Minutes and video meeting records",
             "source_type": "hybrid_api_local",
             "requires_secret": False,
             "optional_secret": True,
@@ -10245,7 +10245,7 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
                 "auth_mode": "bearerHeader",
                 "read_actions": [],
                 "write_risk": "mutating",
-                "note": "Strictly read-only sync for Calendar, Drive/Docs metadata and Tasks; complements built-in IM feishu connector.",
+                "note": "Strictly read-only sync for Calendar, Drive, Docx, Wiki, Minutes, VC and Tasks; complements built-in IM feishu connector.",
             },
             "upstream_refs": [
                 "https://open.feishu.cn/document/server-docs/calendar-v4/calendar/list",
@@ -10257,7 +10257,7 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
                 "sample-feishu-workspace.jsonl",
             ],
             "summary_notes": (
-                "Extends built-in IM feishu with Calendar (tenant+event_id dedup), Docs metadata/excerpts, and Tasks "
+                "Extends built-in IM feishu with Calendar (tenant+event_id dedup), Docx/Wiki bodies, Minutes, VC and Tasks "
                 "via official lark-cli local exports or strictly read-only OpenAPI GET endpoints."
             ),
         },
@@ -12250,46 +12250,113 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
         return _entry(cs, key, stamp, f"飞书日程 · {summary or eid}", "\n".join(body_lines))
 
 
-    def _feishu_build_doc_entry(cs, doc, tenant, now_iso):
-        token_id = str(
-            doc.get("token")
-            or doc.get("doc_token")
-            or doc.get("file_token")
-            or doc.get("obj_token")
-            or doc.get("node_token")
-            or doc.get("id")
-            or ""
-        ).strip()
-        title = str(doc.get("name") or doc.get("title") or "").strip()
-        if not token_id and not title:
-            return None
-        if not token_id:
-            token_id = hashlib.sha256(f"{tenant}:{title}".encode("utf-8")).hexdigest()[:16]
+    def _feishu_clean(text):
+        # Redact before segmentation, including secrets straddling a chunk boundary.
+        def clean_link(match):
+            try:
+                return _scrub_url_secrets(match[0])
+            except ValueError:
+                return ""
 
-        tenant_eff = str(doc.get("tenant_key") or doc.get("tenant_id") or tenant or "default").strip() or "default"
-        tenant_safe = re.sub(r"[^A-Za-z0-9._-]+", "_", tenant_eff)[:48]
-        tok_safe = re.sub(r"[^A-Za-z0-9._-]+", "_", token_id)[:80]
-        key = f"feishu-workspace:doc:{tenant_safe}:{tok_safe}"
-
-        stamp = _safe_stamp(
-            cs,
-            doc.get("modified_time") or doc.get("updated_at") or doc.get("update_time") or doc.get("created_time"),
-            now_iso,
+        text = re.sub(r"(?i)https?://[^\s]+", clean_link, text.replace("\0", ""))
+        return re.sub(
+            r"(?i)(?:bearer\s+|(?:password|api[_ -]?key|token|secret|密码|口令|验证码|密钥)\s*[\"']*\s*[=:：]\s*[\"']*"
+            r"|sk-|ghp_|github_pat_|xox[baprs]-|AKIA)[^\s，,。;]{4,}",
+            "[已遮盖]", text,
         )
-        doc_type = str(doc.get("type") or doc.get("file_type") or doc.get("obj_type") or "doc").strip()
-        doc_url = _scrub_url_secrets(doc.get("url") or doc.get("web_url") or "")
-        owner = str(doc.get("owner") or doc.get("owner_name") or doc.get("owner_id") or "").strip()
-        excerpt = str(doc.get("excerpt") or doc.get("summary") or doc.get("content") or "").strip()
 
-        body_lines = [f"类型：{doc_type}", f"租户：{tenant_eff}"]
-        if owner:
-            body_lines.append(f"所有者：{owner}")
-        if doc_url:
-            body_lines.append(f"链接：{doc_url}")
-        if excerpt:
-            body_lines.append(excerpt[:8000])
 
-        return _entry(cs, key, stamp, f"飞书文档 · {title or token_id}", "\n".join(body_lines))
+    def _feishu_text(value, depth=0):
+        if isinstance(value, str):
+            return value.strip()
+        if depth > 5:
+            return ""
+        if isinstance(value, dict):
+            value = [value.get(k) for k in (
+                "speaker", "speaker_name", "title", "text", "content", "summary_content", "paragraphs", "sentences", "segments",
+            )]
+        if isinstance(value, list):
+            return "\n".join(filter(None, (_feishu_text(v, depth + 1) for v in value)))
+        return ""
+
+
+    def _feishu_sections(record):
+        extra = record.get("artifacts")
+        if isinstance(extra, dict):
+            record = {**record, **extra}
+        seen = set()
+        for label, keys in (
+            ("纪要", ("summary", "minutes_summary", "notes", "meeting_notes")),
+            ("章节", ("minute_chapters", "chapters")),
+            ("待办", ("minute_todos", "todos", "action_items")),
+            ("逐字稿", ("transcript", "transcripts", "verbatim", "sentences", "segments")),
+            ("正文", ("raw_content", "content", "text", "body", "excerpt")),
+        ):
+            for key in keys:
+                text = _feishu_text(record.get(key))
+                if text and text not in seen:
+                    seen.add(text)
+                    yield label + "\n" + text
+
+
+    def _feishu_content_rows(cs, rec, tenant, now_iso, kind):
+        if rec.get("deleted") or rec.get("is_deleted") or rec.get("private") is True:
+            return []
+        tenant = str(rec.get("tenant_key") or rec.get("tenant_id") or tenant or "default").strip()
+        token_keys = {
+            "minutes": ("minute_token", "minutes_token", "token", "id"),
+            "vc": ("meeting_id", "id"),
+            "doc": ("token", "doc_token", "document_id", "file_token", "node_token", "obj_token", "id"),
+        }
+        ident = next((str(rec[k]).strip() for k in token_keys[kind] if rec.get(k)), "")
+        title = _feishu_text(rec.get("name") or rec.get("title") or rec.get("topic") or "")
+        sections = list(_feishu_sections(rec))
+        if not ident and not title and not sections:
+            return []
+        if not ident:
+            ident = hashlib.sha256((title or sections[0]).encode()).hexdigest()[:24]
+
+        def component(value):
+            if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", value):
+                return value
+            return hashlib.sha256(value.encode()).hexdigest()[:32]
+
+        key = f"feishu-workspace:{kind}:{component(tenant)}:{component(ident)}"
+        stamp = _safe_stamp(cs, _feishu_time_value(
+            rec.get("modified_time") or rec.get("obj_edit_time") or rec.get("updated_at") or rec.get("update_time")
+            or rec.get("start_time") or rec.get("create_time") or rec.get("created_time")
+        ), now_iso)
+        label = {"doc": "飞书文档", "vc": "飞书视频会议", "minutes": "飞书妙记"}[kind]
+        heading = _feishu_clean(f"{label} · {title}" if title else label)[:180]
+        meta = []
+        if kind == "doc":
+            meta.append("类型：" + str(rec.get("obj_type") or rec.get("type") or rec.get("file_type") or "doc"))
+            owner = _feishu_text(rec.get("owner") or rec.get("owner_name"))
+            if owner:
+                meta.append("所有者：" + owner)
+            link = _feishu_clean(_feishu_text(rec.get("url") or rec.get("web_url")))
+            if link:
+                meta.append("链接：" + link)
+        else:
+            for field, name in (("start_time", "开始"), ("end_time", "结束"), ("duration", "时长（毫秒）"),
+                                ("recording_duration", "录制时长（秒）"), ("status", "状态")):
+                value = rec.get(field)
+                if isinstance(value, (str, int)) and str(value):
+                    meta.append(f"{name}：{value}")
+        text = _feishu_clean("\n".join(meta + sections)) or label
+        # DreamInputs retains 1,600 characters per evidence item. Keep stable ids
+        # (including the existing first-row id) and some overlap for phrase search.
+        if len(text) > 360_000:
+            text = text[:360_000] + "\n[内容已截断]"
+        rows = []
+        for start in range(0, len(text), 1440):
+            part = len(rows) + 1
+            suffix = f":part:{part}" if part > 1 else ""
+            name = heading + (f" · {part}" if part > 1 else "")
+            rows.append(_entry(cs, key + suffix, stamp, name, text[start:start + 1500]))
+            if start + 1500 >= len(text):
+                break
+        return rows
 
 
     def _feishu_build_task_entry(cs, task, tenant, now_iso):
@@ -12332,92 +12399,182 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
 
 
     def _feishu_classify_local_record(rec):
-        kind = str(rec.get("kind") or rec.get("record_type") or rec.get("resource_type") or "").strip().lower()
-        if kind in ("calendar", "event", "calendar_event", "schedule"):
+        kind = str(rec.get("kind") or rec.get("record_type") or rec.get("resource_type") or rec.get("type") or "").lower()
+        if kind in ("vc", "meeting", "video_conference", "vc_meeting") or "meeting_id" in rec:
+            return "vc"
+        if kind in ("minutes", "minute", "transcript") or "minute_token" in rec or "minutes_token" in rec:
+            return "minutes"
+        if kind in ("calendar", "event", "calendar_event", "schedule") or "event_id" in rec or "calendar_id" in rec:
             return "calendar"
-        if kind in ("doc", "docs", "drive", "file", "wiki", "docx", "sheet", "bitable"):
-            return "doc"
-        if kind in ("task", "tasks", "todo"):
+        if kind in ("task", "tasks", "todo") or "guid" in rec or "task_guid" in rec:
             return "task"
-        if "event_id" in rec or "start_time" in rec or "calendar_id" in rec:
+        if kind in ("doc", "docs", "drive", "file", "wiki", "docx", "sheet", "bitable", "raw_content",
+                    "mindnote", "slides", "folder") or any(k in rec for k in (
+                        "doc_token", "document_id", "file_token", "obj_token", "node_token", "file_type", "obj_type",
+                        "raw_content", "content",
+                    )):
+            return "doc"
+        if "start_time" in rec:
             return "calendar"
-        if "guid" in rec or "task_guid" in rec or "completed_at" in rec or "due" in rec:
-            return "task"
-        if any(k in rec for k in ("doc_token", "file_token", "obj_token", "node_token", "file_type", "obj_type")):
-            return "doc"
-        t = str(rec.get("type") or "").lower()
-        if t in ("docx", "doc", "sheet", "bitable", "mindnote", "slides", "file", "wiki", "folder"):
-            return "doc"
         return "doc" if "url" in rec and "name" in rec else "task"
 
 
+    def _feishu_records(value, tenant="default", depth=0):
+        """Accept official JSON envelopes, grouped exports and individual JSONL rows."""
+        if depth > 5:
+            return
+        if isinstance(value, list):
+            for rec in value:
+                yield from _feishu_records(rec, tenant, depth + 1)
+            return
+        if not isinstance(value, dict) or value.get("_type") == "header":
+            return
+        tenant = value.get("tenant_key") or value.get("tenant_id") or tenant
+        if isinstance(value.get("data"), dict):
+            value = {**value, **value["data"]}
+        for key, kind in (("minute", "minutes"), ("meeting", "vc"), ("node", "doc"), ("document", "doc")):
+            if isinstance(value.get(key), dict):
+                yield kind, {**value, **value[key]}, tenant
+                return
+        if value.get("kind") or any(k in value for k in ("minute_token", "meeting_id", "document_id", "event_id")):
+            yield _feishu_classify_local_record(value), value, tenant
+            return
+        grouped = False
+        for kind, keys in (
+            ("calendar", ("calendar", "events", "calendar_events")),
+            ("doc", ("docs", "files", "drive", "wiki", "documents")),
+            ("minutes", ("minutes",)),
+            ("vc", ("vc", "meetings")),
+            ("task", ("tasks", "todos")),
+        ):
+            for key in keys:
+                if isinstance(value.get(key), list):
+                    grouped = True
+                    for rec in value[key]:
+                        if isinstance(rec, dict):
+                            yield kind, rec, tenant
+        if grouped:
+            return
+        for key in ("records", "items"):
+            if isinstance(value.get(key), list):
+                yield from _feishu_records(value[key], tenant, depth + 1)
+                return
+        yield _feishu_classify_local_record(value), value, tenant
+
+
+    def _feishu_local_bytes(cs, f, limit):
+        import os
+        import stat
+
+        # Do not follow a symlink in any user-selected component. Open relative
+        # to pinned directories so a subsequent rename cannot redirect the read.
+        path = f.absolute()
+        if path.parts[1] in ("tmp", "var") and Path("/" + path.parts[1]).resolve() == Path("/private", path.parts[1]):
+            path = Path("/private", *path.parts[1:])
+        fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for name in path.parts[1:-1]:
+                if name == "..":
+                    _raise(cs, "scope")
+                child = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            with os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                    _raise(cs, "size")
+                raw = stream.read(limit + 1)
+                if len(raw) > limit:
+                    _raise(cs, "size")
+        except OSError:
+            _raise(cs, "scope")
+        finally:
+            os.close(fd)
+        return raw, str(info.st_mtime)
+
+
+    def _feishu_media(raw, kind):
+        # Available in the desktop bundle. Standalone imports can still use the
+        # metadata, captions, official transcript and meeting artifacts.
+        import subprocess
+        try:
+            from oddot_connectors.feishu.content import extract
+            return extract(raw, kind, "")
+        except (ImportError, OSError, ValueError, subprocess.SubprocessError):
+            return ""
+
+
+    _FEISHU_MEDIA = (".m4a", ".ogg", ".wav", ".mp3", ".mp4", ".mov")
+
+
     def _parse_feishu_local(cs, scope):
-        files = _collect_local_files(cs, scope, (".json", ".jsonl", ".ndjson"))
-        now_iso = _now_iso()
-        rows_by_key = {}
-
-        def _ingest_entry(ent):
-            if ent is not None:
-                rows_by_key[ent[0]] = ent
-
-        for f in files:
-            loaded = _load_json_or_jsonl(cs, f)
-            if isinstance(loaded, dict):
-                tenant = str(loaded.get("tenant_key") or loaded.get("tenant_id") or "default").strip() or "default"
-                handled_structured = False
-                for ck in ("calendar", "events", "calendar_events"):
-                    if isinstance(loaded.get(ck), list):
-                        handled_structured = True
-                        for ev in loaded[ck]:
-                            if isinstance(ev, dict):
-                                _ingest_entry(_feishu_build_calendar_entry(cs, ev, tenant, now_iso))
-                for dk in ("docs", "files", "drive", "wiki"):
-                    if isinstance(loaded.get(dk), list):
-                        handled_structured = True
-                        for doc in loaded[dk]:
-                            if isinstance(doc, dict):
-                                _ingest_entry(_feishu_build_doc_entry(cs, doc, tenant, now_iso))
-                for tk in ("tasks", "todos"):
-                    if isinstance(loaded.get(tk), list):
-                        handled_structured = True
-                        for task in loaded[tk]:
-                            if isinstance(task, dict):
-                                _ingest_entry(_feishu_build_task_entry(cs, task, tenant, now_iso))
-                if not handled_structured:
-                    if isinstance(loaded.get("records"), list):
-                        items = [x for x in loaded["records"] if isinstance(x, dict)]
-                    elif isinstance(loaded.get("items"), list):
-                        items = [x for x in loaded["items"] if isinstance(x, dict)]
-                    else:
-                        items = [loaded]
-                    for rec in items:
-                        cat = _feishu_classify_local_record(rec)
-                        if cat == "calendar":
-                            _ingest_entry(_feishu_build_calendar_entry(cs, rec, tenant, now_iso))
-                        elif cat == "task":
-                            _ingest_entry(_feishu_build_task_entry(cs, rec, tenant, now_iso))
-                        else:
-                            _ingest_entry(_feishu_build_doc_entry(cs, rec, tenant, now_iso))
-            elif isinstance(loaded, list):
-                for rec in loaded:
-                    if not isinstance(rec, dict):
-                        continue
-                    tenant = str(rec.get("tenant_key") or rec.get("tenant_id") or "default").strip() or "default"
-                    cat = _feishu_classify_local_record(rec)
-                    if cat == "calendar":
-                        _ingest_entry(_feishu_build_calendar_entry(cs, rec, tenant, now_iso))
-                    elif cat == "task":
-                        _ingest_entry(_feishu_build_task_entry(cs, rec, tenant, now_iso))
-                    else:
-                        _ingest_entry(_feishu_build_doc_entry(cs, rec, tenant, now_iso))
-
-        rows = list(rows_by_key.values())
-        if not rows:
+        folder = Path(scope).expanduser().is_dir()
+        files = _collect_local_files(cs, scope, (".json", ".jsonl", ".ndjson") + _FEISHU_MEDIA)
+        groups = {}
+        remaining = 6
+        deadline = time.monotonic() + 100
+        count = 0
+        for path in files:
+            suffix = path.suffix.lower()
+            if suffix in _FEISHU_MEDIA:
+                # Never open a path taken from the JSON. In directory mode only
+                # explicitly named meeting exports are eligible, not arbitrary media.
+                if folder and not path.stem.lower().startswith(("minutes-", "vc-")):
+                    continue
+                raw, fallback = _feishu_local_bytes(cs, path, 16 << 20)
+                kind = "video" if suffix in (".mp4", ".mov") else "audio"
+                rendered = ""
+                if remaining and time.monotonic() < deadline:
+                    remaining -= 1
+                    rendered = _feishu_media(raw, kind)
+                rec = {"id": hashlib.sha256(raw).hexdigest(), "title": path.name,
+                       "content": rendered or "[仅录制信息]"}
+                entries = _feishu_content_rows(cs, rec, "local", fallback, "vc" if kind == "video" else "minutes")
+                groups[entries[0][0]] = entries
+                count += len(entries)
+                if count > 5000:
+                    _raise(cs, "size")
+                continue
+            raw, fallback = _feishu_local_bytes(cs, path, MAX_LOCAL_FILE_BYTES)
+            text = _decode_text_bytes(cs, raw)
+            try:
+                if path.suffix.lower() == ".json":
+                    loaded = json.loads(text)
+                else:
+                    loaded = [json.loads(line) for line in text.splitlines() if line.strip()]
+                    if not all(isinstance(row, dict) for row in loaded):
+                        _raise(cs, "format")
+            except (ValueError, RecursionError):
+                _raise(cs, "format")
+            for kind, rec, tenant in _feishu_records(loaded):
+                if kind == "calendar":
+                    entries = [_feishu_build_calendar_entry(cs, rec, tenant, fallback)]
+                elif kind == "task":
+                    entries = [_feishu_build_task_entry(cs, rec, tenant, fallback)]
+                else:
+                    entries = _feishu_content_rows(cs, rec, tenant, fallback, kind)
+                if entries and entries[0]:
+                    key = entries[0][0]
+                    count += len(entries) - len(groups.get(key, ()))
+                    groups[key] = entries
+                if count > 5000:
+                    _raise(cs, "size")
+        if not groups:
             _raise(cs, "empty")
-        return rows[:5000]
+        return _feishu_flatten(cs, groups)
 
 
-    def _feishu_api_get(cs, path, headers, params=None, *, api_base=FEISHU_API_BASE, transport_raw=None, allow_scope_skip=False):
+    def _feishu_flatten(cs, groups):
+        rows = []
+        for entries in groups.values():
+            if len(rows) + len(entries) > 5000:
+                _raise(cs, "size")
+            for key, stamp, mine, title, body in entries:
+                rows.append((key, stamp, mine, _feishu_clean(title), _feishu_clean(body)))
+        return rows
+
+
+    def _feishu_api_get(cs, path, headers, params=None, *, api_base=FEISHU_API_BASE, transport_raw=None, allow_scope_skip=False, transcript=False, image=False):
         uri = api_base + path
         if params:
             uri = uri + "?" + url.urlencode({k: v for k, v in params.items() if v is not None and v != ""})
@@ -12437,9 +12594,16 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
             _raise(cs, "auth")
         if status == 429:
             _raise(cs, "rate")
-        if status >= 400:
+        if not 200 <= status < 300:
             _raise(cs, "api")
         raw = _maybe_gunzip(cs, raw, resp_headers)
+        if image and not raw.lstrip().startswith(b"{"):
+            return {"text": _feishu_media(raw, "image")}
+        if transcript and not raw.lstrip().startswith(b"{"):
+            try:
+                return {"transcript": raw.decode("utf-8-sig")}
+            except UnicodeDecodeError:
+                _raise(cs, "format")
         try:
             payload = json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError:
@@ -12513,9 +12677,17 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
             "docs": "docs",
             "drive": "docs",
             "files": "docs",
+            "images": "images",
             "all": "all",
         }
-        for tok in re.split(r"[\s,，;；]+", s.lower()):
+        for selector in re.split(r"[\s,，;；]+", s):
+            tok = selector.lower()
+            if "=" in selector:
+                name, ident = selector.split("=", 1)
+                if name.lower() not in ("docx", "wiki", "minutes", "vc") or len(modules) >= 12:
+                    _raise(cs, "scope")
+                modules.add(name.lower() + "=" + _feishu_id(cs, ident))
+                continue
             if not tok:
                 continue
             if tok in ("lark", "larksuite", "open.larksuite.com"):
@@ -12526,14 +12698,138 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
                 modules.add(aliases[tok])
             else:
                 _raise(cs, "scope")
+        if "images" in modules and not any(m == "docs" or m.startswith(("wiki=", "docx=")) for m in modules):
+            _raise(cs, "scope")
         return tenant, modules or {"calendar", "tasks", "docs"}
 
 
-    def feishu_workspace_sync(cs, token, scope="", *, transport_raw=None):
-        """Sync Feishu Calendar, Docs and Tasks via Mode 1 (lark-cli local JSON/JSONL) or Mode 2 (read-only OpenAPI)."""
+    def _feishu_id(cs, value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+            _raise(cs, "scope")
+        return value
+
+
+    def _feishu_read_content(cs, get, kind, ident, metadata, skipped, *, images=False):
+        """Follow only typed, selected API resources. Never dereference a returned URL."""
+        ident = _feishu_id(cs, ident)
+
+        def optional(path, params=None, *, transcript=False, image=False):
+            try:
+                return get(path, params, transcript=transcript, image=image)
+            except _FeishuScopeDenied:
+                skipped.add("transcript" if transcript else kind + " content")
+            except _failure_cls(cs) as exc:
+                if str(exc) not in ("api", "size", "format", "scope"):
+                    raise
+                skipped.add(kind + " content")
+            return {}
+
+        def raw(token):
+            if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", token):
+                return ""
+            path = f"/docx/v1/documents/{token}"
+            text = _feishu_text(optional(path + "/raw_content").get("content"))
+            if not images:
+                return text
+            blocks = optional(path + "/blocks", {"page_size": 100})
+            if blocks.get("has_more"):
+                skipped.add("images")
+            for block in blocks.get("items") or []:
+                img = block.get("image") if isinstance(block, dict) else None
+                if not isinstance(img, dict):
+                    continue
+                key = img.get("token")
+                description = _feishu_text(img.get("caption"))
+                if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key):
+                    output = optional(f"/drive/v1/medias/{key}/download", image=True)
+                    description += " " + _feishu_text(output.get("text"))
+                if description.strip():
+                    text += "\n[配图] " + description.strip()
+            return text
+
+        if kind == "minutes":
+            path = f"/minutes/v1/minutes/{ident}"
+            minute = get(path).get("minute")
+            if not isinstance(minute, dict) or minute.get("token", ident) != ident:
+                _raise(cs, "format")
+            artifacts = optional(path + "/artifacts")
+            if not artifacts.get("transcript"):
+                artifacts.update(optional(path + "/transcript", {
+                    "file_format": "txt", "need_speaker": "true", "need_timestamp": "true",
+                }, transcript=True))
+            return "minutes", {**minute, "minute_token": ident, "artifacts": artifacts}
+        if kind == "vc":
+            path = f"/vc/v1/meetings/{ident}"
+            meeting = get(path).get("meeting")
+            if not isinstance(meeting, dict) or str(meeting.get("id", ident)) != ident:
+                _raise(cs, "format")
+            result = {**meeting, "meeting_id": ident}
+            artifacts = optional(path, {"query_mode": 1}).get("related_artifacts")
+            if isinstance(artifacts, dict):
+                for field, key in (("note_doc_token", "meeting_notes"), ("verbatim_doc_token", "verbatim")):
+                    if artifacts.get(field):
+                        result[key] = raw(artifacts[field])
+            if not result.get("verbatim"):
+                recording = optional(path + "/recording").get("recording")
+                if isinstance(recording, dict) and str(recording.get("meeting_id", ident)) == ident:
+                    result["recording_duration"] = recording.get("duration")
+                    # A recording may link to Minutes instead of a transcript Docx.
+                    # Never pass the credential to a URL supplied by a meeting.
+                    match = re.fullmatch(
+                        r"https://[a-zA-Z0-9-]+\.(?:feishu\.cn|larksuite\.com)/minutes/([A-Za-z0-9_-]{1,128})(?:[?#].*)?",
+                        str(recording.get("url") or ""),
+                    )
+                    if match:
+                        result["artifacts"] = optional(f"/minutes/v1/minutes/{match[1]}/artifacts")
+            return "vc", result
+        if kind == "wiki":
+            node = get("/wiki/v2/spaces/get_node", {"token": ident}).get("node")
+            if not isinstance(node, dict) or node.get("node_token", ident) != ident:
+                _raise(cs, "format")
+            doc = {**metadata, **node, "node_token": ident}
+            if node.get("obj_type") == "docx":
+                doc["raw_content"] = raw(node.get("obj_token"))
+            return "doc", doc
+        if not metadata:
+            metadata = get(f"/docx/v1/documents/{ident}").get("document")
+            if not isinstance(metadata, dict) or metadata.get("document_id", ident) != ident:
+                _raise(cs, "format")
+        return "doc", {**metadata, "document_id": ident, "type": "docx", "raw_content": raw(ident)}
+
+
+    def _feishu_reuse_times(cs, rows, observed, snapshot):
+        """Docx metadata may omit the edit time. Replaying it must not create a new DreamStamp."""
+        import sqlite3
+        from contextlib import closing
+
+        fallback = _millis(cs, observed)
+        if not snapshot or not any(row[1] == fallback for row in rows):
+            return
+        path = Path(snapshot).absolute()
+        if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+            return
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=1)) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                for i, (key, ts, mine, title, body) in enumerate(rows):
+                    if ts != fallback:
+                        continue
+                    prior = db.execute(
+                        "SELECT ts FROM events WHERE id=? AND title=? AND body=? AND mine IS ?",
+                        (key, title, body, mine),
+                    ).fetchone()
+                    if prior and isinstance(prior[0], int):
+                        rows[i] = (key, prior[0], mine, title, body)
+        except sqlite3.Error:
+            # A missing/corrupt previous snapshot cannot supply a trusted date.
+            return
+
+
+    def feishu_workspace_sync(cs, token, scope="", *, transport_raw=None, prior_snapshot=None):
+        """Read a local export or selected Feishu Workspace resources using GET only."""
         scope_str = str(scope or "").strip()
         _reject_non_http_url_scheme(cs, scope_str)
-        if _looks_like_local_path(scope_str, (".json", ".jsonl", ".ndjson")):
+        if _looks_like_local_path(scope_str, (".json", ".jsonl", ".ndjson") + _FEISHU_MEDIA):
             return _parse_feishu_local(cs, scope_str)
 
         tenant, modules = _parse_feishu_api_scope(cs, scope_str)
@@ -12633,6 +12929,40 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
             except _FeishuScopeDenied:
                 skipped_modules.append("tasks")
 
+        details = {}
+        partial = set()
+        budget = 48
+        image_budget = 6
+        deadline = time.monotonic() + 100
+
+        def get_detail(path, params=None, *, transcript=False, image=False):
+            nonlocal budget, image_budget
+            if image:
+                if image_budget <= 0:
+                    _raise(cs, "size")
+                image_budget -= 1
+            if budget <= 0 or time.monotonic() >= deadline:
+                _raise(cs, "size")
+            budget -= 1
+            return _feishu_api_get(
+                cs, path, headers, params, api_base=api_base, transport_raw=transport_raw,
+                allow_scope_skip=True, transcript=transcript, image=image,
+            )
+
+        # Process explicitly requested objects before the bounded Drive listing.
+        for selector in sorted(m for m in modules if "=" in m):
+            kind, ident = selector.split("=", 1)
+            try:
+                category, record = _feishu_read_content(
+                    cs, get_detail, kind, ident, {}, partial, images="images" in modules and kind in ("docx", "wiki")
+                )
+                entries = _feishu_content_rows(cs, record, tenant, now_iso, category)
+                if entries:
+                    details[entries[0][0]] = entries
+                succeeded_modules.append(kind)
+            except _FeishuScopeDenied:
+                skipped_modules.append(kind)
+
         if "docs" in modules:
             try:
                 page_token = None
@@ -12651,9 +12981,22 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
                         for doc in file_items:
                             if not isinstance(doc, dict):
                                 continue
-                            ent = _feishu_build_doc_entry(cs, doc, tenant, now_iso)
-                            if ent is not None:
-                                rows_by_key[ent[0]] = ent
+                            kind = doc.get("type")
+                            ident = doc.get("token")
+                            if f"{kind}={ident}" in modules:
+                                continue
+                            if kind in ("docx", "wiki") and ident and not doc.get("deleted") and not doc.get("private"):
+                                try:
+                                    _, doc = _feishu_read_content(cs, get_detail, kind, ident, doc, partial, images="images" in modules)
+                                except _FeishuScopeDenied:
+                                    partial.add("wiki")
+                                except _failure_cls(cs) as exc:
+                                    if str(exc) not in ("api", "scope", "size", "format"):
+                                        raise
+                                    partial.add("docs")
+                            entries = _feishu_content_rows(cs, doc, tenant, now_iso, "doc")
+                            if entries:
+                                details[entries[0][0]] = entries
                     page_token = drive_data.get("next_page_token") or drive_data.get("page_token")
                     if not drive_data.get("has_more") or not page_token:
                         break
@@ -12666,7 +13009,12 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
         if skipped_modules and not succeeded_modules:
             _raise(cs, "auth")
 
-        rows = list(rows_by_key.values())
+        if partial:
+            truncated_notes.append("部分正文不可用或超出本次读取上限（" + ", ".join(sorted(partial)) + "）。")
+        groups = {key: [entry] for key, entry in rows_by_key.items()}
+        groups.update(details)
+        rows = _feishu_flatten(cs, groups)
+        _feishu_reuse_times(cs, rows, now_iso, prior_snapshot)
         if truncated_notes:
             rows.append(
                 _entry(
@@ -12698,7 +13046,7 @@ Must import cleanly under ``python3.12 -I -S -B`` with zero third-party dependen
                     "feishu-workspace:ready",
                     now_iso,
                     "飞书工作台 · 只读同步完成（暂无条目）",
-                    f"已同步模块：{', '.join(sorted(modules))}（租户：{tenant}）",
+                    f"已同步模块：{', '.join(sorted(succeeded_modules))}（租户：{tenant}）",
                 )
             )
         return rows
@@ -42029,6 +42377,11 @@ def main():
     data=json.load(sys.stdin)
     kind=data["kind"]
     if kind not in SERVICES:raise Failure("source")
+    if kind == "feishu-workspace":
+        runtime = Path(__file__).resolve().parents[1] / "Connector/modules"
+        if not runtime.exists() and runtime.parents[1].parent.name == "macOS":
+            runtime = runtime.parents[3] / "connectors"
+        sys.path.insert(0, str(runtime))
     action = data.get("action")
     if action=="oauth":
         print(json.dumps(oauth_login(kind,data)))
@@ -42218,6 +42571,11 @@ def main():
         rows = webdav_drives_sync(data.get("scope", ""), data.get("secret", ""))
     elif kind == "finance-local":
         rows, mcp_tools = finance_local_sync(data.get("scope", ""), data.get("secret", ""))
+    elif kind == "feishu-workspace":
+        root = Path(data.get("filterRoot") or data["root"])
+        rows = feishu_workspace_sync(
+            data.get("secret", ""), data.get("scope", ""), prior_snapshot=root / kind / "snapshot.sqlite3"
+        )
     elif kind in _STAGED_SYNC_WITH_SECRET:
         rows, mcp_tools = _unpack_sync_result(
             _STAGED_SYNC_WITH_SECRET[kind](data.get("secret", ""), data.get("scope", ""))
@@ -42257,6 +42615,18 @@ def main():
         rows = state_grid_sync(data.get("scope", ""))
     elif kind=="apple-weather" and "rows" not in data:rows=weather_city(data.get("scope",""))
     else:rows=[entry(r["id"],r["time"],r["title"],r["body"]) for r in data["rows"]]
+    if kind == "feishu-workspace":
+        # The desktop writes into a disposable staging root. Privacy settings
+        # and decisions belong to the real account, never that temporary folder.
+        from oddot_connectors import filter_gate
+        try:
+            rows, _ = filter_gate.apply_filter(
+                root, kind, rows, record_type="event", record_id=lambda row: row[0],
+                revision=lambda row: row[1],
+                payload=lambda row: dict(zip(("id", "ts", "mine", "title", "body"), row)),
+            )
+        except filter_gate.FilterUnavailableError:
+            raise Failure("filter_unavailable") from None
     commit(Path(data["root"])/kind,rows,account=account,mcp_tools=mcp_tools)
     print(json.dumps({"count":len(rows),"updated":updated}))
 

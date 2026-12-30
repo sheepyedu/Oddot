@@ -440,5 +440,60 @@ enum DreamInputChecks {
         try fm.removeItem(at: file(history))
         try fm.createSymbolicLink(at: file(history), withDestinationURL: file(journal))
         try check(try messages(["codex"]).unavailable == ["codex"], "Reject a substituted file")
+
+        try cache("feishu/messages", """
+            ALTER TABLE chats ADD COLUMN mode;
+            UPDATE chats SET mode='p2p';
+            CREATE TABLE quotes(wrapper,ref,ts,sender,kind,text);
+            INSERT INTO chats VALUES('err','失效',1,'failure','p2p');
+            INSERT INTO messages VALUES
+                ('audio',\(ms),0,'a','them','audio',0,'语音转写'),
+                ('img',\(ms),0,'a','them','image',0,'截图识别'),
+                ('video',\(ms),0,'a','them','media',0,'视频关键帧'),
+                ('file',\(ms),0,'a','them','file',0,'附件内容'),
+                ('card',\(ms),0,'a','them','interactive',0,'卡片标题'),
+                ('fwd',\(ms),1,'a','me','merge_forward',0,'合并转发'),
+                ('hidden',\(ms),1,'b','me','merge_forward',0,'FORBIDDEN'),
+                ('failed',\(ms),1,'err','me','merge_forward',0,'FORBIDDEN'),
+                ('bad',\(ms),1,'a','them','merge_forward',0,'FORBIDDEN');
+            INSERT INTO quotes VALUES
+                ('fwd','ref',0,'them','text','引用原话'),
+                ('hidden','ref',0,'them','text','FORBIDDEN'),
+                ('failed','ref',0,'them','text','FORBIDDEN'),
+                ('bad','ref',0,'them','text','FORBIDDEN'),
+                ('fwd','c',0,'them','text','FORBIDDEN');
+            """)
+        let workspace = "feishu-workspace"
+        let fixtures = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ODDOT_PROJECT_ROOT"]!)
+        try fm.copyItem(at: fixtures.appendingPathComponent(workspace), to: folder.appendingPathComponent(workspace))
+        let feeds: Set<String> = ["feishu", workspace]
+        let tools = MemoryTools(root: folder, includePrivate: true, sources: feeds)
+        func search(_ source: String, _ query: String) throws -> String {
+            let result = tools.invoke(["name": "database_search", "arguments": ["source": source, "query": query]])
+            return String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self)
+        }
+        let evidence = try read(feeds)
+        for (source, terms) in [
+            ("feishu", ["语音转写", "截图识别", "视频关键帧", "附件内容", "卡片标题", "合并转发", "引用原话"]),
+            (workspace, ["文档尾段", "逐字稿尾段", "视频会议决议"]),
+        ] {
+            for term in terms {
+                let hits = evidence.rows.filter { $0.source == source && $0.text.contains(term) }
+                let result = try search(source, term)
+                try check(hits.count == 1 && result.contains(term) && result.contains(hits[0].ref), "Feishu evidence \(term)")
+                if term == "引用原话" {
+                    try check(hits[0].mine == nil && hits[0].directKey == nil, "Do not attribute quotes to sender")
+                }
+            }
+        }
+        try check(!evidence.rows.contains { $0.text.contains("FORBIDDEN") }, "Feishu visibility gates")
+        try check(try !search("feishu", "FORBIDDEN").contains("FORBIDDEN"), "Do not expose hidden quotes")
+        try cache("feishu/messages", "UPDATE messages SET deleted=1 WHERE id='fwd'")
+        try check(try !search("feishu", "引用原话").contains("引用原话"), "Recalled forward")
+        try fm.removeItem(at: file(workspace + "/receipt.json"))
+        let revokedWorkspace = try read([workspace])
+        try check(revokedWorkspace.unavailable.contains(workspace) && !revokedWorkspace.rows.contains { $0.source == workspace }
+            && !tools.allowedDatabases.contains(workspace), "Revoked workspace")
+        print("PASS Feishu media, cards, attributed quotes, Workspace document and meeting evidence")
     }
 }

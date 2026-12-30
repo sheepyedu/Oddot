@@ -358,6 +358,11 @@ struct DreamInputs {
     }
 
     private mutating func database(_ source: String, allowed: Set<String>) throws {
+        if source == "feishu-workspace" {
+            guard let workspace = ExtraSource.info(source), workspace.installed(root),
+                  workspace.receipt(root) != nil, (try? ConnectorTiming.load(root)[source]?.enabled) != false
+            else { throw MemoryTools.Issue.unavailable }
+        }
         if source == "wecom", FileManager.default.fileExists(atPath: root.appendingPathComponent("wecom/failure").path) {
             throw MemoryTools.Issue.unavailable
         }

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from .. import filter_gate
+from .content import Enrichment
 from .extra import supplement
 from .query import Reader
 from .transport import DEFAULT_HOME, OfficialCLI, Problem, Transport
@@ -38,45 +39,6 @@ def pages(get, path, **params):
             raise Problem("pagination")
         params["page_token"] = t
         seen.add(t)
-
-
-def plain(obj):
-    if isinstance(obj, str):
-        return obj
-    if isinstance(obj, list):
-        return "".join(map(plain, obj))
-    if not isinstance(obj, dict):
-        return ""
-    tag = obj.get("tag")
-    if tag == "at":
-        return "@" + str(obj.get("user_name") or obj.get("user_id", ""))
-    if tag in ["img", "media", "emotion"]:
-        return "[" + tag + "]"
-    if "text" in obj:
-        return plain(obj["text"]) + (" " + str(obj["href"]) if obj.get("href") else "")
-    if "content" in obj and isinstance(obj["content"], list):
-        return "\n".join(
-            filter(
-                None,
-                [plain(obj.get("title"))] + [plain(line) for line in obj["content"]],
-            )
-        )
-    return str(obj.get("file_name") or obj.get("title") or obj.get("summary") or "")
-
-
-def body(m):
-    if m.get("deleted"):
-        return ""
-    v = m.get("body", {}).get("content", "")
-    try:
-        d = json.loads(v)
-    except (TypeError, ValueError):
-        d = v
-    text = plain(d) or "[" + m["msg_type"] + "]"
-    for a in sorted(m.get("mentions") or [], key=lambda a: -len(a.get("key", ""))):
-        if a.get("key") and a.get("name"):
-            text = text.replace(a["key"], "@" + a["name"])
-    return text
 
 
 def init(db, uid):
@@ -136,7 +98,7 @@ def save(db, m, cid, uid):
             sender,
             int(sender == uid),
             m["msg_type"],
-            body(m),
+            m["body"],
             int(bool(m.get("deleted"))),
             m.get("parent_id") or m.get("root_id"),
             m.get("thread_id"),
@@ -167,8 +129,10 @@ class FeishuConnector(Reader):
 
     @contextlib.contextmanager
     def locked(self):
+        self.check_paths()
         self.home.mkdir(parents=True, mode=0o700, exist_ok=True)
-        with (self.home / "sync.lock").open("a") as lock:
+        fd = os.open(self.home / "sync.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, "a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -251,6 +215,7 @@ class FeishuConnector(Reader):
         app, uid, name = self.transport.identity()
         if not uid or uid != cfg["user"] or app != cfg["app"]:
             raise Problem("wrong_profile")
+        self.enrichment = Enrichment(self.transport)
         end = int(time.time())
         self.db.touch(mode=0o600, exist_ok=True)
         with contextlib.closing(sqlite3.connect(self.db, timeout=30)) as db:
@@ -321,7 +286,7 @@ class FeishuConnector(Reader):
                     )
             extra = supplement(
                 db, uid, end, full, self.transport.get, self.pages, self.save_batch,
-                body, Problem, self.home, gated,
+                self.enrichment.render, Problem, self.home, gated,
             )
             for cid, (_, errs) in zip(chats, result):
                 if (full or cid == audit_id) and not errs:
@@ -339,11 +304,13 @@ class FeishuConnector(Reader):
     def save_batch(self, db, rows, cid, uid):
         if any(m.get("chat_id") != cid for m in rows):
             raise Problem("chat_mismatch")
+        # The hook, gateway and SQLite all see the same final text. No raw
+        # attachment bytes or resource identifiers cross that boundary.
+        rows = [dict(m, body=self.enrichment.render(m, db)) for m in rows]
         kept, dropped = filter_gate.apply_filter(
             filter_gate.root_for(self.home), "feishu", rows, scope=uid, record_type="message",
             record_id=lambda m: m["message_id"],
             revision=lambda m: m.get("update_time") or m["create_time"],
-            payload=lambda m: {**m, "body": body(m)},
         )
         if dropped:
             # A withdrawn parent is no longer discovered by the thread poll.

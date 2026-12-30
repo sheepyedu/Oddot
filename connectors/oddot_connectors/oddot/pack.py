@@ -1,6 +1,7 @@
 """Build a relocatable Apple Silicon macOS app from the locked virtual environment."""
 
 import hashlib
+import platform
 import shutil
 import subprocess
 import sys
@@ -161,6 +162,16 @@ def stage(path):
                 continue
             (dest / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest / rel)
+        # Keep the on-device decoder outside the sync process. No compiler or
+        # downloaded models are required on the user's machine.
+        media = dest / "feishu/feishu-media"
+        subprocess.run(
+            ["/usr/bin/xcrun", "swiftc", "-parse-as-library", "-swift-version", "5",
+             "-target", platform.machine() + "-apple-macos26.0",
+             HERE.parent / "feishu/Media.swift", "-o", media],
+            check=True,
+        )
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", media], check=True)
         # Keep only the public ID for compatibility with an old registered receiver.
         from ..x.native import origin
 

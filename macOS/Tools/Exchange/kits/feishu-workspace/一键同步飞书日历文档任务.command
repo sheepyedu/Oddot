@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 
 # Oddot (奇异点) — Feishu Workspace (Calendar / Docs / Tasks) Export Helper
 # Uses official lark-cli (or validates an existing official export) into ~/Documents/Oddot-Imports/feishu-workspace/latest.jsonl
@@ -25,7 +26,7 @@ cat <<'BANNER'
 BANNER
 echo ""
 echo "说明 / Info:"
-echo "  - 与内置飞书消息连接器互补，本工具仅做日历、云文档与任务的只读导出。"
+echo "  - 与内置飞书消息连接器互补，本工具只读导出日历、云文档正文与任务，也可导入含知识库、妙记或视频会议记录的 JSON 文件。"
 echo "  - 严格使用官方 lark-cli 或官方导出 JSON/JSONL，绝不读取客户端私有库。"
 echo "  - 若导出失败或结果为空，会自动保留已有 latest.jsonl 不做覆盖。"
 echo "  - Output file: $OUT_FILE"
@@ -107,18 +108,29 @@ stage_existing_file() {
     pause_if_tty
     exit 1
   fi
-  local tmp_out="$OUT_FILE.tmp.$$"
+  local tmp_out
+  tmp_out="$(mktemp "$DEST_DIR/.export.XXXXXXXX")"
   local py_bin
   py_bin="$(find_python3 || true)"
   if [[ -n "$py_bin" ]]; then
-    if ! "$py_bin" - "$src" "$tmp_out" "$ext_lower" <<'PYEOF'
+    if ! "$py_bin" -I -B - "$src" "$tmp_out" "$ext_lower" <<'PYEOF'
 import json, pathlib, sys
 from datetime import datetime, timezone
 
 src = pathlib.Path(sys.argv[1])
 dst = pathlib.Path(sys.argv[2])
 ext = sys.argv[3]
-raw = src.read_bytes()
+import os, stat
+src = src.absolute()
+for parent in src.parents:
+    if parent.is_symlink() and not (str(parent) in ("/var", "/tmp") and parent.resolve() == Path("/private" + str(parent))):
+        raise SystemExit("拒绝软链接目录")
+with os.fdopen(os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        raise SystemExit("不是普通文件")
+    raw = stream.read((64 << 20) + 1)
+    if len(raw) > 64 << 20:
+        raise SystemExit("文件超过 64 MiB")
 text = None
 for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
     try:
@@ -145,7 +157,8 @@ else:
     elif isinstance(parsed, dict):
         tenant = str(parsed.get("tenant_key") or parsed.get("tenant_id") or "default")
         found = False
-        for kind, keys in (("calendar", ("calendar", "events")), ("doc", ("docs", "files", "drive")), ("task", ("tasks", "todos"))):
+        for kind, keys in (("calendar", ("calendar", "events")), ("doc", ("docs", "files", "drive", "wiki", "documents")),
+                           ("minutes", ("minutes",)), ("vc", ("meetings", "vc")), ("task", ("tasks", "todos"))):
             for k in keys:
                 if isinstance(parsed.get(k), list):
                     found = True
@@ -166,6 +179,8 @@ with dst.open("w", encoding="utf-8") as fh:
     fh.write(json.dumps(header, ensure_ascii=False) + "\n")
     for r in records:
         fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        if fh.tell() > 64 << 20:
+            raise SystemExit("文件超过 64 MiB")
 print(f"已标准化输出 {len(records)} 条飞书工作台记录。")
 PYEOF
     then
@@ -174,16 +189,9 @@ PYEOF
       exit 1
     fi
   else
-    if [[ ! -s "$src" ]]; then
-      echo "错误：所选文件为空，未覆盖原有 latest.jsonl。"
-      exit 1
-    fi
-    echo "提示：未检测到本机 Python3，按原文件复制到目标目录（奇异点导入时会自动校验）。"
-    if [[ "$ext_lower" == "json" ]]; then
-      OUT_FILE="$DEST_DIR/latest.json"
-      tmp_out="$OUT_FILE.tmp.$$"
-    fi
-    cp -p "$src" "$tmp_out"
+    rm -f "$tmp_out"
+    echo "未检测到 Python3，请直接在奇异点内选择原始导出文件。"
+    exit 1
   fi
 
   chmod 600 "$tmp_out"
@@ -208,77 +216,61 @@ else
           pause_if_tty
           exit 1
         fi
-        TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oddot_feishu_XXXXXX")"
-        chmod 700 "$TMP_DIR"
-        trap 'rm -rf "$TMP_DIR"' EXIT
-        echo "正在通过官方 lark-cli 只读导出（如未登录请先运行 lark-cli auth login）..."
-
-        CAL_OK=0
-        DOC_OK=0
-        TASK_OK=0
-        if lark-cli calendar events list --format json >"$TMP_DIR/calendar.json" 2>/dev/null; then
-          CAL_OK=1
-        else
-          rm -f "$TMP_DIR/calendar.json"
-        fi
-        if lark-cli drive files list --format json >"$TMP_DIR/docs.json" 2>/dev/null; then
-          DOC_OK=1
-        else
-          rm -f "$TMP_DIR/docs.json"
-        fi
-        if lark-cli task list --format json >"$TMP_DIR/tasks.json" 2>/dev/null; then
-          TASK_OK=1
-        else
-          rm -f "$TMP_DIR/tasks.json"
-        fi
-
-        if [[ "$CAL_OK" -eq 0 && "$DOC_OK" -eq 0 && "$TASK_OK" -eq 0 ]]; then
-          echo "错误：lark-cli 日历/文档/任务导出均失败，请先确认已登录（lark-cli auth login）。"
-          echo "安全保护：已保留原有 ${OUT_FILE}（如有），未写入空文件。"
-          pause_if_tty
-          exit 1
-        fi
-
-        TMP_OUT="$OUT_FILE.tmp.$$"
-        if ! "$PY_BIN" - "$TMP_DIR" "$TMP_OUT" <<'PYEOF'
-import json, pathlib, sys
+        TMP_OUT="$(mktemp "$DEST_DIR/.export.XXXXXXXX")"
+        if ! "$PY_BIN" -I -B - "$TMP_OUT" <<'PYEOF'
+import json, pathlib, re, resource, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 
-tmp_dir = pathlib.Path(sys.argv[1])
-out_path = pathlib.Path(sys.argv[2])
+out_path = pathlib.Path(sys.argv[1])
+deadline = time.monotonic() + 100
+limit = 8 << 20
 
-def load_items(p):
-    if not p.exists():
-        return []
-    raw = p.read_bytes()
-    text = None
-    for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
+def get(*args):
+    if time.monotonic() >= deadline:
+        return {}
+    # Only constant CLI commands and validated object ids. Limit the child
+    # before reading stdout so oversized replies cannot exhaust memory.
+    with tempfile.TemporaryFile() as output:
+        def bound():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
         try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        return []
-    try:
-        data = json.loads(text)
-    except Exception:
-        return []
-    if isinstance(data, list):
-        return [x for x in data if isinstance(x, dict)]
-    if isinstance(data, dict):
-        inner = data.get("data") if isinstance(data.get("data"), dict) else data
-        for k in ("items", "files", "events", "tasks", "list", "data"):
-            if isinstance(inner.get(k), list):
-                return [x for x in inner[k] if isinstance(x, dict)]
-    return []
+            result = subprocess.run(
+                ["lark-cli", *args, "--as", "user", "--format", "json"],
+                stdout=output, stderr=subprocess.DEVNULL, timeout=15, preexec_fn=bound,
+            )
+            if result.returncode or output.tell() >= limit:
+                return {}
+            output.seek(0)
+            data = json.load(output)
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            return {}
+    if not isinstance(data, dict) or not data.get("ok", True) or data.get("code", 0):
+        return {}
+    return data.get("data", data)
 
 rows = []
-for kind, fname in (("calendar", "calendar.json"), ("doc", "docs.json"), ("task", "tasks.json")):
-    for item in load_items(tmp_dir / fname):
-        obj = dict(item)
-        obj.setdefault("kind", kind)
-        rows.append(obj)
+remaining = 24
+for kind, args in (
+    ("calendar", ("calendar", "+agenda")),
+    ("doc", ("api", "GET", "/open-apis/drive/v1/files")),
+    ("task", ("api", "GET", "/open-apis/task/v2/tasks")),
+):
+    data = get(*args)
+    if not isinstance(data, dict):
+        continue
+    items = next((data[k] for k in ("items", "files", "events", "tasks") if isinstance(data.get(k), list)), [])
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item, kind=kind)
+        key = row.get("token")
+        if (kind == "doc" and row.get("type") == "docx" and remaining
+                and isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)):
+            remaining -= 1
+            doc = get("api", "GET", "/open-apis/docx/v1/documents/" + key + "/raw_content")
+            if isinstance(doc, dict) and isinstance(doc.get("content"), str):
+                row["raw_content"] = doc["content"][:360000]
+        rows.append(row)
 
 if not rows:
     raise SystemExit("EMPTY_EXPORT")
@@ -288,6 +280,8 @@ with out_path.open("w", encoding="utf-8") as fh:
     fh.write(json.dumps(header, ensure_ascii=False) + "\n")
     for r in rows:
         fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        if fh.tell() > 64 << 20:
+            raise SystemExit("文件超过 64 MiB")
 print(f"lark-cli 只读导出完成：共 {len(rows)} 条记录。")
 PYEOF
         then

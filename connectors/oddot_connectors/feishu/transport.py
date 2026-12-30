@@ -1,11 +1,17 @@
 """Read-only Feishu IM transport. No dependency on the desktop assistant."""
 
 import json
+import os
 import re
+import stat
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
+from http.client import HTTPException
 from pathlib import Path
 from typing import Protocol
 from urllib.error import HTTPError, URLError
@@ -15,6 +21,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .. import accounts, runtime_env
 
 DEFAULT_HOME = accounts.root() / "feishu"
+MAX_RESPONSE = 8 << 20
+MAX_RESOURCE = 16 << 20
 SCOPES = (
     "im:chat:read",
     "im:message:readonly",
@@ -53,6 +61,35 @@ def route(path):
     return "/open-apis/im/v1/" + path
 
 
+def resource_route(message, key, kind):
+    if kind not in ("image", "file") or not all(
+        isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,256}", v)
+        for v in (message, key)
+    ):
+        raise Problem("unsupported_route")
+    return route("messages/" + message) + "/resources/" + key
+
+
+def bounded_cli(cli, limit):
+    # Set the file limit in an isolated child. preexec_fn would be unsafe
+    # during concurrent chat syncs. exec preserves the timeout's target pid.
+    if Path(cli[0]).is_symlink():
+        raise Problem("unsafe_cli")
+    return [
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        (
+            "import os,resource,sys; "
+            f"resource.setrlimit(resource.RLIMIT_FSIZE, ({limit + 1},)*2); "
+            "\ntry: os.execv(sys.argv[1],sys.argv[1:])"
+            "\nexcept FileNotFoundError: sys.exit(127)"
+        ),
+        *cli,
+    ]
+
+
 class OfficialCLI:
     def __init__(self, home=DEFAULT_HOME):
         self.home = Path(home)
@@ -71,16 +108,33 @@ class OfficialCLI:
             rate_limited = False
             retry_after = 0
             try:
-                p = subprocess.run(
-                    [*self.cli, *args],
-                    check=False,
-                    capture_output=True,
-                    timeout=65,
-                    cwd=self.home,
-                )
-                x = json.loads(p.stdout or p.stderr)
+                with (
+                    tempfile.TemporaryFile() as output,
+                    tempfile.TemporaryFile() as errors,
+                ):
+                    p = subprocess.run(
+                        [*bounded_cli(self.cli, MAX_RESPONSE), *args],
+                        check=False,
+                        stdout=output,
+                        stderr=errors,
+                        timeout=65,
+                        cwd=self.home,
+                    )
+                    output.seek(0)
+                    errors.seek(0)
+                    raw = (
+                        p.stdout
+                        or output.read(MAX_RESPONSE + 1)
+                        or p.stderr
+                        or errors.read(MAX_RESPONSE + 1)
+                    )
+                if p.returncode == 127:
+                    raise Problem("install_cli_first")
+                if len(raw) > MAX_RESPONSE:
+                    raise Problem("response_size")
+                x = json.loads(raw)
                 if not isinstance(x, dict):
-                    raise ValueError("invalid_cli_json")
+                    raise Problem("invalid_cli_json")
                 if not p.returncode and x.get("ok", True):
                     return x
                 e = x.get("error", {})
@@ -147,6 +201,44 @@ class OfficialCLI:
             raise Problem("invalid_identity")
         return resp["data"]
 
+    def resource(self, message, key, kind):
+        path = resource_route(message, key, kind)
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(
+                [
+                    *bounded_cli(self.cli, MAX_RESOURCE),
+                    "api",
+                    "GET",
+                    path,
+                    "--as",
+                    "user",
+                    "--params",
+                    json.dumps({"type": kind}),
+                    "--output",
+                    "resource.bin",
+                ],
+                cwd=folder,
+                timeout=15,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if result.returncode:
+                raise Problem("resource_unavailable")
+            fd = os.open(
+                Path(folder) / "resource.bin",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            )
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_nlink != 1
+                    or info.st_size > MAX_RESOURCE
+                ):
+                    raise Problem("resource_unavailable")
+                return stream.read(MAX_RESOURCE + 1)
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -197,7 +289,7 @@ class UserTokenHTTP:
             self._token = fresh
             return fresh
 
-    def _read(self, endpoint, params):
+    def _read(self, endpoint, params, *, binary=False):
         if not self._token:
             raise Problem("login_required")
         url = "https://open.feishu.cn" + endpoint
@@ -209,15 +301,26 @@ class UserTokenHTTP:
             used_token = self._token
             req = Request(url, headers={"Authorization": "Bearer " + used_token})
             try:
-                with self._open(req, timeout=45) as response:
-                    x = json.load(response)
+                with self._open(req, timeout=15 if binary else 45) as response:
+                    limit = MAX_RESOURCE if binary else MAX_RESPONSE
+                    raw = response.read(limit + 1)
+                    if len(raw) > limit:
+                        raise Problem("response_size")
+                    content_type = (
+                        getattr(response, "headers", {}).get("Content-Type", "").lower()
+                    )
+                    if (
+                        binary
+                        and "json" not in content_type
+                        and not raw.lstrip().startswith(b'{"code"')
+                    ):
+                        return raw
+                    x = json.loads(raw)
             except HTTPError as e:
                 code = e.code
                 headers = getattr(e, "headers", None)
-                try:
+                with suppress(OSError, HTTPException):
                     e.close()
-                except Exception:
-                    pass
                 if code == 401 and not refreshed:
                     try:
                         self._refresh_token(used_token)
@@ -225,14 +328,14 @@ class UserTokenHTTP:
                         raise Problem("http_401") from None
                     refreshed = True
                     continue
-                if code in _FEISHU_TRANSIENT_HTTP and transient < 2:
+                if not binary and code in _FEISHU_TRANSIENT_HTTP and transient < 2:
                     delay = _retry_delay(headers, transient, cap=3.0)
                     transient += 1
                     time.sleep(delay)
                     continue
                 raise Problem("http_" + str(code)) from None
             except (URLError, OSError):
-                if transient < 2:
+                if not binary and transient < 2:
                     delay = _retry_delay(None, transient, cap=3.0)
                     transient += 1
                     time.sleep(delay)
@@ -254,7 +357,7 @@ class UserTokenHTTP:
                     raise Problem("feishu_" + str(fcode)) from None
                 refreshed = True
                 continue
-            if fcode != 0 or not isinstance(x.get("data"), dict):
+            if binary or fcode != 0 or not isinstance(x.get("data"), dict):
                 raise Problem(
                     "feishu_" + (str(fcode) if isinstance(fcode, int) else "response")
                 )
@@ -269,3 +372,8 @@ class UserTokenHTTP:
 
     def get(self, path, **params):
         return self._read(route(path), params)
+
+    def resource(self, message, key, kind):
+        return self._read(
+            resource_route(message, key, kind), {"type": kind}, binary=True
+        )
