@@ -1,6 +1,6 @@
 # 奇异点 Oddot 升级清单
 
-**Mac 0.10（构建 1）**　Codex 与 DeepSeek 的构建号各自从 1 起算。旧测试版若使用更大的构建号，需要手动替换同一版本的应用一次，之后可按构建号递增接收更新。保留原有资料和模型服务配置，根据 macOS 提示分别重新授权。
+**Mac 0.10（构建 4）**　Codex 与 DeepSeek 使用独立更新通道。升级前请保存草稿并等待任务完成。保留原安装路径和应用名称。首次从临时签名迁移至正式签名时，按 macOS 提示确认需要的权限。
 
 「连接器 → 导入连接器」统一使用奇异点市场。旧市场已下线，原有本地定义仍按原签名和格式校验。切换到新版不会重置已连接账号或同步设置。
 
@@ -20,9 +20,9 @@
 
 ## 发布者与设备配置
 
-- **Mac**　新标识为 `local.oddot.desktop`。本机构建采用临时签名。对外分发时由发布者统一使用 Developer ID 签名并公证，安装者无需自行签名。发布前核对 `codesign --verify --deep --strict Oddot.app`。
+- **Mac**　Debug 使用临时签名。正式双版本构建先递增 `macOS/Tools/release.json` 中的 build，或设置更大的 `ODDOT_BUILD_NUMBER`。在有 Developer ID Application 证书的发布机上运行 `ODDOT_NOTARY_PROFILE=Oddot-Notary bash macOS/Tools/build-editions.sh`。此命令提交给 Apple 公证并验证票据和 Gatekeeper，不会向公众发布。如果钥匙串中同一团队有多个有效证书，设置 `ODDOT_SIGNING_IDENTITY` 指定指纹。不要在脚本或仓库内保存密码。
 - **iPhone**　在 Xcode 配置主应用和通知扩展的团队、唯一 Bundle ID、共享 App Group 和推送权限。中继的 APNs 主题要与主应用一致。Mac 的「使用沙盒环境」是全局开关，开发签名开启，生产签名关闭，同一配置不能混用两种环境。更新 Mac、手机和中继后重新扫码配对。旧密钥和离线待发操作不会移入新配对。[手机说明](../ios/RELEASE-1.03.md)
 - **Apple Watch**　配置手表和小组件的签名、iCloud 容器及权限，并在 Mac 选择同一容器。先等旧录音和待办同步完成，保留旧 iCloud 目录及尚未同步的设备数据。新容器不会自动接管旧云端文件。[手表说明](../watchOS/RELEASE-1.03.md)
 - **服务器**　部署匹配版本的[中继](../relay/RELEASE-1.03.md)和[连接器目录](../macOS/Tools/Exchange/README.md)。目录地址为 `https://syhy.work/oddot-connectors/`，定义格式为 `oddot.connector.v1`。完整 ZIP 工具包由维护者单独提供。
-- **应用内更新**　保留原发布者的验证公钥。私钥仅存放在发布机的 `~/Library/Application Support/Oddot-Publisher/ed25519-private.key`，目录权限为 700，文件权限为 600。把 `ODDOT_RELEASE_STAGE` 设为权限为 700 的独立空目录的绝对路径，然后在仓库根目录分别运行 `bash macOS/Tools/publish-update.sh publish dist/codex/Oddot.app` 和 `bash macOS/Tools/publish-update.sh publish dist/deepseek/Oddot.app`。核对各通道签名和 ZIP，生成与每个 ZIP 同名的 `.sha256` 文件。
-- **下载页面**　构建 1 使用 `python3 macOS/Tools/release-site.py "$ODDOT_RELEASE_STAGE" --version 0.10 --build 1` 生成中英文页面。后续发布要使用实际版本号和构建号。Codex 的 `Oddot-1.zip` 位于 `/oddot/stable/`，DeepSeek 的 `Oddot-DeepSeek-1.zip` 位于 `/oddot/deepseek/stable/`。先部署并验证包，再原子替换各自的 `manifest.json`。不要复用旧清单或重新命名另一通道的安装包。
+- **应用内更新**　保留原发布者的验证公钥。优先使用 `~/Library/Application Support/Oddot-Publisher/ed25519-private.key`。仅当新目录不存在时兼容同一父目录下的 `Jarvis-Publisher`。目录权限为 700，密钥权限为 600，公钥必须与应用匹配。不要重新生成签名密钥。把 `ODDOT_RELEASE_STAGE` 设为权限为 700 的独立暂存目录的绝对路径，然后在仓库根目录分别运行 `bash macOS/Tools/publish-update.sh publish dist/codex/Oddot.app` 和 `bash macOS/Tools/publish-update.sh publish dist/deepseek/Oddot.app`。核对各通道签名和 ZIP，生成与每个 ZIP 同名的 `.sha256` 文件。
+- **下载页面**　先检查暂存包与清单。使用 `python3 macOS/Tools/release-site.py "$ODDOT_RELEASE_STAGE" --version 0.10 --build 4` 生成中英文页面，后续替换成实际版本号和构建号。Codex 的 `Oddot-4.zip` 位于 `/oddot/stable/`，DeepSeek 的 `Oddot-DeepSeek-4.zip` 位于 `/oddot/deepseek/stable/`。先部署并验证包，再原子替换各自的 `manifest.json`。不复用旧清单，不混用两条通道的包。

@@ -1,23 +1,27 @@
 # WeChat
 
-Read selected conversations from an authorized plaintext export or an existing local bridge file.
+Read selected chats from an authorized export or local bridge file
 
-Third-party connector. Verify the publisher and scope before granting access.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Community / Local import · **Estimated clicks**: 3 · **Import folder**: `~/Documents/Oddot-Imports/wechat-export/`
 
-![WeChat](../../GuideImages/wechat-export/en.svg)
+## Setup steps
 
-1. Prepare a file · Use a CSV, JSON, JSONL or ChatLab export that you have permission to read, up to 64 MB. Store it securely.
+![WeChat setup workflow](../../GuideImages/wechat-export/en.svg)
 
-2. Oddot · Open WeChat in Connectors and click Choose export. If you already have an authorized local bridge file, click Use bridge file.
+![Oddot setup screen](../../GuideImages/wechat-export/ui-zh.png)
 
-3. Oddot · Check the file name, load the conversation list and select only the chats you have permission to import.
+1. Prepare an authorized export or bridge file · Prepare a CSV, JSON, JSONL or ChatLab export you are authorized to read (up to 64 MB), or double-click the bundled `.command` helper to place files in `~/Documents/Oddot-Imports/wechat-export/` (includes `sample-wechat-export.jsonl`).
 
-4. Oddot · Confirm the scope and click Connect and sync. Check the record count and last sync time.
+2. Auto-detect, drag-and-drop or use bridge file · Open WeChat in Oddot: files in `~/Documents/Oddot-Imports/wechat-export/` auto-detect on open, or drag and drop your export onto the window, click Choose file, or click **Use bridge file** if `~/.local/share/oddot-wechat-bridge/messages.jsonl` already exists.
 
-5. Oddot · A static export only covers the time of export. Update the file and click Sync now to read newer records. This package contains the definition and guides. It does not include an exporter.
+3. Review and select chat scope · Load the conversation list and check only the direct chats or groups you want to include. Never import unauthorized conversations.
 
-## Sync and privacy
+4. Connect and sync · Check the third-party confirmation and click Connect and sync, then verify message count and timestamp. Re-sync anytime after updating your export file.
 
-Scheduled sync rereads the selected file. When enabled, records in scope may be sent to your selected model for search, organization and reviews. Pause or disconnect from the details page.
+## Privacy & security
+
+- Scoped local import: Oddot reads only the local export or bridge file you select and enforces your chosen conversation allowlist before storing snapshots. The kit contains no extraction or decryption tools.
+- File guards: Rejects symlinks and files over 64 MiB; scheduled refreshes reuse your last confirmed chat selection.
+- Control & removal: When Use in Oddot is enabled, selected records may be sent to your chosen model for search and review; adjust scope, pause or disconnect anytime.

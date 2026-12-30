@@ -4,9 +4,15 @@
 
 来自第三方的连接器。请核对发布者和读取范围，避免泄露个人信息。
 
+> **接入方式**：纯本地离线 · **预计点击**：约 2 次 · **导入目录**：`~/Documents/Oddot-Imports/bilibili-shelf/`
+
 ## 操作步骤
 
-![B 站收藏快照](../../GuideImages/bilibili-shelf/zh-Hans.svg)
+![B 站收藏快照 接入流程](../../GuideImages/bilibili-shelf/zh-Hans.svg)
+
+![B 站收藏快照 项目文档页面实机截图](../../GuideImages/bilibili-shelf/portal.png)
+
+![奇异点实机配置界面](../../GuideImages/bilibili-shelf/ui-zh.png)
 
 1. 导出收藏快照 · 使用 BiliShelf 等本地导出工具将你的 B 站收藏夹导出为 JSON、CSV 或 Markdown 清单文件并保存到本机。
 
@@ -15,6 +21,8 @@
 3. 本地离线索引 · 点「连接并同步」，奇异点会在本机解析视频标题、UP 主、收藏夹分类、分区标签、简介与收藏时间。
 
 4. 检索与复盘 · 核对导入条数；开启「用于奇异点」后，可在首页对话按主题快速找回你收藏过的教程、科普与长视频。
+
+> 快捷操作提示：打开窗口自动检测 `~/Documents/Oddot-Imports/bilibili-shelf/`；支持直接拖拽文件或目录到窗口；也可双击指南包中的 `一键导入B站BiliShelf收藏快照.command` 一键整理。
 
 ## 隐私与安全
 

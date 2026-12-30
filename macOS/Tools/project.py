@@ -114,11 +114,19 @@ else:
     zstd = next((p for p in [Path('/opt/homebrew/opt/zstd/lib/libzstd.a'), Path('/usr/local/opt/zstd/lib/libzstd.a')] if p.is_file()),None)
 if zstd is None:
     raise SystemExit("Install the zstd static library (brew install zstd) before building Oddot.")
+release = json.loads((root / 'Tools/release.json').read_text())
+build = os.environ.get('ODDOT_BUILD_NUMBER', str(release['build']))
+if not re.fullmatch(r'[1-9][0-9]{0,7}', build) or int(build) < release['build']:
+    raise SystemExit('Invalid or obsolete ODDOT_BUILD_NUMBER')
 configs=[]
 targets=[]
 for mode in ['Debug','Release']:
     configs.append(obj(mode,'XCBuildConfiguration',buildSettings=dict(SDKROOT='macosx',GCC_GENERATE_DEBUGGING_SYMBOLS='YES' if mode=='Debug' else 'NO',SWIFT_SERIALIZE_DEBUGGING_OPTIONS='NO',SUPPORTED_PLATFORMS='macosx',MACOSX_DEPLOYMENT_TARGET='26.0',SWIFT_VERSION='5.0',ALWAYS_SEARCH_USER_PATHS='NO',CLANG_ENABLE_MODULES='YES',SWIFT_OPTIMIZATION_LEVEL='-Onone' if mode=='Debug' else '-O',SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG' if mode=='Debug' else '',ONLY_ACTIVE_ARCH='YES' if mode=='Debug' else 'NO'),name=mode))
-    targets.append(obj('Oddot '+mode,'XCBuildConfiguration',buildSettings=dict(PRODUCT_NAME='Oddot',PRODUCT_BUNDLE_IDENTIFIER=bundle_id,INFOPLIST_FILE='Info.plist',GENERATE_INFOPLIST_FILE='YES',INFOPLIST_KEY_CFBundleIconFile='Oddot.icns',INFOPLIST_KEY_CFBundleDisplayName='Oddot',INFOPLIST_KEY_LSApplicationCategoryType='public.app-category.productivity',INFOPLIST_KEY_NSHumanReadableCopyright='Oddot',CODE_SIGN_IDENTITY='-',CODE_SIGN_ENTITLEMENTS='Oddot.entitlements',CODE_SIGN_INJECT_BASE_ENTITLEMENTS='NO',ENABLE_HARDENED_RUNTIME='YES',MARKETING_VERSION='0.10',CURRENT_PROJECT_VERSION='1',OTHER_LDFLAGS=[str(zstd),'-Wl,-needed_framework,AVKit'],SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) ODDOT_ZSTD ' + condition,ENABLE_APP_SANDBOX='NO'),name=mode))
+    targets.append(obj('Oddot '+mode,'XCBuildConfiguration',buildSettings=dict(PRODUCT_NAME='Oddot',PRODUCT_BUNDLE_IDENTIFIER=bundle_id,INFOPLIST_FILE='Info.plist',GENERATE_INFOPLIST_FILE='YES',INFOPLIST_KEY_CFBundleIconFile='Oddot.icns',INFOPLIST_KEY_CFBundleDisplayName='Oddot',INFOPLIST_KEY_LSApplicationCategoryType='public.app-category.productivity',INFOPLIST_KEY_NSHumanReadableCopyright='Oddot',CODE_SIGN_IDENTITY='-',CODE_SIGN_ENTITLEMENTS='Oddot.entitlements',CODE_SIGN_INJECT_BASE_ENTITLEMENTS='NO',ENABLE_HARDENED_RUNTIME='YES',MARKETING_VERSION=release['version'],CURRENT_PROJECT_VERSION=build,OTHER_LDFLAGS=[str(zstd),'-Wl,-needed_framework,AVKit'],SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) ODDOT_ZSTD ' + condition,ENABLE_APP_SANDBOX='NO'),name=mode))
+    if mode == 'Release':
+        objects[targets[-1]]['buildSettings'].update(
+            CODE_SIGN_STYLE='Manual', CODE_SIGN_IDENTITY='Developer ID Application',
+            DEVELOPMENT_TEAM=release['team'])
     if mode == 'Debug':
         # Keep native AVKit linked to the executable inspected by build.sh.
         objects[targets[-1]]['buildSettings']['ENABLE_DEBUG_DYLIB'] = 'NO'

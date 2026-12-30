@@ -4,9 +4,13 @@
 
 来自第三方的连接器。请核对发布者和读取范围，避免泄露个人信息。
 
+> **接入方式**：官方通道 · **预计点击**：约 2–3 次 · **官方入口**：https://api.slack.com/apps
+
 ## 操作步骤
 
-![Slack](../../GuideImages/slack/zh-Hans.svg)
+![Slack 接入流程](../../GuideImages/slack/zh-Hans.svg)
+
+![奇异点实机配置界面](../../GuideImages/slack/ui-zh.png)
 
 1. Slack · 打开 https://api.slack.com/apps 新建应用，选定工作区。
 
@@ -18,6 +22,8 @@
 
 5. Oddot · 如果提示限频，稍后再同步并适当延长间隔。缺少 scope 时重新安装应用并更换令牌。
 
-## 同步与隐私
+> 快捷操作提示：凭证栏支持一键「智能粘贴」（直接粘贴整段 `mcpServers` JSON、`curl` 命令或含参数链接自动提取密钥）。
+
+## 隐私与安全
 
 默认每 20 分钟在 Oddot 运行时更新。开启「用于 Oddot」后，相关记录可用于检索、整理和复盘，可能发送给所选模型。可在详情页暂停或断开。

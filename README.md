@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/486eb94e-c040-49df-b2c4-cbd6abea0b8c
 </p>
 
 <p align="center">
-  <a href="https://syhy.work/oddot/en.html"><strong>Download for Mac</strong></a> ·
+  <a href="https://github.com/sheepyedu/Oddot/releases/latest"><strong>Download for Mac</strong></a> ·
   <a href="#install-oddot"><strong>Install</strong></a> ·
   <a href="#why-oddot">Highlights</a> ·
   <a href="#across-your-devices">Devices</a> ·
@@ -226,11 +226,11 @@ With automatic reviews enabled, daily briefs are scheduled for 10 PM and weekly 
 
 ## Install Oddot
 
-[Download Oddot 0.10 for Mac](https://syhy.work/oddot/en.html) · [Codex](https://syhy.work/oddot/stable/Oddot-1.zip) · [DeepSeek](https://syhy.work/oddot/deepseek/stable/Oddot-DeepSeek-1.zip)
+[Download Oddot 0.10 for Mac (build 4)](https://github.com/sheepyedu/Oddot/releases/tag/v0.10) · [Codex](https://github.com/sheepyedu/Oddot/releases/download/v0.10/Oddot-0.10-4-codex-macOS-arm64-notarized.zip) · [DeepSeek](https://github.com/sheepyedu/Oddot/releases/download/v0.10/Oddot-0.10-4-deepseek-macOS-arm64-notarized.zip)
 
-Both editions start at build 1. If you use a test build with a higher number, replace the matching app manually once. Keep its original file name and data folder.
+Both archives are signed with Developer ID and notarized by Apple. Keep the app name, location and data folder when updating. macOS may ask for permission again on the first upgrade from an ad hoc build.
 
-Get the source from the [Oddot repository](https://github.com/sheepyedu/Oddot) and [build it locally](#build-from-source). If you already have an app archive, follow the [Mac installation notes](macOS/RELEASE-0.10.md) to verify its origin, SHA-256 checksum and signature. Local builds use ad hoc signing and have no Apple notarization.
+Get the source from the [Oddot repository](https://github.com/sheepyedu/Oddot) and [build it locally](#build-from-source). If you already have an app archive, follow the [Mac installation notes](macOS/RELEASE-0.10.md) to verify its origin, SHA-256 checksum and signature. Local Debug builds use ad hoc signing.
 
 If you already use Oddot, save your drafts, let work and sync finish, pause scheduled jobs and quit the app. Back up the entire data folder before replacing anything. See the [backup and rollback checklist (中文)](docs/UPGRADE.zh-CN.md).
 
@@ -238,7 +238,7 @@ If you already use Oddot, save your drafts, let work and sync finish, pause sche
 2. **Set up Home.** [Choose the Home model](#choose-the-home-model) and send a short message without personal data to verify the connection. If you restored an existing profile, check your memories, chats and Work history before re-enabling permissions, schedules and device pairings.
 3. **Start Dreaming.** Add and sync a familiar source in **Connectors → Available**. Review the records. The first pass requires **Full access** in Home and can send excerpts to your chosen model. Confirm the sources when you’re ready.
 
-To keep both configurations, extract the archives into separate folders. Both contain `Oddot.app`. Rename one in Finder (for example, `Oddot Work.app`) before moving them into `~/Applications`. Keep the `.app` extension and decline any prompt to replace the other app. Each configuration has its own data and permissions. Copies of the same configuration share a profile.
+To keep both configurations, extract the archives into separate folders. Both contain `Oddot.app`. Rename the DeepSeek app to `Oddot DeepSeek.app` in Finder before moving them into `~/Applications`. Keep the `.app` extension and decline any prompt to replace the other app. Each configuration has its own data and permissions. Copies of the same configuration share a profile.
 
 ### Choose the Home model
 
@@ -256,12 +256,12 @@ git clone https://github.com/sheepyedu/Oddot.git
 cd Oddot
 brew install uv zstd
 (cd connectors && uv sync --locked --python 3.12 --managed-python)
-CONFIGURATION=Release ./macOS/build.sh
+CONFIGURATION=Debug ./macOS/build.sh
 ```
 
-The command above uses Codex and writes `macOS/.build/Derived/Build/Products/Release/Oddot.app`. For the **Model & API** setup, run `ODDOT_EDITION=deepseek CONFIGURATION=Release ./macOS/build.sh`. Its output is under `macOS/.build/Derived-deepseek/Build/Products/Release/`. An explicit `ODDOT_EDITION=codex` uses `Derived-codex`. Each Release build verifies the app signature and embedded runtime.
+For development, the default Codex build goes to `macOS/.build/Derived/Build/Products/Debug/Oddot.app`. Use `ODDOT_EDITION=deepseek CONFIGURATION=Debug ./macOS/build.sh` for Model & API settings. Keep development builds separate from installed releases.
 
-To package both, run `bash macOS/Tools/build-editions.sh`. The separate folders `dist/codex/` and `dist/deepseek/` each contain the app, a ZIP and the matching SHA-256 file. Follow the [Mac installation notes](macOS/RELEASE-0.10.md) before copying an app.
+Release packaging requires the matching Developer ID Application identity and a notarytool Keychain profile. Maintainers can run `ODDOT_NOTARY_PROFILE=Oddot-Notary bash macOS/Tools/build-editions.sh` to create both notarized ZIPs and checksums under `dist/`.
 
 <details>
 <summary><strong>Run offline checks and explore the source</strong></summary>

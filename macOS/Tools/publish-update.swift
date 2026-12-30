@@ -13,7 +13,19 @@ enum ReleasePublisher {
     }
     static let fm = FileManager.default
     static let support = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-    static let keyDirectory = support.appendingPathComponent("Oddot-Publisher")
+    // Prefer the current publisher. Only use the legacy location when the new
+    // directory does not exist. Pinning, ownership and mode checks apply to both.
+    static func publisherDirectory(in base: URL) -> URL {
+        let current = base.appendingPathComponent("Oddot-Publisher")
+        let legacy = base.appendingPathComponent("Jarvis-Publisher")
+        var st = stat()
+        if lstat(current.path, &st) != 0 && errno == ENOENT &&
+            lstat(legacy.appendingPathComponent("ed25519-private.key").path, &st) == 0 {
+            return legacy
+        }
+        return current
+    }
+    static let keyDirectory = publisherDirectory(in: support)
     static let keyFile = keyDirectory.appendingPathComponent("ed25519-private.key")
 
     static func main() {
@@ -112,7 +124,11 @@ enum ReleasePublisher {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: binary)
             p.arguments = args
-            p.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "COPYFILE_DISABLE": "1"]
+            var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "COPYFILE_DISABLE": "1"]
+            for key in ["ODDOT_BUILD_NUMBER", "DEVELOPER_DIR"] {
+                environment[key] = ProcessInfo.processInfo.environment[key]
+            }
+            p.environment = environment
             p.standardInput = FileHandle.nullDevice
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
@@ -138,11 +154,17 @@ enum ReleasePublisher {
                 guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
                 else { throw Failure.invalidApp }
             }
-            return try inspect(app, resources: resources, key: key)
+            let buildRoot = resources.deletingLastPathComponent()
+            let runtime = OddotEdition.isDeepSeek ? ".build/deepseek/.build/Connector" : ".build/Connector"
+            // Compare complete inventories, unsigned bytes and signed code on every
+            // production input, including the publisher's second staging copy.
+            try command("/usr/bin/python3", ["-B", buildRoot.appendingPathComponent("Tools/release-signing.py").path,
+                "compare", app.path, buildRoot.appendingPathComponent(runtime).path])
+            return try inspect(app, resources: resources, key: key, runtimeChecked: true)
         }
 
         /// Reject unexpected resources instead of copying the working folder or user data.
-        static func inspect(_ app: URL, resources: URL, key: Data) throws -> (build: Int, version: String) {
+        static func inspect(_ app: URL, resources: URL, key: Data, runtimeChecked: Bool = false) throws -> (build: Int, version: String) {
             guard app.lastPathComponent == "Oddot.app", app.path == app.resolvingSymlinksInPath().path,
                 fm.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/Oddot").path)
             else { throw Failure.invalidApp }
@@ -189,7 +211,6 @@ enum ReleasePublisher {
                 "Contents/Resources/en.lproj", "Contents/Resources/zh-Hans.lproj",
             ]).union(components.keys.map { "Contents/Resources/" + $0 })
             let styles = Set(styleFiles.map { "Contents/Resources/" + $0 })
-            let runtime = OddotEdition.isDeepSeek ? ".build/deepseek/.build/Connector" : ".build/Connector"
             var total = 0
             let prefix = app.resolvingSymlinksInPath().path + "/"
             for case let url as URL in listing {
@@ -214,19 +235,26 @@ enum ReleasePublisher {
                 }
                 total += size
                 if fixed.contains(relative) { continue }
+                if relative == "Contents/CodeResources" {
+                    guard size > 0, size <= 1024 * 1024 else { throw Failure.invalidApp }
+                    try command("/usr/bin/xcrun", ["stapler", "validate", app.path])
+                    continue
+                }
                 let original: URL
                 if relative == "Contents/Resources/" + catalog {
                     original = resources.deletingLastPathComponent().deletingLastPathComponent()
                         .appendingPathComponent("editions/" + catalog)
                 } else if relative.hasPrefix("Contents/Resources/Connector/") {
-                    original = resources.deletingLastPathComponent().appendingPathComponent(runtime)
-                        .appendingPathComponent(String(relative.dropFirst("Contents/Resources/Connector/".count)))
+                    // Already compared by inspectRelease, never accepted by the
+                    // minimal synthetic fixture validator.
+                    guard runtimeChecked else { throw Failure.invalidApp }
+                    continue
                 } else if relative == "Contents/Resources/wechat_local.py" {
                     original = resources.deletingLastPathComponent().deletingLastPathComponent()
                         .appendingPathComponent("connectors/oddot_connectors/wechat_local.py")
                 } else if relative == "Contents/Resources/Oddot.icns" || styles.contains(relative)
                     || allowedComponents.contains(relative)
-                    || relative.wholeMatch(of: #/Contents\/Resources\/SourceGuides\/[a-z0-9-]+\/(?:en|zh-Hans)-human\.md/#) != nil
+                    || relative.wholeMatch(of: #/Contents\/Resources\/SourceGuides\/[a-z0-9-]+\/(?:en|zh-Hans)-(?:agent|human)\.md/#) != nil
                     || relative.wholeMatch(of: #/Contents\/Resources\/GuideImages\/[a-z0-9-]+\/(?:[a-z0-9-]+\.png|(?:en|zh-Hans)\.svg)/#) != nil
                     || relative.wholeMatch(of: #/Contents\/Resources\/Terminal\/(?:index\.html|terminal\.js|xterm\.(?:css|js)|addon-(?:fit|search|unicode11|web-links)\.js|(?:xterm|fit|search|unicode11|web-links)-LICENSE\.txt)/#) != nil
                     || relative == "Contents/Resources/UpdatePublicKey.txt"
@@ -243,8 +271,15 @@ enum ReleasePublisher {
                 } else {
                     throw Failure.personalData
                 }
-                guard original.resolvingSymlinksInPath().path == original.path,
-                    fm.contentsEqual(atPath: url.path, andPath: original.path)
+                guard original.resolvingSymlinksInPath().path == original.path else { throw Failure.personalData }
+                if relative.hasSuffix(".lproj/InfoPlist.strings") {
+                    let name = relative.hasSuffix("/en.lproj/InfoPlist.strings") ? "Oddot" : "奇异点"
+                    let expected = try String(contentsOf: original, encoding: .utf8)
+                        .replacingOccurrences(of: name, with: OddotEdition.displayName)
+                    guard try Data(contentsOf: url) == Data(expected.utf8) else { throw Failure.personalData }
+                    continue
+                }
+                guard fm.contentsEqual(atPath: url.path, andPath: original.path)
                 else { throw Failure.personalData }
             }
             guard !unreadable else { throw Failure.invalidApp }
@@ -275,7 +310,9 @@ enum ReleasePublisher {
                     }
                 }
             }
-            if ProcessInfo.processInfo.environment["ODDOT_REQUIRE_STABLE_IDENTITY"] == "1" {
+            // Never issue a signed feed for an ad hoc or unstapled application.
+            try command("/usr/bin/xcrun", ["stapler", "validate", app.path])
+            do {
                 let (_,rule) = try ReleaseFeed.designated(app)
                 guard rule.contains("anchor apple generic"),rule.contains("certificate leaf[subject.OU]"),
                       rule.contains("1.2.840.113635.100.6.1.13") else {throw Failure.invalidApp}
@@ -319,6 +356,7 @@ enum ReleasePublisher {
             try command("/usr/bin/ditto", options + [app.path, staging.path])
             let staged = try inspectRelease(staging, resources: resources, key: key)
             guard staged == identity else { throw Failure.invalidApp }
+            try command("/usr/bin/xcrun", ["stapler", "validate", staging.path])
             try command("/usr/bin/ditto", ["-c", "-k", "--keepParent"] + options + [staging.path, package.path])
             let hashed = try ReleaseFeed.digest(package)
             let record = ReleaseFeed.Record(

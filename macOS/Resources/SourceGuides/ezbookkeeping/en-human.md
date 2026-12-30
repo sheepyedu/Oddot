@@ -2,11 +2,17 @@
 
 Self-hosted ezBookkeeping or local MCP ledger summary
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Community · **Estimated clicks**: 2–3 · **Project**: https://github.com/mayswind/ezbookkeeping
 
-![Personal Ledger](../../GuideImages/ezbookkeeping/en.svg)
+## Setup steps
+
+![Personal Ledger setup workflow](../../GuideImages/ezbookkeeping/en.svg)
+
+![Personal Ledger project portal screenshot](../../GuideImages/ezbookkeeping/portal.png)
+
+![Oddot setup screen](../../GuideImages/ezbookkeeping/ui-zh.png)
 
 1. Start local ledger service · Run your self-hosted `ezBookkeeping` instance (or a compatible local ledger MCP server) on your Mac or LAN host and enable its local MCP endpoint.
 
@@ -16,7 +22,9 @@ Third-party connector. Verify the publisher and access scope to protect your pri
 
 4. Connect and review · Click Connect and sync to test connectivity, then review monthly cash flow, category budgets and balance summaries in Home chat. Any ledger write action requires your explicit confirmation first.
 
-## Privacy and safety
+> Quick-start tip: Oddot auto-probes local ports (`127.0.0.1:8080/mcp`) on open with 1-click fill chips; supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 - Your ledger remains under your own self-hosted local/LAN server; Oddot never requests bank logins or uploads transactions to third-party finance clouds.
 - To protect financial privacy, ledger entries are excluded from automatic Dreaming by default and are only searchable if you turn on "Use in Oddot".

@@ -44,6 +44,14 @@ import Foundation
 
     static func runIfRequested() {
         let args = CommandLine.arguments
+        // Build 1–3 helpers exec the new binary directly. The previous
+        // process still belongs to the swapped-out bundle, so never run
+        // EventKit or accessibility probes in that process tree.
+        if args.count == 3, args[1] == "--oddot-update-resume",
+           let ticket = UUID(uuidString: args[2]), getppid() != 1,
+           ProcessInfo.processInfo.environment["ODDOT_WORKSPACE_TICKET"] != ticket.uuidString {
+            UpdateInstall.resumeFromLegacyHelper(ticket: ticket)
+        }
         guard args.dropFirst().first == "--install-update" else { return }
         do {
             guard args.count == 6, let ticket = UUID(uuidString: args[2]),
@@ -574,29 +582,81 @@ struct UpdateInstall {
         return false
     }
 
+    // Launch through macOS at the final URL, never via the executable
+    // inherited from the updater. Only the PID returned by Launch Services
+    // can acknowledge this particular ticket.
+    private final class WorkspaceResult: @unchecked Sendable {
+        let completed = DispatchSemaphore(value: 0)
+        var app: NSRunningApplication?
+    }
+
     func launch() throws -> Bool {
-        let child = Process()
-        child.executableURL = Self.executable(current)
-        child.arguments = ["--oddot-update-resume", ticket.uuidString]
-        child.standardInput = FileHandle.nullDevice
-        child.standardOutput = FileHandle.nullDevice
-        child.standardError = FileHandle.nullDevice
-        try child.run()
-        let marker = Self.acknowledgement(under: applications, ticket: ticket, pid: child.processIdentifier)
-        let end = ContinuousClock.now + .seconds(60)
-        while child.isRunning {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.addsToRecentItems = false
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.arguments = ["--oddot-update-resume", ticket.uuidString]
+        configuration.environment = ["ODDOT_WORKSPACE_TICKET": ticket.uuidString]
+        let result = WorkspaceResult()
+        NSWorkspace.shared.openApplication(at: current, configuration: configuration) { app, _ in
+            result.app = app
+            result.completed.signal()
+        }
+        guard result.completed.wait(timeout: .now() + 15) == .success else {
+            // A delayed Launch Services response does not prove launch failure.
+            throw Failure.notReady
+        }
+        guard let child = result.app else { return false }
+        let pid = child.processIdentifier
+        guard pid > 0, pid != getpid(), pid != getppid(),
+              child.bundleIdentifier == ReleaseFeed.bundleID,
+              child.bundleURL?.standardizedFileURL.path == current.standardizedFileURL.path
+        else {
+            if child.isTerminated { return false }
+            throw Failure.notReady
+        }
+        let marker = Self.acknowledgement(under: applications, ticket: ticket, pid: pid)
+        let end = ContinuousClock.now + .seconds(40)
+        while !child.isTerminated && kill(pid, 0) == 0 {
             if (try? ReleaseFeed.read(marker, limit: 64)) == Data(ticket.uuidString.utf8) { return true }
             if ContinuousClock.now >= end {
-                // Never force kill a running application. Keep the backup if
-                // the OS declines a graceful close during incomplete startup.
-                NSRunningApplication(processIdentifier: child.processIdentifier)?.terminate()
-                for _ in 0..<100 where child.isRunning { Thread.sleep(forTimeInterval: 0.1) }
-                if child.isRunning { throw Failure.notReady }
+                child.terminate()
+                for _ in 0..<50 where !child.isTerminated && kill(pid, 0) == 0 {
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                if !child.isTerminated && kill(pid, 0) == 0 { throw Failure.notReady }
                 return false
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
         return false
+    }
+
+    // Older helpers wait for their direct child's ready file. Relay only
+    // after the independent GUI has restored its snapshot and acknowledged.
+    static func resumeFromLegacyHelper(ticket: UUID) -> Never {
+        let parent = getppid()
+        let install = Self(ticket: ticket, cacheID: UUID(), build: 0)
+        let snapshot = UpdateHandoff.url(OddotEdition.appSupportURL.appendingPathComponent("desktop"), ticket)
+        guard Bundle.main.bundleURL.path == target.path,
+              (try? ownedDirectory(install.stage)) == true,
+              FileManager.default.fileExists(atPath: snapshot.path)
+        else { exit(64) }
+        do {
+            guard try install.launch() else { exit(1) }
+            let relay = acknowledgement(under: applications, ticket: ticket, pid: getpid())
+            try writePrivate(Data(ticket.uuidString.utf8), to: relay)
+            // Stay alive until the old updater has consumed the relay.
+            while getppid() == parent && FileManager.default.fileExists(atPath: relay.path) {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            exit(0)
+        } catch {
+            // Do not race a potentially running successor with an old helper's
+            // rollback. Its bounded timeout preserves the backup and snapshot.
+            while getppid() == parent { Thread.sleep(forTimeInterval: 0.2) }
+            exit(1)
+        }
     }
 
     static func withInstallationLock<T>(for target: URL, in cache: URL, _ perform: () throws -> T) throws -> T {

@@ -295,13 +295,18 @@ class LocalAgents:
         elif not r["ready"]:
             raise ValueError("native_unavailable")
         elif kind == "antigravity":
-            path = self.root / ".gemini" / r["origin"] / "conversation_summaries.db"
-            if r["origin"] not in (
-                "antigravity",
-                "antigravity-cli",
-            ) or not sources.exists(path, self.root):
+            if r["origin"] not in ("antigravity", "antigravity-cli"):
                 raise ValueError("missing_source")
-            stream = sources.ag_messages(path, r["id"], after)
+            lookup = Path(r["lookup"]) if r.get("lookup") else None
+            if lookup and sources.is_ag_transcript(
+                lookup, self.root, r["origin"], r["id"]
+            ):
+                stream = sources.ag_messages(lookup, r["id"], after)
+            else:
+                path = self.root / ".gemini" / r["origin"] / "conversation_summaries.db"
+                if not sources.exists(path, self.root):
+                    raise ValueError("missing_source")
+                stream = sources.ag_messages(path, r["id"], after)
         else:
             path = Path(r["path"])
             if (

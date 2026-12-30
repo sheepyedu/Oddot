@@ -10,6 +10,11 @@ from pathlib import Path
 from ..core import Item, Store, digest, utc
 
 ROOT = Path.home() / "Documents/TencentMeeting"
+FALLBACK_ROOTS = (
+    Path.home() / "Documents/TencentMeeting",
+    Path.home() / "Documents/WeMeet",
+    Path.home() / "Movies/TencentMeeting",
+)
 BUNDLE = "com.tencent.meeting"
 MATCH = re.compile(
     r"腾讯会议|騰訊會議|\btencent\s*meeting\b|wemeet://|(?<![\w.-])meeting\.(?:qq|tencent)\.com(?=[/:?\s#]|$)",
@@ -108,7 +113,7 @@ def files(root):
                 continue
             if entry.is_dir(follow_symlinks=False):
                 yield from files(Path(entry.path))
-            elif entry.name.lower().endswith(".mp4") and entry.is_file(
+            elif entry.name.lower().endswith((".mp4", ".m4a")) and entry.is_file(
                 follow_symlinks=False
             ):
                 yield Path(entry.path)
@@ -147,7 +152,16 @@ def recording(path, root):
 
 class Local:
     def __init__(self, folder=None, *, calendar=False, usage=False, store=None):
-        self.root = Path(folder or ROOT).expanduser().absolute()
+        if folder is not None:
+            resolved = Path(folder)
+        elif ROOT.is_dir() and not ROOT.is_symlink():
+            resolved = ROOT
+        else:
+            resolved = next(
+                (p for p in FALLBACK_ROOTS if p.is_dir() and not p.is_symlink()),
+                ROOT,
+            )
+        self.root = resolved.expanduser().absolute()
         self.calendar = calendar
         self.usage = usage
         self.store = store
@@ -158,8 +172,26 @@ class Local:
         return "tencent-local:" + str(self.root.resolve())
 
     def read(self):
+        valid_recordings = 0
+        skipped_invalid = 0
+        last_invalid = None
         for path in files(self.root):
-            yield recording(path, self.root)
+            try:
+                item = recording(path, self.root)
+            except Problem as exc:
+                if str(exc) == "file_changing":
+                    self.counts["skipped"] += 1
+                    continue
+                if str(exc) == "invalid_mp4":
+                    self.counts["skipped"] += 1
+                    skipped_invalid += 1
+                    last_invalid = exc
+                    continue
+                raise
+            valid_recordings += 1
+            yield item
+        if valid_recordings == 0 and skipped_invalid > 0 and last_invalid is not None:
+            raise last_invalid
         if not (self.calendar or self.usage):
             return
         store = self.store or Store()

@@ -14,6 +14,17 @@ import SQLite3
         let extras = manifest.extraSourceIDs
         precondition(OddotEdition.current.rawValue == edition && manifest.id == edition)
         precondition(OddotEdition.isCodex == (edition == "codex") && OddotEdition.isDeepSeek == (edition == "deepseek"))
+        // Application names follow the installed edition, even after a language change.
+        let name = edition == "codex" ? "Oddot" : "奇异点"
+        precondition(OddotEdition.displayName == name)
+        for english in [false, true] {
+            precondition(SectionID.oddot.title(english) == name)
+            precondition(TimelineEvent.source(ProfileMigration.previousName.lowercased(), english) == name)
+            let guide = ExtraSource.catalogGuide("在 Oddot 中打开 Oddot Weather",
+                agent: "Open Oddot Weather in Oddot", english: english)
+            let zh = edition == "codex" ? "在 Oddot 中打开 Oddot Weather" : "在奇异点中打开 Oddot Weather"
+            precondition(guide == (english ? "Open Oddot Weather in \(name)" : zh))
+        }
         precondition(!OddotEdition.usesFullCatalog)
         precondition(manifest.supportsWeChatImport == OddotEdition.isDeepSeek)
         precondition(OddotEdition.current.supportsWeChatImport == manifest.supportsWeChatImport)

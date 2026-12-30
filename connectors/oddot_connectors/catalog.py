@@ -79,7 +79,7 @@ MESSAGES = {
 
 BROWSER = {
     "auth": "read_local_history",
-    "browsers": ["safari", "chrome", "edge", "brave"],
+    "browsers": ["safari", "chrome", "edge", "brave", "arc", "comet", "dia", "vivaldi"],
     "command": ["oddot-connect", "browser"],
     "fields": [
         {"name": "include", "control": "profile_multi_select", "required": True},

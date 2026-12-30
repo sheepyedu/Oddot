@@ -112,18 +112,39 @@ def native(text, media, zone):
         }
 
 
+def _register_member(members, entry):
+    if not isinstance(entry, dict):
+        return
+    mid = entry.get("platformId") or entry.get("id") or entry.get("sender")
+    name = (
+        entry.get("accountName")
+        or entry.get("remark")
+        or entry.get("nickname")
+        or entry.get("displayName")
+        or entry.get("name")
+    )
+    if isinstance(mid, str) and mid and isinstance(name, str) and name:
+        members[mid] = name
+
+
 def chatlab(text, lines, zone):
+    members = {}
     if lines:
         objects = (json.loads(line) for line in io.StringIO(text) if line.strip())
         header = next(objects, None)
         if not isinstance(header, dict) or header.get("_type") != "header":
             raise ValueError("missing_header")
+        if isinstance(header.get("members"), list):
+            for entry in header["members"]:
+                _register_member(members, entry)
 
         def records():
             for obj in objects:
                 if obj["_type"] == "message":
                     yield obj
-                elif obj["_type"] != "member":
+                elif obj["_type"] == "member":
+                    _register_member(members, obj)
+                else:
                     raise ValueError("bad_record")
 
         messages = records()
@@ -132,6 +153,9 @@ def chatlab(text, lines, zone):
         messages = header["messages"]
         if not isinstance(messages, list):
             raise ValueError("bad_messages")
+        if isinstance(header.get("members"), list):
+            for entry in header["members"]:
+                _register_member(members, entry)
     meta = header["meta"]
     if not header["chatlab"]["version"] or meta["platform"].lower() not in (
         "weixin",
@@ -144,17 +168,22 @@ def chatlab(text, lines, zone):
         ts = obj["timestamp"]
         if type(ts) is not int or not 0 <= ts < 10**10:
             raise ValueError("expected_epoch_seconds")
+        sender_id = obj.get("sender")
+        account_name = obj.get("accountName")
+        if account_name is None and isinstance(sender_id, str):
+            account_name = members.get(sender_id)
         if (
-            not isinstance(obj["sender"], str)
-            or not obj["sender"]
-            or not isinstance(obj["accountName"], str)
-            or type(obj["type"]) is not int
+            not isinstance(sender_id, str)
+            or not sender_id
+            or not isinstance(account_name, str)
+            or type(obj.get("type")) is not int
+            or "content" not in obj
             or not isinstance(obj["content"], (str, type(None)))
         ):
             raise ValueError("bad_message")
         yield {
-            "sender": obj["accountName"],
-            "sender_id": obj["sender"],
+            "sender": account_name,
+            "sender_id": sender_id,
             "group_name": meta.get("name"),
             "group_id": meta.get("groupId"),
             "time": datetime.fromtimestamp(ts, UTC)
@@ -163,7 +192,7 @@ def chatlab(text, lines, zone):
             "precision": "second",
             "body": obj["content"],
             "type": obj["type"],
-            "mine": obj["sender"] == owner
+            "mine": sender_id == owner
             if isinstance(owner, str) and owner
             else None,
             "id": obj.get("platformMessageId"),

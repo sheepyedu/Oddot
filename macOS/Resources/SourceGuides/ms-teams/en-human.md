@@ -2,11 +2,15 @@
 
 Read a selected chat or channel and its replies with built-in browser PKCE OAuth.
 
-Third-party connector. Verify the publisher and scope before granting access.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://entra.microsoft.com/
 
-![Microsoft Teams](../../GuideImages/ms-teams/en.svg)
+## Setup steps
+
+![Microsoft Teams setup workflow](../../GuideImages/ms-teams/en.svg)
+
+![Oddot setup screen](../../GuideImages/ms-teams/ui-zh.png)
 
 1. Microsoft Entra · Register a public desktop app at https://entra.microsoft.com/ with redirect URI http://localhost.
 
@@ -18,6 +22,6 @@ Third-party connector. Verify the publisher and scope before granting access.
 
 5. Oddot · Confirm below and click Connect and sync. Manual token/JSON remains available as a fallback.
 
-## Sync and privacy
+## Privacy & security
 
 Refreshes every 20 minutes while Oddot runs. When enabled, matching records may be sent to your selected model for search or review. Pause or disconnect in details.

@@ -1,23 +1,29 @@
 # QWeather
 
-Dedicated host live weather, alerts and lifestyle indices
+Dedicated host live weather, hourly/multi-day forecasts and alerts
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official API · **Estimated clicks**: 3 · **Official console**: https://console.qweather.com
 
-![QWeather](../../GuideImages/qweather/en.svg)
+## Setup steps
 
-1. QWeather Console · Sign in at https://console.qweather.com, copy your dedicated API Host from Settings (must end with `.qweatherapi.com`; do not use deprecated shared public hosts), and create an Ed25519 JWT credential (upload your Ed25519 public key and record the Credential ID and Project ID) or a project API key.
+![QWeather setup workflow](../../GuideImages/qweather/en.svg)
 
-2. Oddot · Open QWeather in Oddot, enter your dedicated `.qweatherapi.com` host, and provide your Ed25519 JWT credential or API key. Oddot connects only to your dedicated host and stores keys solely in macOS Keychain.
+![QWeather official portal screenshot](../../GuideImages/qweather/portal.png)
 
-3. Verify connection · Confirm the third-party notice and click Connect and sync to validate dedicated-host reachability and Ed25519 JWT or API key authentication.
+![Oddot setup screen](../../GuideImages/qweather/ui-zh.png)
 
-4. Query weather in Home chat · Check live city weather, hourly and multi-day forecasts, severe weather alerts, air quality and lifestyle indices directly in Home chat.
+1. Copy your dedicated host from QWeather Console · Sign in at https://console.qweather.com, copy your assigned dedicated API host ending in `.qweatherapi.com` (legacy public hosts are disabled), and prepare either a project API key or Ed25519 JWT credentials.
 
-## Authentication and privacy
+2. Fill the two dedicated fields · Open QWeather in Oddot and fill **Dedicated host** (e.g. `abc123.re.qweatherapi.com`) and **Default city or lon,lat** (e.g. `Beijing` or `116.41,39.92`, required).
 
-- Dedicated host and Ed25519 requirement: A console-assigned `.qweatherapi.com` dedicated host is mandatory, with official Ed25519 JWT signing preferred (console API keys are also supported). Private keys and tokens stay exclusively in macOS Keychain.
-- Strictly read-only weather queries without reading device location history; only the cities or coordinates you ask about are transmitted.
-- Quota usage follows the QWeather Console. Pause or disconnect anytime in details to clear local credentials, and revoke public keys or rotate credentials at https://console.qweather.com.
+3. Use API Key or 1-click Ed25519 keypair generation · Under `API Key`, click Smart paste to fill your key from JSON, `curl` or raw text. Under `Ed25519 JWT`, click **Generate Ed25519 keypair** — Oddot fills the PKCS#8 private PEM locally and copies the public PEM to your clipboard to paste into the QWeather Console, then enter Project ID (`sub`) and Credential ID (`kid`).
+
+4. Connect and query forecasts · Check the third-party confirmation and click Connect and sync to query live weather, hourly/multi-day forecasts, alerts, AQI and lifestyle indices in Home chat.
+
+## Privacy & security
+
+- Official dedicated host & Ed25519 JWT: Connects exclusively to your `.qweatherapi.com` host (blocking legacy public or unofficial hosts). Private keys and API keys are stored strictly in macOS Keychain.
+- Read-only & location privacy: Never accesses device location history; sends only the default city or locations explicitly mentioned in chat.
+- Quotas & revocation: Quotas follow https://console.qweather.com; disconnect anytime to clear Keychain credentials and revoke public keys or API keys in the console.

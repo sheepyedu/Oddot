@@ -1,22 +1,29 @@
 # RollingGo Hotel
 
-Live hotel search, room policies and tags
+Live hotel prices, room policies and filter tags
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official API / MCP · **Estimated clicks**: 2 · **Official portal**: https://rollinggo.store/apply
 
-![RollingGo Hotel](../../GuideImages/rollinggo-hotel/en.svg)
+## Setup steps
 
-1. RollingGo / DidaTravel Open Center · Register at the RollingGo / DidaTravel Open Center and obtain your free API key (free with unlimited calls).
+![RollingGo Hotel setup workflow](../../GuideImages/rollinggo-hotel/en.svg)
 
-2. Oddot · Open RollingGo Hotel in Oddot and paste your API key. Oddot connects directly to the official remote MCP (https://mcp.rollinggo.cn/mcp) and stores your key only in macOS Keychain.
+![RollingGo Hotel official portal screenshot](../../GuideImages/rollinggo-hotel/portal.png)
 
-3. Verify connection · Click Connect and sync to verify connectivity and available hotel search tools.
+![Oddot setup screen](../../GuideImages/rollinggo-hotel/ui-zh.png)
 
-4. Live search and booking · Search global hotel prices, room cancellation policies and filter tags in Home chat. If you choose to book, Oddot requires explicit confirmation before redirecting you to Alipay for payment.
+1. Apply for a free RollingGo API key · Visit https://rollinggo.store/apply to register and get a free API key (or double-click the bundled `.command` script).
 
-## Booking safety and privacy
+2. Pick endpoint node & Smart paste · Open RollingGo Hotel in Oddot, select your service endpoint — Mainland (`https://mcp.rollinggo.cn/mcp`) or Other regions (`https://mcp.rollinggo.ai/mcp`) — then click Smart paste to extract your API key from JSON, `curl` or raw text (saved to macOS Keychain).
 
-- Price checks, room policies and tag filters are read-only. Any booking requires explicit confirmation, and payment is completed via Alipay with no automatic charging.
-- Your API key stays only in macOS Keychain. Pause or disconnect anytime in details, and rotate keys in the Open Center.
+3. Verify connection · Check the third-party confirmation and click Connect and sync to load the official hotel search tools.
+
+4. Search read-only & confirm bookings · Search live room prices, refund policies and amenity filters in Home chat automatically; any booking or payment tool is strictly confirmation-gated and completed externally via Alipay.
+
+## Privacy & security
+
+- Official remote MCP channel: Free key via https://rollinggo.store/apply supporting both official endpoints (`mcp.rollinggo.cn` and `mcp.rollinggo.ai`) with HTTPS allowlists and no redirects.
+- Financial confirmation gate: Price and policy lookups run read-only; any booking or checkout requires explicit user confirmation and external Alipay payment — Oddot never charges automatically.
+- Credential safety: API keys stay in macOS Keychain; disconnect anytime to remove local keys and cache.

@@ -24,9 +24,9 @@ import Foundation
         let envelope = try ReleaseFeed.read(
             base.appendingPathComponent("manifest.json"), limit: ReleaseFeed.maxManifest)
         let signed = try ReleaseFeed.authenticate(envelope, key: key)
-        let name = "Oddot-\(signed.build).zip"
+        let name = ReleaseFeed.archiveName(signed.build)
         try ReleaseFeed.verifyArchive(base.appendingPathComponent(name), offer: signed)
-        if args[1] == "online" {
+        do {
             let fm = FileManager.default
             let tmp = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
             try fm.createDirectory(
@@ -44,19 +44,21 @@ import Foundation
                 try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(
                     to: contents.appendingPathComponent("Info.plist"))
             }
-            let url = try ReleaseFeed.endpoint(nil)
-            try simulate(signed.build - 1)
-            guard let offered = try await ReleaseFeed.check(at: url, installedApp: tmp), offered == signed else {
-                throw Failure.invalid
+            let url = args[1] == "online" ? try ReleaseFeed.endpoint(nil) : base.appendingPathComponent("manifest.json")
+            // Build 1 has no valid predecessor. Always check the equal-build path.
+            if signed.build > 1 {
+                try simulate(signed.build - 1)
+                guard let offered = try await ReleaseFeed.check(at: url, installedApp: tmp), offered == signed else {
+                    throw Failure.invalid
+                }
+                let archive = try await ReleaseFeed.download(
+                    offered, from: url, installedApp: tmp, cache: tmp.appendingPathComponent("cache"))
+                try ReleaseFeed.verifyArchive(archive, offer: signed)
+                print("PASS previous build sees update, ZIP downloaded and authenticated")
             }
-            let archive = try await ReleaseFeed.download(
-                offered, from: url, installedApp: tmp, cache: tmp.appendingPathComponent("cache"))
-            try ReleaseFeed.verifyArchive(archive, offer: signed)
             try simulate(signed.build)
             guard try await ReleaseFeed.check(at: url, installedApp: tmp) == nil else { throw Failure.invalid }
-            print(
-                "PASS HTTPS: previous build sees update, ZIP downloaded and authenticated, current build gets no update."
-            )
+            print("PASS", args[1], "current build gets no update")
         }
         print("Verified \(signed.version) build \(signed.build), \(signed.bytes) bytes, SHA-256 \(signed.sha256)")
     }

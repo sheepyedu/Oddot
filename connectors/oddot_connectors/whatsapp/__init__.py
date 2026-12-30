@@ -120,10 +120,15 @@ class WhatsAppConnector(MessagesConnector):
         except Problem as e:
             if str(e) == "messages_unavailable":
                 raise Problem("whatsapp_unavailable") from None
+            if str(e) == "messages_busy":
+                raise Problem("whatsapp_busy") from None
             raise
         except sqlite3.DatabaseError as e:
-            if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_NOTADB:
+            code = getattr(e, "sqlite_errorcode", 0) & 255
+            if code == sqlite3.SQLITE_NOTADB:
                 raise Problem("unsupported_store") from None
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise Problem("whatsapp_busy") from None
             raise
 
     def identity(self):

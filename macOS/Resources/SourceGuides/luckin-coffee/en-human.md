@@ -2,11 +2,17 @@
 
 In-store pickup lookup, menu pricing and confirmed ordering
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://open.lkcoffee.com/mcp
 
-![Luckin Coffee](../../GuideImages/luckin-coffee/en.svg)
+## Setup steps
+
+![Luckin Coffee setup workflow](../../GuideImages/luckin-coffee/en.svg)
+
+![Luckin Coffee official portal screenshot](../../GuideImages/luckin-coffee/portal.png)
+
+![Oddot setup screen](../../GuideImages/luckin-coffee/ui-zh.png)
 
 1. Luckin Open Platform · Sign in with your Luckin account at https://open.lkcoffee.com/mcp, enable personal MCP access and copy your token (tokens remain valid for roughly 30 days and require periodic renewal).
 
@@ -16,7 +22,9 @@ Third-party connector. Verify the publisher and access scope to protect your pri
 
 4. Browse, price and order pickup · Looking up nearby pickup stores, drink customizations, coupon pricing and pickup codes runs automatically in Home chat; only in-store pickup is supported (delivery is not supported). Before creating any order, Oddot always shows a confirmation dialog to review store, items and total; payment is completed via the official checkout link or Luckin app.
 
-## Payment safety and privacy
+> Quick-start tip: Oddot supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 - Pickup-only scope and payment: Only in-store pickup ordering is supported (no delivery). Oddot never charges automatically; final payment always happens in the official checkout page or Luckin app.
 - Token renewal: Personal Luckin MCP tokens expire after approximately 30 days. Regenerate a fresh token on the official portal and update it in Oddot when needed; Oddot never stores your account password.

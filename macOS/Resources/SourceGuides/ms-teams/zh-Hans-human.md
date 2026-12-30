@@ -4,9 +4,13 @@
 
 来自第三方的连接器。请核对发布者和读取范围，避免泄露个人信息。
 
+> **接入方式**：官方通道 · **预计点击**：约 2–3 次 · **官方入口**：https://entra.microsoft.com/
+
 ## 操作步骤
 
-![Microsoft Teams](../../GuideImages/ms-teams/zh-Hans.svg)
+![Microsoft Teams 接入流程](../../GuideImages/ms-teams/zh-Hans.svg)
+
+![奇异点实机配置界面](../../GuideImages/ms-teams/ui-zh.png)
 
 1. Microsoft Entra · 在 https://entra.microsoft.com/ 注册桌面应用，启用公共客户端，重定向 URI 添加 http://localhost。
 
@@ -18,6 +22,6 @@
 
 5. Oddot · 勾选确认后点「连接并同步」。403 请核对管理员同意，404 请核对频道 ID。也支持切换手动粘贴令牌/JSON。
 
-## 同步与隐私
+## 隐私与安全
 
 默认每 20 分钟在 Oddot 运行时更新。开启「用于 Oddot」后，相关记录可用于检索、整理和复盘，可能发送给所选模型。可在详情页暂停或断开。

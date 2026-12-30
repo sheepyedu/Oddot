@@ -110,8 +110,31 @@ def run(a, db=None):
     else:
         if a.folder or a.usage or a.calendar:
             raise ValueError("local only")
-        obj = Zoom(oauth.get_credentials(a.profile), days=a.days, chat=a.chat)
-        options = {"chat": a.chat, "days": a.days}
+
+        def _run_cloud(creds):
+            cloud_obj = Zoom(creds, days=a.days, chat=a.chat)
+            cloud_options = {"chat": a.chat, "days": a.days}
+            db.check_account(name, cloud_obj.identity())
+            if a.cmd == "probe":
+                count = sum(1 for _ in cloud_obj.items(10000, {}))
+                return {
+                    "accessible": True,
+                    "source": name,
+                    "records": count,
+                    "counts": cloud_obj.counts,
+                }
+            cloud_options["counts"] = cloud_obj.counts
+            result = db.sync(name, cloud_obj, 10000, full=True, options=cloud_options)
+            return {**result, **cloud_options}
+
+        creds = oauth.get_credentials(a.profile)
+        try:
+            return _run_cloud(creds)
+        except RuntimeError as exc:
+            if str(exc) != "http_401" or not creds.get("refresh"):
+                raise
+            refreshed = oauth.get_credentials(a.profile, force_refresh=True)
+            return _run_cloud(refreshed)
     db.check_account(name, obj.identity())
     if a.cmd == "probe":
         count = sum(1 for _ in obj.items(10000, {}))

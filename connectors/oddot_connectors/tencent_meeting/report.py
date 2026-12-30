@@ -25,18 +25,47 @@ HEADERS = {
         "参会用户昵称",
         "参会成员名称",
         "参会用户",
+        "name",
+        "participant name",
+        "user name",
+        "username",
+        "display name",
+        "nickname",
+        "attendee name",
+        "member name",
     ),
-    "first": ("首次入会时间", "入会时间", "首次进入会议时间"),
+    "first": (
+        "首次入会时间",
+        "入会时间",
+        "首次进入会议时间",
+        "join time",
+        "first join time",
+        "entry time",
+    ),
     "last": (
         "最后退会时间",
         "最后离会时间",
         "离会时间",
         "退会时间",
         "最后退出会议时间",
+        "leave time",
+        "last leave time",
+        "exit time",
     ),
-    "seconds": ("累计参会时长", "累计入会时长", "参会时长", "入会时长", "累计参会时间"),
-    "times": ("入会次数", "参会次数"),
+    "seconds": (
+        "累计参会时长",
+        "累计入会时长",
+        "参会时长",
+        "入会时长",
+        "累计参会时间",
+        "duration",
+        "total duration",
+        "attendance duration",
+        "meeting duration",
+    ),
+    "times": ("入会次数", "参会次数", "join count", "times joined", "joins"),
 }
+_HEADER_SETS = {k: {c.casefold() for c in v} for k, v in HEADERS.items()}
 
 
 def timestamp(v):
@@ -60,10 +89,17 @@ def seconds(v, header):
     m = re.fullmatch(r"(?:(\d+)小时)?(?:(\d+)分(?:钟)?)?(?:(\d+)秒)?", s)
     if s and m:
         return sum(int(n or 0) * k for n, k in zip(m.groups(), (3600, 60, 1)))
+    m_en = re.fullmatch(
+        r"(?i)(?:(\d+)\s*(?:h|hr|hrs|hour|hours))?\s*(?:(\d+)\s*(?:m|min|mins|minute|minutes))?\s*(?:(\d+)\s*(?:s|sec|secs|second|seconds))?",
+        s,
+    )
+    if s and m_en and any(m_en.groups()):
+        return sum(int(n or 0) * k for n, k in zip(m_en.groups(), (3600, 60, 1)))
     if re.fullmatch(r"\d+(?:\.\d+)?", s):
-        if "秒" in header:
+        hdr = header.lower()
+        if "秒" in header or "sec" in hdr:
             return round(float(s))
-        if "分钟" in header:
+        if "分钟" in header or "min" in hdr:
             return round(float(s) * 60)
     return None
 
@@ -98,17 +134,26 @@ def read_report(path, member):
                 if not fields:
                     cols = [str(c or "").strip() for c in row]
                     for i, v in enumerate(cols):
-                        if v.rstrip("：:") in ("会议主题", "会议名称", "会议号"):
+                        label_key = v.rstrip("：:").strip().casefold()
+                        if label_key in (
+                            "会议主题",
+                            "会议名称",
+                            "会议号",
+                            "meeting topic",
+                            "meeting name",
+                            "topic",
+                            "meeting id",
+                        ):
                             val = next((x for x in cols[i + 1 :] if x), "")
-                            if v.startswith("会议号"):
+                            if label_key in ("会议号", "meeting id"):
                                 meeting = val
                             else:
                                 title = clean(val)
                     fields = {
                         k: i
-                        for k, choices in HEADERS.items()
+                        for k, choices in _HEADER_SETS.items()
                         for i, x in enumerate(cols)
-                        if re.split(r"[（(]", x)[0].strip() in choices
+                        if re.split(r"[（(]", x)[0].strip().casefold() in choices
                     }
                     if not {"name", "first", "last"} <= fields.keys():
                         fields = {}
@@ -134,9 +179,25 @@ def read_report(path, member):
                 found.append((start, end, times, duration))
     if not recognized:
         raise Problem("report_schema")
-    if len(found) != 1:
-        raise Problem("member_ambiguous" if found else "member_missing")
-    start, end, times, duration = found[0]
+    if not found:
+        raise Problem("member_missing")
+    if len(found) == 1:
+        start, end, times, duration = found[0]
+    else:
+        ordered = sorted(found, key=lambda r: (r[0], r[1]))
+        overlapping = any(
+            ordered[i][0] < ordered[i - 1][1] for i in range(1, len(ordered))
+        )
+        already_summarized = any(r[2] is not None and r[2] > 1 for r in ordered)
+        if overlapping or already_summarized:
+            raise Problem("member_ambiguous")
+        start = ordered[0][0]
+        end = ordered[-1][1]
+        times = sum(r[2] if r[2] is not None else 1 for r in ordered)
+        durs = [r[3] for r in ordered]
+        duration = sum(durs) if all(d is not None for d in durs) else None
+        if duration is not None and (duration < 0 or duration > end - start + 60):
+            raise Problem("report_duration")
     return Item(
         "attendance-" + digest(f"{meeting or title}|{start}|{member}"),
         utc(start),

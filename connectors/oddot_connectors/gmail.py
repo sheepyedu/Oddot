@@ -45,7 +45,12 @@ class Gmail(Http):
                 if id in previous:
                     yield previous[id]
                 else:
-                    r, raw = self.raw(id)
+                    try:
+                        r, raw = self.raw(id)
+                    except RuntimeError as exc:
+                        if str(exc) == "http_404":
+                            continue
+                        raise
                     item = parse(
                         raw,
                         id,

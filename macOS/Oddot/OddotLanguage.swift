@@ -10,7 +10,10 @@ enum OddotLanguage {
     static var english: Bool {
         usesEnglish(UserDefaults.standard.string(forKey: "language"), preferred: Locale.preferredLanguages)
     }
-    static func text(_ zh: String, _ en: String) -> String { english ? en : zh }
+    static func text(_ zh: String, _ en: String) -> String {
+        if zh == "奇异点" && en == "Oddot" { return OddotEdition.displayName }
+        return english ? en : zh
+    }
 
     // Only for bundled guides and verified packages. Keep executable paths,
     // package filenames, helper names and the exact Shortcuts name intact.

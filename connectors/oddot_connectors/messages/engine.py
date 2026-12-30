@@ -9,6 +9,7 @@ import os
 import plistlib
 import re
 import sqlite3
+import stat
 import tempfile
 import time
 import unicodedata
@@ -157,19 +158,122 @@ def write_json(path, data):
         Path(tmp).unlink(missing_ok=True)
 
 
+MAX_COPY_BYTES = 512 * 1024 * 1024
+READONLY_TIMEOUT = 8
+
+
+def _copy_regular(src, dst, remaining):
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Problem("messages_unavailable")
+        if st.st_size > remaining:
+            raise Problem("messages_unavailable")
+        copied = 0
+        with os.fdopen(fd, "rb", closefd=False) as reader, dst.open("wb") as writer:
+            while True:
+                chunk = reader.read(1024 * 1024)
+                if not chunk:
+                    break
+                copied += len(chunk)
+                if copied > remaining:
+                    raise Problem("messages_unavailable")
+                writer.write(chunk)
+        return copied
+    finally:
+        os.close(fd)
+
+
+def _temp_copy_readonly(path):
+    tmp = tempfile.TemporaryDirectory(prefix="oddot-sqlite-")
+    try:
+        os.chmod(tmp.name, 0o700)
+        dst = Path(tmp.name) / path.name
+        remaining = MAX_COPY_BYTES
+        remaining -= _copy_regular(path, dst, remaining)
+        for suffix in ("-wal", "-shm"):
+            side = Path(str(path) + suffix)
+            try:
+                st = side.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise Problem("messages_unavailable")
+            remaining -= _copy_regular(side, Path(str(dst) + suffix), remaining)
+        db = sqlite3.connect(dst.as_uri() + "?mode=ro", uri=True, timeout=8)
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("BEGIN")
+            db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            return db, tmp
+        except sqlite3.OperationalError:
+            db.close()
+            db = sqlite3.connect(dst, timeout=8)
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA temp_store=MEMORY")
+                db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                return db, tmp
+            except Exception:
+                db.close()
+                raise
+        except Exception:
+            db.close()
+            raise
+    except Exception:
+        tmp.cleanup()
+        raise
+
+
 @contextmanager
 def readonly(path):
     try:
-        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=8)
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            raise Problem("messages_unavailable")
+    except OSError:
+        raise Problem("messages_unavailable") from None
+    try:
+        db = sqlite3.connect(
+            path.as_uri() + "?mode=ro", uri=True, timeout=READONLY_TIMEOUT
+        )
     except sqlite3.Error:
         raise Problem("messages_unavailable") from None
-    with closing(db):
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA query_only=ON")
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("PRAGMA temp_store=MEMORY")
-        db.execute("BEGIN")
+    tmp = None
+    try:
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("BEGIN")
+            db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            db.close()
+            try:
+                db, tmp = _temp_copy_readonly(path)
+            except sqlite3.OperationalError as fallback_exc:
+                fcode = getattr(fallback_exc, "sqlite_errorcode", 0) & 255
+                if fcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise Problem("messages_busy") from None
+                raise
         yield db
+    finally:
+        db.close()
+        if tmp is not None:
+            tmp.cleanup()
 
 
 REQUIRED = {
@@ -186,7 +290,6 @@ REQUIRED = {
         "is_sent",
         "is_finished",
         "is_system_message",
-        "schedule_state",
     },
     "chat": {"guid", "display_name", "chat_identifier", "is_blackholed", "style"},
     "chat_message_join": {"message_id", "chat_id"},
@@ -226,6 +329,11 @@ def select_sql(db, with_body=True):
             if "payload_data" in cols["message"]
             else "NULL AS payload"
         )
+    schedule_filter = (
+        " AND coalesce(m.schedule_state,0)=0"
+        if "schedule_state" in cols["message"]
+        else ""
+    )
     return (
         "SELECT "
         + ",".join(fields)
@@ -234,8 +342,9 @@ def select_sql(db, with_body=True):
       LEFT JOIN handle h ON h.rowid=m.handle_id
       WHERE NOT EXISTS (SELECT 1 FROM chat_recoverable_message_join r WHERE r.message_id=m.rowid)
       AND coalesce(m.date_retracted,0)=0 AND coalesce(m.is_spam,0)=0
-      AND coalesce(m.is_system_message,0)=0 AND coalesce(c.is_blackholed,0)=0
-      AND coalesce(m.schedule_state,0)=0 AND m.is_finished=1
+      AND coalesce(m.is_system_message,0)=0 AND coalesce(c.is_blackholed,0)=0"""
+        + schedule_filter
+        + """ AND m.is_finished=1
       AND (m.is_from_me=0 OR m.is_sent=1) AND m.date>0 AND m.guid IS NOT NULL AND c.guid IS NOT NULL"""
     )
 

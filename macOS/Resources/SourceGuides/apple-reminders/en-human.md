@@ -2,9 +2,13 @@
 
 Read titles, notes, dates and completion status.
 
-## Steps
+> **Channel**: Official (built-in) · **Estimated clicks**: 1–2 · **Permissions**: macOS System Settings
 
-![Reminders](../../GuideImages/apple-reminders/en.svg)
+## Setup steps
+
+![Reminders setup workflow](../../GuideImages/apple-reminders/en.svg)
+
+![Oddot setup screen](../../GuideImages/apple-reminders/ui-zh.png)
 
 1. Reminders · Create a list with one dated reminder. Note its exact name.
 
@@ -14,6 +18,6 @@ Read titles, notes, dates and completion status.
 
 4. Oddot · Sync and check the count. System reminders are never marked complete.
 
-## Sync and privacy
+## Privacy & security
 
 Refreshes every 20 minutes while Oddot runs. When enabled, matching records may be sent to your selected model for search or review. Pause or disconnect in details.

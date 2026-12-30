@@ -49,27 +49,71 @@ struct ConnectorLogo: View {
     }
     var size: CGFloat = 42
     private static let icons: [String: NSImage] = {
-        let appPaths = [
-            "feishu": "Lark", "notion": "Notion", "github": "GitHub Desktop",
-            "whatsapp": "WhatsApp", "zoom": "zoom.us", "tencent-meeting": "TencentMeeting",
-            "claude": "Claude", "antigravity": "Antigravity", "orca": "Orca", "wechat": "WeChat",
-            "browser": "Safari", "just-press-record": "Just Press Record",
+        let candidates: [String: (bundleIDs: [String], paths: [String])] = [
+            "feishu": (["com.bytedance.macos.feishu", "com.electron.lark"], ["/Applications/Feishu.app", "/Applications/Lark.app"]),
+            "feishu-workspace": (["com.bytedance.macos.feishu", "com.electron.lark"], ["/Applications/Feishu.app", "/Applications/Lark.app"]),
+            "notion": (["notion.id"], ["/Applications/Notion.app"]),
+            "github": (["com.github.GitHubClient"], ["/Applications/GitHub Desktop.app"]),
+            "whatsapp": (["net.whatsapp.WhatsApp"], ["/Applications/WhatsApp.app"]),
+            "zoom": (["us.zoom.xos"], ["/Applications/zoom.us.app"]),
+            "tencent-meeting": (["com.tencent.meeting"], ["/Applications/TencentMeeting.app"]),
+            "tencent-meeting-mcp": (["com.tencent.meeting"], ["/Applications/TencentMeeting.app"]),
+            "claude": (["com.anthropic.claudefordesktop"], ["/Applications/Claude.app"]),
+            "antigravity": (["com.google.antigravity"], ["/Applications/Antigravity.app"]),
+            "orca": (["com.stablyai.orca"], ["/Applications/Orca.app"]),
+            "wechat": (["com.tencent.xinWeChat"], ["/Applications/WeChat.app"]),
+            "wechat-export": (["com.tencent.xinWeChat"], ["/Applications/WeChat.app"]),
+            "browser": (["com.apple.Safari"], ["/Applications/Safari.app", "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"]),
+            "just-press-record": (["com.openplanetsoftware.just-press-record-macos"], ["/Applications/Just Press Record.app"]),
+            "apple-reminders": (["com.apple.reminders"], ["/System/Applications/Reminders.app"]),
+            "apple-notes": (["com.apple.Notes"], ["/System/Applications/Notes.app"]),
+            "apple-weather": (["com.apple.weather"], ["/System/Applications/Weather.app"]),
+            "calendar": (["com.apple.iCal"], ["/System/Applications/Calendar.app"]),
+            "messages": (["com.apple.MobileSMS"], ["/System/Applications/Messages.app"]),
+            "imap": (["com.apple.mail"], ["/System/Applications/Mail.app"]),
+            "usage": (["com.apple.ActivityMonitor"], ["/System/Applications/Utilities/Activity Monitor.app"]),
+            "wecom": (["com.tencent.WeWorkMac"], ["/Applications/WeCom.app", "/Applications/企业微信.app"]),
+            "slack": (["com.tinyspeck.slackmacgap"], ["/Applications/Slack.app"]),
+            "ms-teams": (["com.microsoft.teams2", "com.microsoft.teams"], ["/Applications/Microsoft Teams.app"]),
+            "linear": (["com.linear"], ["/Applications/Linear.app"]),
+            "qq-music": (["com.tencent.QQMusicMac"], ["/Applications/QQMusic.app"]),
+            "qq-music-community": (["com.tencent.QQMusicMac"], ["/Applications/QQMusic.app"]),
+            "netease-music": (["com.netease.163music"], ["/Applications/NeteaseMusic.app"]),
+            "dingtalk": (["com.alibaba.DingTalkMac"], ["/Applications/DingTalk.app"]),
+            "wps365": (["com.kingsoft.wpsoffice.mac"], ["/Applications/wpsoffice.app", "/Applications/WPS Office.app"]),
+            "baidu-netdisk": (["com.baidu.BaiduNetdisk-mac"], ["/Applications/BaiduNetdisk_mac.app", "/Applications/BaiduNetdisk.app"]),
+            "douyin": (["com.bytedance.douyin.desktop"], ["/Applications/Douyin.app", "/Applications/抖音.app"]),
+            "bilibili-shelf": (["com.bilibili.bilibiliPC"], ["/Applications/Bilibili.app"]),
+            "bilibili-community": (["com.bilibili.bilibiliPC"], ["/Applications/Bilibili.app"]),
+            "flomo": (["com.flomoapp.mac"], ["/Applications/flomo.app"]),
+            "dida365": (["com.TickTick.task.mac", "com.Dida.task.mac"], ["/Applications/TickTick.app", "/Applications/Dida.app"]),
+            "weread": (["com.tencent.weread"], ["/Applications/WeRead.app", "/Applications/微信读书.app"]),
+            "cubox": (["com.guaiqi.cubox"], ["/Applications/Cubox.app"]),
+            "yuque": (["com.yuque.app"], ["/Applications/Yuque.app", "/Applications/语雀.app"]),
+            "ximalaya": (["com.gemd.iting"], ["/Applications/Ximalaya.app", "/Applications/喜马拉雅.app"]),
         ]
-        var paths = appPaths.mapValues { "/Applications/\($0).app" }
-        paths["apple-reminders"]="/System/Applications/Reminders.app"
-        paths["apple-notes"]="/System/Applications/Notes.app"
-        paths["apple-weather"]="/System/Applications/Weather.app"
-        paths["wechat-export"]="/Applications/WeChat.app"
-        paths["wecom"]="/Applications/WeCom.app"
-        paths["slack"]="/Applications/Slack.app"
-        paths["ms-teams"]="/Applications/Microsoft Teams.app"
-        paths["calendar"] = "/System/Applications/Calendar.app"
-        paths["messages"] = "/System/Applications/Messages.app"
-        paths["imap"] = "/System/Applications/Mail.app"
-        paths["usage"] = "/System/Applications/Utilities/Activity Monitor.app"
-        return paths.compactMapValues {
-            FileManager.default.fileExists(atPath: $0) ? NSWorkspace.shared.icon(forFile: $0) : nil
+        var resolved = [String: NSImage]()
+        let fm = FileManager.default
+        let ws = NSWorkspace.shared
+        for (id, spec) in candidates {
+            var foundPath: String?
+            for bid in spec.bundleIDs {
+                if let url = ws.urlForApplication(withBundleIdentifier: bid) {
+                    foundPath = url.path
+                    break
+                }
+            }
+            if foundPath == nil {
+                for path in spec.paths where fm.fileExists(atPath: path) {
+                    foundPath = path
+                    break
+                }
+            }
+            if let foundPath {
+                resolved[id] = ws.icon(forFile: foundPath)
+            }
         }
+        return resolved
     }()
 
     @ViewBuilder private var mark: some View {
@@ -91,6 +135,10 @@ struct ConnectorLogo: View {
                     }
                 }
             }
+            .overlay(
+                RoundedRectangle(cornerRadius: size * 0.23)
+                    .strokeBorder(flow ? Color.primary.opacity(0.14) : Aizuri.outline.opacity(0.45), lineWidth: 0.75)
+            )
         } else if id == "oddot-pulse" {
             ZStack {
                 RoundedRectangle(cornerRadius: size * 0.23).fill(
@@ -105,16 +153,24 @@ struct ConnectorLogo: View {
                     .font(.system(size: size * 0.45, weight: .semibold))
                     .foregroundStyle(flow ? Color.white : Aizuri.washi)
             }
+            .overlay(
+                RoundedRectangle(cornerRadius: size * (flow ? 0.23 : 0.20))
+                    .strokeBorder(flow ? Color.clear : Aizuri.outline.opacity(0.35), lineWidth: 0.75)
+            )
         } else if id == "x" {
-            RoundedRectangle(cornerRadius: size * 0.23).fill(flow ? Color.black : Aizuri.indigo)
+            RoundedRectangle(cornerRadius: size * (flow ? 0.23 : 0.20)).fill(flow ? Color.black : Aizuri.indigo)
                 .overlay(Text("𝕏").font(.system(size: size * 0.67, weight: .medium)).foregroundStyle(flow ? Color.white : Aizuri.washi))
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * (flow ? 0.23 : 0.20))
+                        .strokeBorder(flow ? Color.white.opacity(0.18) : Aizuri.outline.opacity(0.35), lineWidth: 0.75)
+                )
         } else {
             let symbol =
                 [
                     "oddot": "slider.horizontal.3", "imap": "at", "eml": "envelope.open.fill",
                     "github": "arrow.triangle.branch", "notion": "doc.richtext.fill",
                     "whatsapp": "phone.bubble.fill", "feishu": "paperplane.fill",
-                    "tencent-meeting": "video.fill", "usage": "waveform.path.ecg",
+                    "tencent-meeting": "person.crop.rectangle.stack.fill", "usage": "waveform.path.ecg",
                     "orca": "square.stack.3d.up", "claude": "sunburst.fill", "antigravity": "triangle.fill",
                     "calendar": "calendar", "just-press-record": "waveform",
                     "wechat": "bubble.left.and.bubble.right.fill", "browser": "safari", "zoom": "video.fill",
@@ -141,31 +197,109 @@ struct ConnectorLogo: View {
                     "xiaoyuzhou-podcast":"headphones","social-snapshots":"archivebox.fill",
                     "rss-feeds":"dot.radiowaves.up.forward","finance-local":"chart.bar.xaxis",
                     "state-grid":"bolt.fill",
+                    "flomo":"lightbulb.fill","tencent-meeting-mcp":"video.circle.fill",
+                    "feishu-workspace":"calendar.badge.clock","zhihu-mcp":"questionmark.circle.fill",
+                    "baidu-maps":"map.circle.fill","tencent-maps":"location.circle.fill",
+                    "fliggy":"airplane.departure","flight-master":"airplane.circle.fill",
+                    "weibo":"bubble.left.and.text.bubble.right.fill","qq-music":"music.note.list",
+                    "qq-music-community":"music.quarternote.3","douyin":"play.square.stack.fill",
+                    "ximalaya":"headphones.circle.fill","baidu-netdisk":"externaldrive.connected.to.line.below.fill",
+                    "netease-music":"music.note.list","smzdm":"tag.fill",
+                    "huawei-health":"figure.walk.circle.fill","rail-12306-trips":"ticket.fill",
+                    "ctrip-trips":"airplane.departure","douban-community":"text.book.closed.fill",
+                    "xiaohongshu-community":"bookmark.square.fill","taobao":"bag.fill",
+                    "jd-orders":"shippingbox.fill","pinduoduo":"cart.fill",
+                    "xianyu":"tag.fill","vipshop":"gift.fill",
+                    "meituan":"takeoutbag.and.cup.and.straw.fill","eleme":"bicycle",
+                    "dianping":"fork.knife.circle.fill","dewu":"checkmark.seal.fill",
+                    "freshippo":"cart.fill","suning":"wrench.and.screwdriver.fill",
+                    "sf-express":"shippingbox.fill","cainiao":"cube.box.fill",
+                    "qunar":"airplane.departure","tongcheng":"briefcase.fill",
+                    "umetrip":"calendar.badge.clock","dida-chuxing":"car.2.fill",
+                    "air-china":"airplane.circle.fill","china-southern":"airplane.circle.fill",
+                    "kuaishou":"video.badge.checkmark","toutiao":"newspaper.fill",
+                    "keep-fitness":"figure.run.circle.fill","bilibili-community":"play.rectangle.on.rectangle.fill",
                 ][id] ?? "square.stack.3d.up.fill"
             if flow {
-                let fallback:Color = switch id {
-                case "wechat","wechat-export": .green
-                case "linear": Color(red:0.18,green:0.20,blue:0.39)
-                case "slack": Color(red:0.43,green:0.14,blue:0.43)
-                case "wecom","weread","dida365","tencent-docs","amap-maps","variflight","luckin-coffee","futu-cloud","qichacha","tianyancha","zhihu-open","dingtalk","home-assistant","bilibili-shelf": Color(red:0.12,green:0.49,blue:0.99)
-                case "mcdonalds","eastmoney","wps365","health-phr": Color(red:0.86,green:0.16,blue:0.12)
-                case "caiyun-weather","rollinggo-hotel","rail-12306","aqara-home","hellobike-hitch","qweather","ctrip-wendao","webdav-drives","xiaoyuzhou-podcast": .teal
-                case "cn-bills","yuque","ezbookkeeping","cn-invoices","state-grid","finance-local": Color(red:0.16,green:0.56,blue:0.38)
-                case "ms-teams","eml","cubox","neodb","social-snapshots": .indigo
-                case "apple-notes","didi-ride","kuaidi100","rss-feeds": .orange
+                let darkInkBrand = Set(["meituan", "xianyu", "fliggy", "suning"]).contains(id)
+                let fallback: Color = switch id {
+                case "notion": Color(red: 0.14, green: 0.14, blue: 0.16)
+                case "github": Color(red: 0.11, green: 0.13, blue: 0.16)
+                case "whatsapp": Color(red: 0.15, green: 0.76, blue: 0.37)
+                case "messages": Color(red: 0.20, green: 0.78, blue: 0.35)
+                case "calendar": Color(red: 0.90, green: 0.24, blue: 0.22)
+                case "just-press-record": Color(red: 0.85, green: 0.13, blue: 0.20)
+                case "claude": Color(red: 0.85, green: 0.47, blue: 0.31)
+                case "antigravity": Color(red: 0.08, green: 0.64, blue: 0.66)
+                case "google-workspace": Color(red: 0.26, green: 0.52, blue: 0.96)
+                case "wechat", "wechat-export": Color(red: 0.03, green: 0.76, blue: 0.38)
+                case "linear": Color(red: 0.24, green: 0.27, blue: 0.52)
+                case "slack": Color(red: 0.43, green: 0.14, blue: 0.43)
+                case "taobao": Color(red: 1.00, green: 0.31, blue: 0.00)
+                case "jd-orders": Color(red: 0.88, green: 0.15, blue: 0.11)
+                case "pinduoduo": Color(red: 0.88, green: 0.18, blue: 0.14)
+                case "meituan": Color(red: 1.00, green: 0.76, blue: 0.00)
+                case "eleme": Color(red: 0.00, green: 0.58, blue: 1.00)
+                case "dianping": Color(red: 1.00, green: 0.40, blue: 0.20)
+                case "bilibili-shelf", "bilibili-community": Color(red: 0.98, green: 0.45, blue: 0.60)
+                case "xiaohongshu-community": Color(red: 1.00, green: 0.14, blue: 0.26)
+                case "douban-community": Color(red: 0.00, green: 0.47, blue: 0.13)
+                case "keep-fitness": Color(red: 0.14, green: 0.78, blue: 0.54)
+                case "flomo": Color(red: 0.18, green: 0.77, blue: 0.46)
+                case "sf-express": Color(red: 0.20, green: 0.16, blue: 0.17)
+                case "cainiao": Color(red: 0.04, green: 0.42, blue: 0.92)
+                case "weibo": Color(red: 0.90, green: 0.22, blue: 0.14)
+                case "xianyu": Color(red: 1.00, green: 0.85, blue: 0.00)
+                case "vipshop": Color(red: 0.95, green: 0.01, blue: 0.50)
+                case "dewu": Color(red: 0.00, green: 0.76, blue: 0.76)
+                case "freshippo": Color(red: 0.00, green: 0.65, blue: 1.00)
+                case "suning": Color(red: 0.98, green: 0.68, blue: 0.08)
+                case "fliggy": Color(red: 1.00, green: 0.80, blue: 0.00)
+                case "douyin": Color(red: 0.11, green: 0.12, blue: 0.16)
+                case "kuaishou": Color(red: 1.00, green: 0.29, blue: 0.02)
+                case "toutiao": Color(red: 0.94, green: 0.25, blue: 0.26)
+                case "luckin-coffee": Color(red: 0.09, green: 0.17, blue: 0.43)
+                case "mcdonalds": Color(red: 0.85, green: 0.16, blue: 0.11)
+                case "netease-music": Color(red: 0.90, green: 0.00, blue: 0.15)
+                case "qq-music", "qq-music-community": Color(red: 0.12, green: 0.81, blue: 0.49)
+                case "ximalaya": Color(red: 0.97, green: 0.39, blue: 0.26)
+                case "yuque": Color(red: 0.00, green: 0.73, blue: 0.42)
+                case "home-assistant": Color(red: 0.09, green: 0.74, blue: 0.95)
+                case "wecom", "weread", "dida365", "tencent-docs", "amap-maps", "variflight", "qichacha", "tianyancha", "zhihu-open", "dingtalk", "tencent-meeting-mcp", "zhihu-mcp", "baidu-maps", "flight-master", "baidu-netdisk", "umetrip", "dida-chuxing", "china-southern", "feishu-workspace", "tencent-maps": Color(red: 0.12, green: 0.49, blue: 0.99)
+                case "eastmoney", "wps365", "health-phr", "smzdm", "huawei-health", "air-china": Color(red: 0.86, green: 0.16, blue: 0.12)
+                case "caiyun-weather", "rollinggo-hotel", "rail-12306", "aqara-home", "hellobike-hitch", "qweather", "ctrip-wendao", "webdav-drives", "xiaoyuzhou-podcast", "rail-12306-trips", "ctrip-trips", "qunar": .teal
+                case "cn-bills", "ezbookkeeping", "cn-invoices", "state-grid", "finance-local": Color(red: 0.16, green: 0.56, blue: 0.38)
+                case "ms-teams", "eml", "cubox", "neodb", "social-snapshots", "tongcheng": .indigo
+                case "apple-notes", "didi-ride", "kuaidi100", "rss-feeds", "futu-cloud": .orange
                 default: id.hasPrefix("local-") ? .indigo : .blue
                 }
-                RoundedRectangle(cornerRadius: size * 0.23).fill(fallback.gradient)
-                .overlay(Image(systemName: symbol).font(.system(size: size * 0.43)).foregroundStyle(.white))
+                RoundedRectangle(cornerRadius: size * 0.23).fill(
+                    id == "sf-express"
+                        ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.18, green: 0.18, blue: 0.20), Color(red: 0.76, green: 0.13, blue: 0.16)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        : AnyShapeStyle(fallback.gradient)
+                )
+                .overlay(
+                    Image(systemName: symbol)
+                        .font(.system(size: size * 0.43, weight: darkInkBrand ? .semibold : .regular))
+                        .foregroundStyle(darkInkBrand ? Color(red: 0.13, green: 0.12, blue: 0.10) : Color.white)
+                )
             } else {
                 let fallback: Color = switch id {
-                case "wechat", "wechat-export", "wecom", "slack", "whatsapp", "cn-bills", "ezbookkeeping", "cn-invoices", "state-grid", "yuque": Aizuri.jade
-                case "ms-teams", "eml", "linear", "github", "notion", "tencent-docs", "wps365", "qichacha", "tianyancha", "webdav-drives": Aizuri.slate
-                case "apple-notes", "apple-reminders", "weread", "dida365", "neodb", "cubox", "health-phr", "social-snapshots": Aizuri.moss
+                case "github", "notion", "douyin", "sf-express", "luckin-coffee", "orca", "codex": Aizuri.indigo
+                case "amap-maps", "baidu-maps", "tencent-maps", "variflight", "flight-master", "fliggy", "ctrip-wendao", "ctrip-trips", "qunar", "umetrip", "air-china", "china-southern", "rail-12306", "rail-12306-trips", "rollinggo-hotel", "dida-chuxing", "hellobike-hitch": Aizuri.azurite
+                case "wechat", "wechat-export", "wecom", "whatsapp", "messages", "cn-bills", "ezbookkeeping", "cn-invoices", "state-grid", "yuque", "flomo", "qq-music", "qq-music-community", "douban-community", "keep-fitness", "feishu-workspace", "dewu": Aizuri.jade
+                case "ms-teams", "eml", "linear", "tencent-docs", "wps365", "qichacha", "tianyancha", "webdav-drives", "tencent-meeting-mcp", "tencent-meeting", "baidu-netdisk", "tongcheng", "cainiao", "suning", "slack", "feishu", "zoom", "browser": Aizuri.slate
+                case "mcdonalds", "jd-orders", "pinduoduo", "weibo", "netease-music", "xiaohongshu-community", "toutiao", "eastmoney", "huawei-health", "just-press-record", "calendar", "smzdm": Aizuri.seal
+                case "taobao", "meituan", "dianping", "didi-ride", "kuaidi100", "ximalaya", "kuaishou", "xianyu", "vipshop", "claude", "futu-cloud", "rss-feeds": Aizuri.warning
+                case "apple-notes", "apple-reminders", "weread", "dida365", "neodb", "cubox", "health-phr", "social-snapshots", "freshippo", "bilibili-shelf", "bilibili-community", "xiaoyuzhou-podcast": Aizuri.moss
                 default: id.hasPrefix("local-") ? Aizuri.secondary : Aizuri.lake
                 }
                 RoundedRectangle(cornerRadius: size * 0.20).fill(fallback)
-                .overlay(Image(systemName: symbol).font(.system(size: size * 0.43)).foregroundStyle(Aizuri.onAction))
+                    .overlay(Image(systemName: symbol).font(.system(size: size * 0.43)).foregroundStyle(Aizuri.onAction))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: size * 0.20)
+                            .strokeBorder(Aizuri.outline.opacity(0.35), lineWidth: 0.75)
+                    )
             }
         }
     }
@@ -365,12 +499,16 @@ struct ConnectorsView: View {
     }
 
     private var results: some View {
-        let showActivity=term.isEmpty ? group == .active:OddotActivityConnector.matches(term)
+        let showActivity = term.isEmpty ? group == .active : OddotActivityConnector.matches(term)
         let hits = hub.items.filter { term.isEmpty ? $0.group == group : $0.matches(term) }
+        let installedIDs = Set(hub.items.map(\.id))
+        let catalogHits: [ExtraSource] = term.isEmpty
+            ? []
+            : ExtraSource.availableDownloads.filter { !installedIDs.contains($0.id) && $0.matches(term) }
         return Group {
-            if hub.lastRefresh == nil && !showActivity {
+            if hub.lastRefresh == nil && !showActivity && catalogHits.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if hits.isEmpty && !showActivity {
+            } else if hits.isEmpty && !showActivity && catalogHits.isEmpty {
                 emptyState
             } else {
                 ScrollViewReader { reader in
@@ -399,6 +537,58 @@ struct ConnectorsView: View {
                                         title: term.isEmpty
                                             ? app.t("连接器", "Connector") : section.title(app.english), open: open)
                                 }
+                            }
+                        }
+                        if !catalogHits.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Text(app.t("市场中可安装（点击前往导入）", "Available in catalog (click to import)"))
+                                        .font(.headline).foregroundStyle(Aizuri.secondary)
+                                    Text("\(catalogHits.count)")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(Aizuri.caption)
+                                    Spacer()
+                                    Button(app.t("在市场中查看全部", "Open in catalog")) {
+                                        ExchangeSearchBridge.shared.pendingQuery = term
+                                        query = ""
+                                        group = .imports
+                                    }
+                                    .buttonStyle(.link)
+                                    .font(.callout)
+                                }
+                                LazyVGrid(
+                                    columns: [GridItem(.adaptive(minimum: 222, maximum: 330), spacing: 10)],
+                                    spacing: 10
+                                ) {
+                                    ForEach(catalogHits) { src in
+                                        Button {
+                                            ExchangeSearchBridge.shared.pendingQuery = app.english ? src.en : src.zh
+                                            query = ""
+                                            group = .imports
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 10) {
+                                                HStack {
+                                                    ConnectorLogo(id: src.id, size: 34)
+                                                    TrustTierBadge(tier: src.trustTier)
+                                                    Spacer()
+                                                    Image(systemName: "arrow.down.circle")
+                                                        .font(.system(size: 14, weight: .medium))
+                                                        .foregroundStyle(app.accent)
+                                                }
+                                                VStack(alignment: .leading, spacing: 4) {
+                                                    Text(app.english ? src.en : src.zh)
+                                                        .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                                                    Text(app.english ? src.english : src.scope)
+                                                        .font(.system(size: 12)).foregroundStyle(Aizuri.secondary)
+                                                        .lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                                                }
+                                            }
+                                            .padding(14)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .printSurface(Aizuri.field)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }.padding(.horizontal, 2)
                             }
                         }
                     }
@@ -1418,8 +1608,8 @@ struct ConnectorIMAP: View {
                 return t("请将邮件保存为 EML 文件，再从「本地邮件」导入。",
                          "Save the message as an EML file, then import it through Mail Files.")
             }
-            return t("请用 Gmail 连接器登录。在设置里选好桌面应用的 OAuth 配置文件，点「使用 Google 登录」，再到浏览器授权。",
-                     "Open the Gmail connector, choose your desktop OAuth configuration and select Sign in with Google to authorize in the browser.")
+            return t("请用 Gmail 连接器登录：默认支持 1 分钟生成的 16 位 Google 应用专用密码（在 Google 账号开启两步验证后即可生成），也支持桌面应用 OAuth 配置文件登录。",
+                     "Open the Gmail connector: sign in in 1 minute using a 16-character Google App Password (after enabling 2-Step Verification), or use a desktop OAuth configuration.")
         case .outlook:
             return t("Outlook.com 需要 Microsoft OAuth2 授权。这里支持 IMAP 密码登录。要先查看一封邮件，可以把它存成 EML，再从「本地邮件」导入。",
                      "Outlook.com requires Microsoft OAuth2. This form supports IMAP password sign-in. To read an individual message, save it as EML and import it through Mail Files.")

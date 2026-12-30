@@ -4,9 +4,13 @@
 
 来自第三方的连接器。请核对发布者和读取范围，避免泄露个人信息。
 
+> **接入方式**：官方通道 · **预计点击**：约 2–3 次 · **官方入口**：https://console.cloud.google.com/auth/clients
+
 ## 操作步骤
 
-![Google Workspace](../../GuideImages/google-workspace/zh-Hans.svg)
+![Google Workspace 接入流程](../../GuideImages/google-workspace/zh-Hans.svg)
+
+![奇异点实机配置界面](../../GuideImages/google-workspace/ui-zh.png)
 
 1. Google Cloud · 在 https://console.cloud.google.com/ 新建项目，按需开启 Drive API、Google Calendar API 或 Gmail API。
 
@@ -18,6 +22,6 @@
 
 5. Oddot · 勾选确认后点「连接并同步」。也可切到「手动粘贴令牌 / JSON」兼容外部令牌。
 
-## 同步与隐私
+## 隐私与安全
 
 默认每 20 分钟在 Oddot 运行时更新。开启「用于 Oddot」后，相关记录可用于检索、整理和复盘，可能发送给所选模型。可在详情页暂停或断开。

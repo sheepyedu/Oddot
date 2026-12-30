@@ -435,14 +435,16 @@ def test_dida365_oauth_and_renew(scope, expected_host):
     assert parsed_auth.scheme == "https"
     assert parsed_auth.netloc == expected_host
     assert parsed_auth.path == "/oauth/authorize"
-    assert q["scope"] == ["tasks:read tasks:write"]
-    assert q["code_challenge_method"] == ["S256"]
+    assert q["scope"] == ["tasks:read"]
+    assert "code_challenge_method" not in q
     assert q["redirect_uri"][0].startswith("http://127.0.0.1:")
     assert q["redirect_uri"][0].endswith("/callback")
 
     assert captured["token_uri"] == f"https://{expected_host}/oauth/token"
     assert captured["token_form"]["code"] == "demo_code_123"
-    assert captured["token_form"]["code_verifier"]
+    assert "code_verifier" not in captured["token_form"]
+    assert "client_id" not in captured["token_form"]
+    assert "client_secret" not in captured["token_form"]
     expected_basic = base64.b64encode(b"cid_demo:csec_demo").decode("ascii")
     assert captured["token_headers"]["Authorization"] == "Basic " + expected_basic
 
@@ -551,9 +553,9 @@ def test_mcp_streamable_json_and_sse_session_and_antipoisoning(tmp_path):
     def sse_transport(uri, headers, body=None, method=None):
         req = json.loads(body.decode("utf-8"))
         seen_calls.append((uri, dict(headers), req))
-        assert headers["MCP-Protocol-Version"] == "2025-06-18"
         assert "text/event-stream" in headers["Accept"]
         if req["method"] == "initialize":
+            assert "MCP-Protocol-Version" not in headers
             assert "sampling" not in req["params"].get("capabilities", {})
             sse = (
                 b": keepalive\n\n"
@@ -565,6 +567,7 @@ def test_mcp_streamable_json_and_sse_session_and_antipoisoning(tmp_path):
                 ).encode()
             )
             return 200, {"Content-Type": "text/event-stream; charset=utf-8", "Mcp-Session-Id": "sess-xyz-99"}, sse
+        assert headers["MCP-Protocol-Version"] == "2025-06-18"
         if req["method"] == "notifications/initialized":
             assert headers.get("Mcp-Session-Id") == "sess-xyz-99"
             return 202, {}, b""

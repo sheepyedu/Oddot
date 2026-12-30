@@ -4,9 +4,13 @@
 
 来自第三方的连接器。请核对发布者和读取范围，避免泄露个人信息。
 
+> **接入方式**：纯本地离线 · **预计点击**：约 2 次 · **导入目录**：`~/Documents/Oddot-Imports/social-snapshots/`
+
 ## 操作步骤
 
-![社交购物与旧笔记快照](../../GuideImages/social-snapshots/zh-Hans.svg)
+![社交购物与旧笔记快照 接入流程](../../GuideImages/social-snapshots/zh-Hans.svg)
+
+![奇异点实机配置界面](../../GuideImages/social-snapshots/ui-zh.png)
 
 1. 自行导出个人档案 · 通过各平台官方导出功能或你自己的本地备份文件，准备好豆瓣书影音归档（CSV / JSON）、小红书收藏笔记导出、京东历史订单表格，以及 Evernote（`.enex` / HTML）或有道云笔记（Markdown / ZIP）导出文件。
 
@@ -15,6 +19,8 @@
 3. 本地离线归档 · 点「连接并同步」，奇异点会在本机统一解析不同来源的时间、标题、正文、标签与消费记录，并建立本地只读索引。
 
 4. 核对与按需启用 · 检查解析条数与来源分布；如需在首页对话检索历史笔记或订单记忆，再按需开启使用开关。
+
+> 快捷操作提示：打开窗口自动检测 `~/Documents/Oddot-Imports/social-snapshots/`；支持直接拖拽文件或目录到窗口；也可双击指南包中的 `一键导入社交购物与旧笔记快照.command` 一键整理。
 
 ## 隐私与安全
 

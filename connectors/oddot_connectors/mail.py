@@ -1,3 +1,4 @@
+import email.header
 import email.policy
 import hashlib
 import http.client
@@ -17,6 +18,70 @@ from bs4 import BeautifulSoup
 
 from .core import Item, utc
 
+# Raise imaplib's 1 MiB default line cap so large mailboxes never abort on UID SEARCH.
+imaplib._MAXLINE = max(getattr(imaplib, "_MAXLINE", 0), 16 * 1024 * 1024)
+imaplib.Commands.setdefault("ID", ("AUTH", "NONAUTH", "SELECTED"))
+
+_NETEASE_SUFFIXES = (".163.com", ".126.com", ".yeah.net", ".188.com", ".netease.com")
+
+
+def _decode_bytes(raw, declared=None):
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    candidates = []
+    if declared:
+        candidates.append(declared)
+    for enc in ("gb18030", "utf-8"):
+        if enc not in [c.lower() for c in candidates]:
+            candidates.append(enc)
+    for enc in candidates:
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeError):
+            continue
+    for enc in ("gb18030", "utf-8"):
+        try:
+            return raw.decode(enc, "replace")
+        except LookupError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def _safe_header(msg, name):
+    try:
+        value = msg.get(name, "")
+        return "" if value is None else str(value)
+    except (LookupError, UnicodeError, ValueError, TypeError, AttributeError, IndexError):
+        raw_val = ""
+        try:
+            for k, v in msg.raw_items():
+                if k.lower() == name.lower():
+                    raw_val = v
+                    break
+        except Exception:
+            return ""
+        if not raw_val:
+            return ""
+        try:
+            parts = []
+            for chunk, charset in email.header.decode_header(raw_val):
+                if isinstance(chunk, bytes):
+                    parts.append(_decode_bytes(chunk, charset))
+                else:
+                    parts.append(str(chunk))
+            return "".join(parts)
+        except Exception:
+            return str(raw_val)
+
+
+def _safe_filename(part):
+    try:
+        return part.get_filename()
+    except (LookupError, UnicodeError, ValueError, TypeError, AttributeError, IndexError):
+        return None
+
 
 def parse(raw, uid, login="", timestamp=None, *, require_headers=False, **meta):
     msg = BytesParser(policy=email.policy.default).parsebytes(raw)
@@ -26,38 +91,43 @@ def parse(raw, uid, login="", timestamp=None, *, require_headers=False, **meta):
     text = ""
     if body:
         try:
-            text = body.get_content()
-        except (LookupError, UnicodeError):
-            text = body.get_payload(decode=True).decode("utf-8", "replace")
+            text = body.get_content(errors="strict")
+        except (LookupError, UnicodeError, KeyError, TypeError):
+            payload = body.get_payload(decode=True) or b""
+            text = _decode_bytes(payload, body.get_content_charset())
         if body.get_content_type() == "text/html":
             soup = BeautifulSoup(text, "html.parser")
             for tag in soup(["script", "style", "head", "template"]):
                 tag.decompose()
             text = soup.get_text(" ", strip=True)
-    sender = str(msg.get("From", ""))
+    sender = _safe_header(msg, "From")
     addresses = [v.casefold() for _, v in getaddresses([sender])]
     if timestamp is None:
         try:
-            date = parsedate_to_datetime(str(msg["Date"]))
-            if date.tzinfo:
-                timestamp = date.timestamp()
+            date_hdr = _safe_header(msg, "Date")
+            if date_hdr:
+                date = parsedate_to_datetime(date_hdr)
+                if date.tzinfo:
+                    timestamp = date.timestamp()
         except (TypeError, ValueError, OverflowError):
             pass
     meta.update(
-        to=str(msg.get("To", "")),
-        cc=str(msg.get("Cc", "")),
-        message_id=str(msg.get("Message-ID", "")),
-        in_reply_to=str(msg.get("In-Reply-To", "")),
+        to=_safe_header(msg, "To"),
+        cc=_safe_header(msg, "Cc"),
+        message_id=_safe_header(msg, "Message-ID"),
+        in_reply_to=_safe_header(msg, "In-Reply-To"),
         from_matches_account=login.casefold() in addresses if login else None,
         attachments=[
-            p.get_filename() for p in msg.iter_attachments() if p.get_filename()
+            name
+            for p in msg.iter_attachments()
+            if (name := _safe_filename(p))
         ],
         partial=body is None,
     )
     return Item(
         uid,
         utc(timestamp) if timestamp is not None else "",
-        str(msg.get("Subject", "")),
+        _safe_header(msg, "Subject"),
         text.strip(),
         sender,
         meta=meta,
@@ -72,13 +142,24 @@ class Eml:
         return str(self.path)
 
     def items(self, limit, previous):
-        files = (
-            [self.path]
-            if self.path.is_file()
-            else sorted(
-                self.path.glob("*.eml"), key=lambda p: p.stat().st_mtime, reverse=True
-            )
-        )
+        if self.path.is_file():
+            files = [self.path]
+        elif self.path.is_dir():
+            candidates = []
+            for p in self.path.iterdir():
+                if p.suffix.lower() != ".eml":
+                    continue
+                if p.is_symlink() and not p.exists():
+                    continue
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                candidates.append((st.st_mtime, p))
+            candidates.sort(key=lambda pair: pair[0], reverse=True)
+            files = [p for _, p in candidates]
+        else:
+            files = []
         if not files:
             raise FileNotFoundError()
         for p in files[:limit]:
@@ -284,11 +365,39 @@ class Imap:
                 raise
             except imaplib.IMAP4.error:
                 raise RuntimeError("imap_login_rejected") from None
-            ok(server.select(folder, readonly=True))
+            caps = getattr(server, "capabilities", None)
+            has_id_cap = isinstance(caps, (tuple, list, set, frozenset)) and any(
+                str(c).upper() == "ID" for c in caps
+            )
+            if has_id_cap or self.host.lower().endswith(_NETEASE_SUFFIXES):
+                try:
+                    server.xatom(
+                        "ID", '("name" "Oddot" "version" "1.0" "vendor" "Oddot")'
+                    )
+                except Exception:
+                    pass
+            select_data = ok(server.select(folder, readonly=True))
             validity = server.response("UIDVALIDITY")[1][0]
             if not validity or not validity.isdigit():
                 raise RuntimeError("imap_uidvalidity")
-            uids = ok(server.uid("SEARCH", None, "ALL"))[0].split()
+            exists = 0
+            if select_data and select_data[0]:
+                raw_exists = (
+                    select_data[0].decode("ascii", "ignore")
+                    if isinstance(select_data[0], (bytes, bytearray))
+                    else str(select_data[0])
+                ).strip()
+                if raw_exists.isdigit():
+                    exists = int(raw_exists)
+            if exists > 5000:
+                start_seq = max(1, exists - max(limit * 4, 200) + 1)
+                try:
+                    search_data = ok(server.uid("SEARCH", None, f"{start_seq}:*"))
+                except (RuntimeError, imaplib.IMAP4.error):
+                    search_data = ok(server.uid("SEARCH", None, "ALL"))
+            else:
+                search_data = ok(server.uid("SEARCH", None, "ALL"))
+            uids = (search_data[0] or b"").split() if search_data else []
             for uid in reversed(uids[-limit:]):
                 if not uid.isdigit():
                     raise RuntimeError("imap_uid")

@@ -37,5 +37,5 @@ article{{display:flex;flex-direction:column;gap:14px;background:#ffffff08;border
 <section>{''.join(cards)}</section>
 <aside><strong>{t('安装与升级','Installation and updates')}</strong>
 <p>{t('两个版本使用独立的资料库和更新通道。请分别解压。首次并存安装时，将 DeepSeek 版改名为 Oddot DeepSeek.app，再把两份应用放入「应用程序」文件夹。','The two apps use separate libraries and update channels. Extract the ZIPs separately. To install both for the first time, rename the DeepSeek app to Oddot DeepSeek.app before moving both apps to Applications.')}</p>
-<p>{t('旧测试版用户请先退出应用，手动替换同一版本一次，保留原文件名和资料目录。以后可在应用内更新。','Coming from an earlier test build? Quit the app and replace the matching edition manually once, keeping its file name and data directory. Future updates are available in the app.')}</p>
-<p>{t('应用使用本地签名，未经 Apple 公证。请核对下载来源和 SHA-256。系统可能要求重新授权。','These apps are signed locally and have not been notarized by Apple. Verify the download source and SHA-256. macOS may ask you to grant permissions again.')}</p></aside></main></html>''', encoding='utf-8')
+<p>{t('正式签名版可在「设置 → 软件更新」检查更新。首次从临时签名迁移时，macOS 可能要求确认权限。','Check for updates in Settings → Software Update. macOS may ask for permissions during the first migration from an ad hoc build.')}</p>
+<p>{t('请核对下载来源和 SHA-256。','Verify the download source and SHA-256 checksum.')}</p></aside></main></html>''', encoding='utf-8')

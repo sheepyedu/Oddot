@@ -2,11 +2,17 @@
 
 Knowledge bases, docs and notes via paid or team API token
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://www.yuque.com/settings/tokens
 
-![Yuque](../../GuideImages/yuque/en.svg)
+## Setup steps
+
+![Yuque setup workflow](../../GuideImages/yuque/en.svg)
+
+![Yuque official portal screenshot](../../GuideImages/yuque/portal.png)
+
+![Oddot setup screen](../../GuideImages/yuque/ui-zh.png)
 
 1. Create a Yuque API token · Using Yuque OpenAPI tokens requires a paid personal membership or an enterprise space team token. Paid personal accounts can create a token at https://www.yuque.com/settings/tokens; enterprise spaces can generate a team token under Team Settings -> Developer -> Tokens with minimal required scopes.
 
@@ -14,9 +20,11 @@ Third-party connector. Verify the publisher and access scope to protect your pri
 
 3. Connect and sync · Confirm the third-party notice and click Connect and sync to index accessible knowledge bases, documents and notes, then check the record count and sync timestamp.
 
-4. Search and review · Enable "Use in Oddot" to search Yuque docs, summarize knowledge bases and review notes in Home chat; any document creation or write action requires explicit confirmation first.
+4. Search and review · Enable "Use in Oddot" to search synced Yuque knowledge bases and documents in Home chat (strictly read-only sync; never modifies your Yuque docs).
 
-## Membership and privacy
+> Quick-start tip: Oddot supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 - Plan requirement: Personal OpenAPI tokens require a paid Yuque membership, and organization workspaces require an enterprise space team token; free personal accounts cannot call the OpenAPI directly.
 - Oddot reads only the knowledge bases, documents and notes permitted by your token and never stores your Yuque password or browser cookies.

@@ -67,7 +67,7 @@ def _failure(obj):
         return "network"
     if code in (429, 45009):
         return "rate"
-    if kind == "AuthError" or code in (401, 40001, 853004):
+    if kind == "AuthError" or code in (401, 40001, 850003, 853004):
         return "wecom_auth"
     return "wecom_scope"
 

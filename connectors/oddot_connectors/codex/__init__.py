@@ -290,7 +290,7 @@ class CodexConnector:
             raise ValueError("invalid_identifier")
         with self.open() as db:
             matches = db.execute(
-                """select t.id,t.history,l.session from threads t left join links l
+                """select t.id,t.history,t.rollout,l.session from threads t left join links l
               on l.host=t.host and l.id=t.id where t.host=? and (t.id=? or l.session=?)""",
                 (host, uid, uid),
             ).fetchall()
@@ -302,7 +302,7 @@ class CodexConnector:
         if via == "orca" and len(matches) > 1:
             raise ValueError("specify_orca_session")
         if (via == "orca" and not rec["session"]) or (
-            via == "codex" and not rec["history"]
+            via == "codex" and not (rec["history"] or rec["rollout"])
         ):
             raise ValueError("source_not_available")
         request = {

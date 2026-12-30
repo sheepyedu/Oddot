@@ -122,7 +122,12 @@ extension WorkSession {
         all.append(receipt)
         app.desk.dispatchReceipts = Array(all.suffix(64))
     }
-    func restoreDispatches(from app:OddotStore) {
+    func restoreDispatches(from app: OddotStore, arguments: [String] = CommandLine.arguments) {
+        // The one-use handoff already includes these receipts and their full
+        // journals. Loading the truncated disk copies first makes resumeUpdate
+        // reject a nonempty session on both the new and rollback launches.
+        if arguments.count == 3, arguments[1] == "--oddot-update-resume",
+           UUID(uuidString: arguments[2]) != nil { return }
         var seen = Set(launches.map(\.id))
         for var item in (app.desk.dispatchReceipts ?? []).suffix(64) where item.matches(app.home,chat:item.chat) {
             guard app.desk.chats.contains(where:{ $0.id == item.chat && $0.entries.contains(where:{ $0.id == item.question }) }),

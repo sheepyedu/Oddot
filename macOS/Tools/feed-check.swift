@@ -21,7 +21,7 @@ import Foundation
         let stable = root.appendingPathComponent("stable")
         let cache = root.appendingPathComponent("cache")
         let manifest = stable.appendingPathComponent("manifest.json")
-        let zip = stable.appendingPathComponent("Oddot-21.zip")
+        let zip = stable.appendingPathComponent(ReleaseFeed.archiveName(21))
         let publicFile = resources.appendingPathComponent("UpdatePublicKey.txt")
         let key = Curve25519.Signing.PrivateKey()
         let publicKey = key.publicKey.rawRepresentation
@@ -36,6 +36,15 @@ import Foundation
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(
             to: app.appendingPathComponent("Contents/Info.plist"))
         try ReleasePublisher.publicBytes(key).write(to: publicFile)
+        let legacy = root.appendingPathComponent("Jarvis-Publisher")
+        let preferred = root.appendingPathComponent("Oddot-Publisher")
+        try fm.createDirectory(at: legacy, withIntermediateDirectories: false)
+        try Data(repeating: 0, count: 32).write(to: legacy.appendingPathComponent("ed25519-private.key"))
+        try expect(ReleasePublisher.publisherDirectory(in: root).path == legacy.path, "use existing legacy key")
+        try fm.createDirectory(at: preferred, withIntermediateDirectories: false)
+        try expect(ReleasePublisher.publisherDirectory(in: root).path == preferred.path, "prefer new key directory")
+        try expect(ReleaseFeed.archiveName(21) == (OddotEdition.isDeepSeek ? "Oddot-DeepSeek-21.zip" : "Oddot-21.zip"),
+                   "edition-specific archive")
         let relay = resources.appendingPathComponent("OddotRelay")
         try fm.createDirectory(at: relay, withIntermediateDirectories: false)
         try Data("fixture".utf8).write(to: relay.appendingPathComponent("server.mjs"))
@@ -44,6 +53,10 @@ import Foundation
             to: app.appendingPathComponent("Contents/MacOS/Oddot"))
         try ReleasePublisher.command("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
         _ = try ReleasePublisher.inspect(app, resources: resources, key: publicKey)
+        let ticket = app.appendingPathComponent("Contents/CodeResources")
+        try Data("not a ticket".utf8).write(to: ticket)
+        try reject("invalid ticket") { _ = try ReleasePublisher.inspect(app, resources: resources, key: publicKey) }
+        try fm.removeItem(at: ticket)
         let unlisted = relay.appendingPathComponent("local.env")
         try Data("fixture".utf8).write(to: unlisted)
         try reject("unlisted relay file") { _ = try ReleasePublisher.inspect(app, resources: resources, key: publicKey) }
@@ -62,7 +75,7 @@ import Foundation
         let hashed = try ReleaseFeed.digest(zip)
         let record = ReleaseFeed.Record(
             bundleID: ReleaseFeed.bundleID, build: 21, version: "0.2.1", notes: "更新说明\n本地测试",
-            bytes: hashed.bytes, sha256: hashed.sha256, archive: "Oddot-21.zip")
+            bytes: hashed.bytes, sha256: hashed.sha256, archive: ReleaseFeed.archiveName(21))
         func sign(_ item: ReleaseFeed.Record, using signing: Curve25519.Signing.PrivateKey) throws -> Data {
             let data = try ReleaseFeed.encode(item)
             let sig = try signing.signature(for: ReleaseFeed.context + data)
@@ -88,7 +101,7 @@ import Foundation
         var old = record
         for build in [19, 20] {
             old.build = build
-            old.archive = "Oddot-\(build).zip"
+            old.archive = ReleaseFeed.archiveName(build)
             try expect(
                 try ReleaseFeed.verify(manifest: sign(old, using: key), installedApp: app) == nil, "build rollback")
         }
@@ -113,7 +126,7 @@ import Foundation
             try reject("endpoint") { _ = try ReleaseFeed.endpoint(endpoint) }
         }
         try expect(
-            try ReleaseFeed.endpoint(nil).absoluteString == "https://syhy.work/oddot/stable/manifest.json",
+            try ReleaseFeed.endpoint(nil).absoluteString == (OddotEdition.isDeepSeek ? "https://syhy.work/oddot/deepseek/stable/manifest.json" : "https://syhy.work/oddot/stable/manifest.json"),
             "public default")
         try expect(try ReleaseFeed.endpoint("local") == ReleaseFeed.localManifest, "explicit developer feed")
         try expect(
@@ -121,7 +134,7 @@ import Foundation
         try expect(
             !ReleaseFeed.mayRetryDirect(ReleaseFeed.publishedManifest, enabled: false), "respect network choice")
         let publicZip = ReleaseFeed.publishedManifest.deletingLastPathComponent().appendingPathComponent(
-            "Oddot-46.zip")
+            ReleaseFeed.archiveName(46))
         try expect(ReleaseFeed.mayRetryDirect(publicZip, enabled: true), "official ZIP timeout")
         for bad in [
             "https://syhy.work.other.org/oddot/stable/Oddot-46.zip",

@@ -89,7 +89,7 @@ def _make_mcp_mock(tools_list, *, assert_no_sampling=False, captured=None):
 # ---------------------------------------------------------------------------
 
 
-def test_stdlib_isolated_import_and_47_services():
+def test_stdlib_isolated_import_and_91_services():
     proc = subprocess.run(
         [
             sys.executable,
@@ -100,18 +100,18 @@ def test_stdlib_isolated_import_and_47_services():
             (
                 f"import sys; sys.path.insert(0, {str(ADAPTER_PATH.parent)!r}); "
                 "import connector_sources as m; "
-                "assert len(m.SERVICES) == 47; "
-                "assert len(set(m.SERVICES)) == 47; "
+                "assert len(m.SERVICES) == 91; "
+                "assert len(set(m.SERVICES)) == 91; "
                 "assert len(m.LIVE_MCP) == 6; "
                 "assert 'devapi.qweather.com' not in m.HOSTS; "
-                "print('BATCH23_STDLIB_47_OK')"
+                "print('BATCH23_STDLIB_91_OK')"
             ),
         ],
         capture_output=True,
         text=True,
         check=True,
     )
-    assert "BATCH23_STDLIB_47_OK" in proc.stdout
+    assert "BATCH23_STDLIB_91_OK" in proc.stdout
 
     group1_and_2 = (
         "didi-ride",
@@ -149,9 +149,13 @@ def test_stdlib_isolated_import_and_47_services():
     for svc in group1_and_2:
         assert svc in cs.CLOUD
         assert svc in cs.SERVICES
+    cloud_bridges = {"rss-feeds", "home-assistant", "ezbookkeeping", "health-phr", "webdav-drives", "finance-local"}
     for svc in group3_and_4:
         assert svc in cs.SERVICES
-        assert svc not in cs.CLOUD
+        if svc in cloud_bridges:
+            assert svc in cs.CLOUD
+        else:
+            assert svc not in cs.CLOUD
 
     expected_hosts = {
         "mcp.didichuxing.com",
@@ -398,7 +402,7 @@ def test_kuaidi100_mcp_and_local_sms_parcel_parser():
             "qichacha",
             "qcc_tok_123456",
             "",
-            "https://agent.qcc.com/mcp",
+            "https://agent.qcc.com/mcp/company/stream",
             "Authorization",
             "Bearer qcc_tok_123456",
             [{"name": "search_company", "description": "查企业", "inputSchema": {}}],
@@ -563,7 +567,7 @@ def test_qweather_host_guard_ed25519_jwt_and_weather_sync():
                 200,
                 {"Content-Type": "application/json"},
                 json.dumps(
-                    {"code": "200", "location": [{"id": "101010100", "name": "北京", "adm1": "北京市", "country": "中国"}]}
+                    {"code": "200", "location": [{"id": "101010100", "name": "北京", "adm1": "北京市", "country": "中国", "lat": "39.90", "lon": "116.40"}]}
                 ).encode(),
             )
         if "/v7/weather/now" in uri:
@@ -925,7 +929,13 @@ def test_dingtalk_openapi_and_local_jsonl_bridge(tmp_path):
 def test_wps365_openapi_and_local_cli_snapshot(tmp_path):
     def mock_wps(uri, headers, body=None, method=None):
         assert headers["Authorization"] == "Bearer wps_tok_123456"
-        if "/v7/drives/files" in uri:
+        if "/v7/drives?" in uri or uri.endswith("/v7/drives"):
+            return (
+                200,
+                {},
+                json.dumps({"data": {"items": [{"id": "drv_1", "name": "个人空间"}]}}, ensure_ascii=False).encode(),
+            )
+        if "/v7/drives/drv_1/files/0/children" in uri or "/v7/drives/files" in uri:
             return (
                 200,
                 {},
@@ -997,9 +1007,9 @@ def test_home_assistant_dual_path_and_fault_tolerance():
     assert "客厅主灯=on" in rows[1][4] and "23.5 °C" in rows[1][4]
     assert {t[0]: t[4] for t in tools} == {"get_entity_state": "read", "call_service": "write", "lock_door": "write"}
 
-    # Fault tolerance: MCP returns 404, REST /api/states succeeds -> sync still succeeds!
+    # Fault tolerance: MCP returns 404 (both /api/mcp and /mcp), REST /api/states succeeds -> sync still succeeds!
     def mock_states_only(uri, headers, body=None, method=None):
-        if uri.endswith("/api/mcp"):
+        if uri.endswith("/api/mcp") or uri.endswith("/mcp"):
             return 404, {}, b"not found"
         return mock_both(uri, headers, body, method)
 

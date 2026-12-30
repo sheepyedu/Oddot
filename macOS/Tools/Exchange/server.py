@@ -15,6 +15,17 @@ IDS=[
     "aqara-home","hellobike-hitch","ctrip-wendao","qweather","zhihu-open","yuque","cubox",
     "neodb","dingtalk","wps365","home-assistant","ezbookkeeping","health-phr","webdav-drives",
     "cn-invoices","bilibili-shelf","xiaoyuzhou-podcast","social-snapshots","rss-feeds","finance-local","state-grid",
+    "flomo","tencent-meeting-mcp","feishu-workspace","zhihu-mcp",
+    "baidu-maps","tencent-maps","fliggy","flight-master",
+    "weibo","qq-music","qq-music-community",
+    "douyin","ximalaya","baidu-netdisk","netease-music",
+    "smzdm","huawei-health","rail-12306-trips","ctrip-trips",
+    "douban-community","xiaohongshu-community",
+    "taobao","jd-orders","pinduoduo","xianyu","vipshop",
+    "meituan","eleme","dianping","dewu","freshippo","suning",
+    "sf-express","cainiao",
+    "qunar","tongcheng","umetrip","dida-chuxing","air-china","china-southern",
+    "kuaishou","toutiao","keep-fitness","bilibili-community",
 ]
 
 def encoded(obj):

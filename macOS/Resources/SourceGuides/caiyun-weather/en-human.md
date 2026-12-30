@@ -2,11 +2,17 @@
 
 Live weather, air quality, forecasts and alerts
 
-Third-party connector. Verify the publisher and access scope to protect your privacy.
+Third-party connector. Verify the publisher and permissions to protect your privacy.
 
-## Steps
+> **Channel**: Official channel · **Estimated clicks**: 2–3 · **Official portal**: https://platform.caiyunapp.com
 
-![Caiyun Weather](../../GuideImages/caiyun-weather/en.svg)
+## Setup steps
+
+![Caiyun Weather setup workflow](../../GuideImages/caiyun-weather/en.svg)
+
+![Caiyun Weather official portal screenshot](../../GuideImages/caiyun-weather/portal.png)
+
+![Oddot setup screen](../../GuideImages/caiyun-weather/ui-zh.png)
 
 1. Caiyun Open Platform · Sign in at https://platform.caiyunapp.com, create an app and obtain your API key.
 
@@ -16,7 +22,9 @@ Third-party connector. Verify the publisher and access scope to protect your pri
 
 4. Home chat queries · Query live weather, AQI, precipitation forecasts and severe weather alerts by latitude and longitude. The free tier supports 3-day forecasts and pairs smoothly with Amap Maps geocoding for place lookups.
 
-## Privacy and safety
+> Quick-start tip: Oddot supports 1-click **Smart paste** (paste a full `mcpServers` JSON, `curl` command or URL with query parameters to auto-extract credentials).
+
+## Privacy & security
 
 - Read-only weather queries only; Oddot never reads or uploads your device location history.
 - Your API key stays strictly in macOS Keychain; only requested coordinates are sent to Caiyun.

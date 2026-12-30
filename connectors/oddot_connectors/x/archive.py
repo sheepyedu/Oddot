@@ -9,7 +9,7 @@ from zipfile import ZipFile
 from .engine import ID, Problem, handle
 
 ALLOWED = re.compile(
-    r"(?:data/)?(account|tweets?|like|bookmarks?)(?:-part[0-9]+)?\.(?:js|json)"
+    r"(?:data/)?(account|tweets?|note-tweets?|likes?|bookmarks?)(?:-part[0-9]+)?\.(?:js|json)"
 )
 MAX = 64 * 1024 * 1024
 
@@ -17,7 +17,7 @@ MAX = 64 * 1024 * 1024
 def decode(raw):
     text = raw.decode("utf-8-sig").strip()
     if text.startswith("window.YTD."):
-        text = re.sub(r"^window\.YTD\.[\w]+\.part\d+\s*=\s*", "", text)
+        text = re.sub(r"^window\.YTD\.[\w-]+\.part\d+\s*=\s*", "", text)
     records = json.loads(text.removesuffix(";"))
     if not isinstance(records, list):
         raise Problem("archive_format")
@@ -49,6 +49,13 @@ def dataset(path):
             total = 0
             for i in z.infolist():
                 name = i.filename
+                if (
+                    i.is_dir()
+                    or name.startswith("__MACOSX/")
+                    or "/__MACOSX/" in name
+                    or Path(name).name.startswith("._")
+                ):
+                    continue
                 if not ALLOWED.fullmatch(name):
                     parts = name.split("/")
                     if len(parts) != 3 or parts[0] in ("", ".", "..") or parts[1] != "data":
@@ -90,7 +97,13 @@ def ingest(c, path):
             kind = ALLOWED.fullmatch(filename)[1].rstrip("s")
             if kind == "account":
                 continue
-            scopes = {"post", "reply"} if kind == "tweet" else {kind}
+            scopes = (
+                {"post", "reply"}
+                if kind == "tweet"
+                else {"post"}
+                if kind == "note-tweet"
+                else {kind}
+            )
             if not scopes.intersection(cfg["kinds"]):
                 continue
             report["files"] += 1
@@ -105,8 +118,38 @@ def ingest(c, path):
                 groups[k].clear()
 
             for record in read(filename):
-                fields = record.get(kind, record)
-                if kind == "tweet":
+                if kind == "note-tweet":
+                    fields = (
+                        record.get("noteTweet")
+                        or record.get("note_tweet")
+                        or record.get("note-tweet")
+                        or record
+                    )
+                    core = (
+                        fields.get("core")
+                        if isinstance(fields.get("core"), dict)
+                        else {}
+                    )
+                    text = (
+                        core.get("text")
+                        or fields.get("text")
+                        or fields.get("full_text")
+                        or ""
+                    )
+                    k = "post"
+                    entry = {
+                        "id": fields.get("noteTweetId")
+                        or fields.get("id_str")
+                        or fields.get("id"),
+                        "kind": k,
+                        "author": user,
+                        "text": text,
+                        "published": fields.get("createdAt")
+                        or fields.get("created_at"),
+                        "partial": False,
+                    }
+                elif kind == "tweet":
+                    fields = record.get(kind, record)
                     text = fields.get("full_text") or fields.get("text") or ""
                     if text.startswith("RT @"):
                         report["skipped"] += 1
@@ -128,6 +171,7 @@ def ingest(c, path):
                         "partial": bool(fields.get("truncated")),
                     }
                 else:
+                    fields = record.get(kind, record)
                     k = kind
                     entry = {
                         "id": fields.get("tweetId") or fields.get("tweet_id"),
