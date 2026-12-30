@@ -150,7 +150,10 @@ import SQLite3
         precondition(app.sidebar == SidebarLayout() && app.desk.notes["sample"] == note)
         precondition(app.desk.tracking?.policy == TrackingPolicy())
         precondition(app.desk.tracking?.processed == ledger.processed && app.desk.tracking?.removed == ledger.removed)
-        precondition(TimelineEvent.source(old.lowercased(), false) == "奇异点")
+        for english in [false, true] {
+            precondition(TimelineEvent.source(old.lowercased(), english)
+                == (OddotEdition.isDeepSeek ? "奇异点" : "Oddot"))
+        }
         precondition(TrackingPolicy.name(old.lowercased(), true) == "Oddot chat")
         precondition(app.desk.chats.first?.entries.first?.text == note && app.desk.chats.first?.pinnedAt != nil)
         precondition(app.desk.chats.first?.peerGroup == nil && app.desk.chats.first?.entries.last?.peer == stamp)

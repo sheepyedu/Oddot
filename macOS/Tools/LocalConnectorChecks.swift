@@ -61,7 +61,7 @@ import Foundation
     precondition(reopened.items.filter { $0.id == source.id && !$0.connected }.count == 1)
     for english in [false, true] {
         let text = source.guide(root, en: english)
-        precondition(!text.contains(old) && text.contains(english ? "Oddot" : "奇异点"))
+        precondition(!text.contains(old) && text.contains(OddotEdition.isDeepSeek ? "奇异点" : "Oddot"))
     }
     try Data("bad".utf8).write(to: source.file(root, "definition.sig"))
     precondition(!source.installed(root))
@@ -117,10 +117,14 @@ private func checkWeChatGuideVersions(latest: WeChatPackage) throws {
     at test: URL, archive: URL = URL(fileURLWithPath: "../connectors/packages/Oddot-WeChat.zip")
 ) throws {
     let root = test.appendingPathComponent("local-fixtures")
+    // The app name follows the installed edition. The Shortcuts name stays literal.
     let zh = "在 Oddot 中打开 Oddot Weather"
     let en = "Open Oddot Weather in Oddot"
-    precondition(ExtraSource.catalogGuide(zh, agent: en, english: false) == "在奇异点中打开 Oddot Weather")
-    precondition(ExtraSource.catalogGuide(zh, agent: en, english: true) == "Open Oddot Weather in Oddot")
+    let ds = OddotEdition.isDeepSeek
+    precondition(ExtraSource.catalogGuide(zh, agent: en, english: false)
+        == (ds ? "在奇异点中打开 Oddot Weather" : zh))
+    precondition(ExtraSource.catalogGuide(zh, agent: en, english: true)
+        == (ds ? "Open Oddot Weather in 奇异点" : en))
     let fm = FileManager.default
     try fm.createDirectory(at: root, withIntermediateDirectories: true)
     let pkg = root.appendingPathComponent("connector.json")
