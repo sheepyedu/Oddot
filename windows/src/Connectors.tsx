@@ -961,7 +961,7 @@ function Setup({ d, a, accounts, close, t, en, sandbox, send, select, jobs }: an
     ...Object.fromEntries(d.fields.map((f: any) => [f.key, f.initial ?? f.example ?? ''])),
     ...a?.config,
   }))
-  const [minutes, when] = useState(a?.interval ?? (d.id === 'x' ? 0 : 20)),
+  const [minutes, when] = useState(a?.interval ?? (d.id === 'x' ? 0 : d.id === 'apple-weather' ? 1440 : 20)),
     [label, rename] = useState(a?.label || '')
   const [mode, view] = useState(d.id === 'jarvis' ? 'records' : 'setup')
   const [error, fail] = useState(''),

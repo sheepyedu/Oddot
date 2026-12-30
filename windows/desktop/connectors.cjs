@@ -981,9 +981,10 @@ function createConnectors(options) {
       check(selection && selection.signature === proof(source, existing?.id, config, secrets), 'stale')
       secrets.token = selection.token
     }
+    const defaultInterval = source === 'apple-weather' ? 1440 : 20
     const minutes =
-      source === 'x' || config.auth === 'foreground' ? 0 : int(p.interval ?? existing?.minutes ?? 20, 0, 10080)
-    config.savedMinutes = minutes || existing?.minutes || JSON.parse(existing?.config || '{}').savedMinutes || 20
+      source === 'x' || config.auth === 'foreground' ? 0 : int(p.interval ?? existing?.minutes ?? defaultInterval, 0, 10080)
+    config.savedMinutes = minutes || existing?.minutes || JSON.parse(existing?.config || '{}').savedMinutes || defaultInterval
     // A background check must never pop up an interactive sign-in flow.
     if (p.background && config.auth === 'oauth' && !secrets.token) throw Error('login_required')
     const label = (p.label || existing?.label || '').trim()
