@@ -40,6 +40,7 @@ import SQLite3
             try deltaTools()
             try coverage()
             try inspection()
+            try workPrivacy(root)
             try await edits(root)
             try await unrestrictedReductions(root)
             try await backgroundPartialUnavailable(root)
@@ -723,6 +724,53 @@ import SQLite3
         inspector.observe("memory_lookup", args: [:], result: ["items": [["id": "m3"]]])
         try inspector.validate(args, corpus: cards)
         print("PASS delta focus, version cache invalidation and duplicate threshold 75")
+    }
+
+    static func workPrivacy(_ root: URL) throws {
+        let work: Object = ["category": "tasks", "taskDomain": "work", "isPrivate": false]
+        for source in ["wechat", "wechat-export", "feishu", "messages", "whatsapp", "just-press-record"] {
+            for deep in [false, true] {
+                try expect(!OddotMCP.protectDreamCard(work, sources: [source, "orca"], deepSeekIntake: deep),
+                           "routine work in messages")
+                var personal = work
+                personal["isPrivate"] = true
+                try expect(OddotMCP.protectDreamCard(personal, sources: [source], deepSeekIntake: deep), "explicit private")
+            }
+        }
+        for key in ["health-phr", "cn-bills", "ezbookkeeping", "cn-invoices", "social-snapshots", "state-grid"] {
+            try expect(OddotMCP.protectDreamCard(work, sources: [key, "wechat"]), "protected mixed evidence")
+        }
+        for change: Object in [["memoryDomain": "mixed"], ["taskDomain": "life"], ["category": "people"]] {
+            let fields = work.merging(change) { _, new in new }
+            try expect(OddotMCP.protectDreamCard(fields, sources: ["wechat"]), "no unrelated disclosure")
+        }
+        try expect(OddotMCP.protectDreamCard(["category":"tasks", "taskDomain":"work"], sources:["wechat"]),
+                   "uncertain privacy stays private")
+
+        let app = OddotStore(dataFolder: root.appendingPathComponent("privacy/desktop"))
+        let folder = root.appendingPathComponent("privacy/memory")
+        let library = MemoryStore(folder: folder)
+        let event = DreamEvidence(ref: DreamInputs.reference("wechat-export", "fixture"),
+                                  source: "wechat-export", date: now.addingTimeInterval(-10),
+                                  title: "Synthetic", text: "Release checklist", mine: true)
+        let pass = DreamPass(app, library, stage: .increment, start: now.addingTimeInterval(-3600), end: now,
+                             replay: true, rows: [event], history: try DreamHistory.read(app.home), allowed: { true })
+        let draft = try pass.parse("""
+        {"summary":"Release","edits":[
+          {"tool":"memory_create","arguments":{"title":"Verify the public build","category":"tasks","body":"Check downloads","taskDomain":"work","isPrivate":false},"evidence":["e1"]},
+          {"tool":"memory_create","arguments":{"title":"Confidential report","category":"tasks","body":"Internal recipients only","taskDomain":"work","isPrivate":true},"evidence":["e1"]}
+        ]}
+        """, index: ["e1":event])
+        _ = try pass.install(draft, all: [event], unavailable: [])
+        let saved = MemoryStore(folder: folder)
+        let ordinary = saved.records.first { $0.title == "Verify the public build" }
+        let confidential = saved.records.first { $0.title == "Confidential report" }
+        try expect(ordinary?.isPrivate == false && confidential?.isPrivate == true, "persist distinct access for same source")
+        try expect(!OddotMCP.protectDreamCard(["state": 1], sources: ["wechat"], existing: ordinary),
+                   "a progress update keeps ordinary work ordinary")
+        try expect(OddotMCP.protectDreamCard(work, sources: ["wechat"], existing: confidential),
+                   "an update cannot declassify an existing task")
+        print("PASS work tasks remain ordinary across communication channels, sensitive sources and private edits protected")
     }
 
     static func edits(_ root: URL) async throws {

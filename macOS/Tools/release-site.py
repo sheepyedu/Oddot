@@ -1,7 +1,6 @@
 """Render the public bilingual download page beside two verified release feeds."""
 
 import argparse
-import base64
 from pathlib import Path
 import re
 
@@ -15,7 +14,8 @@ if not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,2}", version) or build < 1:
     parser.error("Invalid version or build")
 
 logo = Path(__file__).resolve().parents[1] / "Resources/Styles/Flow/Oddot-256.png"
-icon = base64.b64encode(logo.read_bytes()).decode("ascii")
+# The public host allows same-origin images only.
+(p / "oddot.png").write_bytes(logo.read_bytes())
 
 for en in (False, True):
     def t(c, e):
@@ -32,7 +32,7 @@ for en in (False, True):
 :root{{color-scheme:dark;font:16px/1.65 system-ui,sans-serif;color:#f2f5ff;background:#0c101c}}*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;background:radial-gradient(ellipse at 22% 5%,#242355,transparent 58%),radial-gradient(ellipse at 89% 72%,#0e293d,transparent 54%)}}
 main{{width:min(880px,90vw);margin:auto;padding:35px 0 70px}}nav,footer{{display:flex;align-items:center;justify-content:space-between;gap:12px}}nav strong{{display:flex;align-items:center;gap:10px;font-size:20px;letter-spacing:-.6px}}a{{color:#aadffc;text-decoration:none}}a:hover{{text-decoration:underline}}a:focus-visible{{outline:3px solid white;outline-offset:5px}}h1{{font-size:clamp(38px,6vw,64px);line-height:1.2;letter-spacing:-.04em;margin:60px 0 16px}}h2{{margin:0;font-size:26px;letter-spacing:-.5px}}p,footer,span{{color:#bdc5df}}section{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,305px),1fr));gap:20px;margin:38px 0}}
 article{{display:flex;flex-direction:column;gap:14px;background:#ffffff08;border:1px solid #ffffff23;border-radius:24px;padding:30px}}article p{{margin:0 0 13px;flex:1}}.btn{{display:flex;justify-content:space-between;align-items:center;background:linear-gradient(105deg,#d7d3ff,#abe6ff);border-radius:12px;padding:13px 18px;font-weight:650;color:#141f38}}article+article .btn{{background:linear-gradient(105deg,#c4dcff,#98f1e1)}}footer{{font-size:14px}}aside{{max-width:760px;font-size:15px}}aside p{{margin:.6em 0}}nav a{{font-size:15px}}nav div{{display:flex;gap:1em}}
-</style><main><nav><strong><img alt="" width="42" height="42" src="data:image/png;base64,{icon}">Oddot</strong><div><a href="/oddot-connectors/">{t('连接器','Connectors')}</a><a href="{t('en.html','./')}">{t('English','中文')}</a></div></nav>
+</style><main><nav><strong><img alt="" width="42" height="42" src="oddot.png">Oddot</strong><div><a href="/oddot-connectors/">{t('连接器','Connectors')}</a><a href="{t('en.html','./')}">{t('English','中文')}</a></div></nav>
 <h1>{t('下载 Oddot','Download Oddot')}</h1><p>{version} · {t('构建','Build')} {build}　/　Apple Silicon · macOS 26+</p>
 <section>{''.join(cards)}</section>
 <aside><strong>{t('安装与升级','Installation and updates')}</strong>

@@ -421,7 +421,12 @@ struct QuickSearch: View {
                         }
                     }
                     ForEach(memory.records.filter { !$0.isPrivate && match($0.searchText(app.english)) }) { r in
-                        result(r.category.icon, r.title, app.t("提问", "Ask")) { app.ask("", memoryID: r.id) }
+                        result(r.category.icon, r.title, r.category.name(app.english)) {
+                            app.searchDestination = .memory(r.id)
+                        }
+                        #if ODDOT_TODO_WINDOW_TEST
+                        .windowTarget("searchCard", value: r.id.uuidString)
+                        #endif
                     }
                     if localReference && todoMatches.isEmpty {
                         Text(app.t("没有找到这个编号对应的本机待办。", "No local to-do matches this number."))

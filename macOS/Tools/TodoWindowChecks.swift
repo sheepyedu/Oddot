@@ -519,6 +519,7 @@ extension View {
     private static func checkCheckboxes(_ home: URL) async throws {
         let desktop = home.appendingPathComponent("desktop")
         let folder = home.appendingPathComponent("memory")
+        OddotStyle.stored = .flow
         let app = OddotStore(dataFolder: desktop)
         let memory = MemoryStore(folder: folder)
         app.assistantLibrary = memory
@@ -615,6 +616,20 @@ extension View {
         let first = Array(visible(false).prefix(3))
         guard first[0].proposedCompletion != nil, first[1].privateTaskID != nil, first[2].privateTaskID == nil
         else { throw Failure.failed("expected suggestion, private and linked public tasks") }
+        app.homeAccess = .memory
+        try await click("todoChatPlane", in: window)
+        guard app.chosen.isEmpty, app.mode == .tasks else { throw Failure.failed("restricted private attachment") }
+        app.homeAccess = .full
+        app.draft = "keep this question"
+        try await click("todoChatPlane", in: window)
+        try await wait("private paper plane") { app.mode == .chat && app.chosen == [first[0].id] }
+        guard app.section == .oddot, app.pending == nil, app.draft == "keep this question",
+              app.chatAttachments(in: memory.records).map(\.id) == [first[0].id],
+              app.workDraft.isEmpty, target("workStage", window.contentView) == nil
+        else { throw Failure.failed("private task handoff") }
+        app.chosen = []
+        app.draft = ""
+        app.mode = .tasks
         try app.beginDreamWrites(memory)
         try await click("toggle", in: window)
         try verify()
@@ -654,7 +669,61 @@ extension View {
         print("PASS checkbox, linked and private tasks, read-only, numbering and persistence")
     }
 
+    // Same dismissal boundary as RootDesk. Never start sync or open a model session.
+    struct SearchFixture: View {
+        @ObservedObject var app: OddotStore
+        var body: some View {
+            ZStack {
+                Color.clear
+                if app.section == .memory { MemoryView() }
+            }
+            .sheet(isPresented: $app.showSearch, onDismiss: { app.finishSearch() }) {
+                QuickSearch(query: "OrionTestNeedle")
+            }
+        }
+    }
+
+    static func searchHits(_ home: URL) async throws {
+        let app = OddotStore(dataFolder: home.appendingPathComponent("desktop"))
+        let memory = MemoryStore(folder: home.appendingPathComponent("memory"))
+        app.assistantLibrary = memory
+        app.draft = "preserve unsent text"
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 770),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = NSHostingView(rootView: SearchFixture(app: app)
+            .environmentObject(app).environmentObject(memory))
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        for (offset, category) in MemoryCategory.allCases.enumerated() {
+            app.visualStyle = offset.isMultiple(of: 2) ? .flow : .aizuri
+            let hit = MemoryRecord(title: "Same title", body: "OrionTestNeedle", category: category)
+            let other = MemoryRecord(title: hit.title, body: "Different body", category: category)
+            let hidden = MemoryRecord(title: hit.title, body: hit.body, category: category, isPrivate: true)
+            guard memory.commitConsolidation([hidden, other, hit]) else { throw Failure.failed("seed search") }
+            app.showSearch = true
+            try await wait("search sheet") { window.attachedSheet != nil }
+            guard let sheet = window.attachedSheet else { throw Failure.failed("missing search") }
+            try await click("searchCard", in: sheet)
+            try await wait("detail for " + category.rawValue) {
+                guard let card = window.attachedSheet, card !== sheet else { return false }
+                return (target("searchDetail", card.contentView) as? Target)?.value == hit.id.uuidString
+            }
+            guard app.section == .memory, app.memoryCategory == category, app.searchMemory?.id == hit.id,
+                  app.draft == "preserve unsent text", app.chosen.isEmpty, app.desk.chats.isEmpty
+            else { throw Failure.failed("memory result changed chat or opened wrong card") }
+            app.searchMemory = nil
+            try await wait("dismiss detail") { window.attachedSheet == nil }
+            app.searchDestination = .memory(hidden.id)
+            app.finishSearch()
+            guard app.searchMemory == nil && app.searchDestination == nil else { throw Failure.failed("stale private hit") }
+        }
+        print("PASS global search opens matching memory details across five categories, private exclusion and draft intact")
+    }
+
     static func run(_ phase: String, _ home: URL) async throws {
+        if phase == "create" { try await searchHits(home.appendingPathComponent("search-test")) }
         if phase == "checkbox" {
             try await checkCheckboxes(home.appendingPathComponent("checkbox"))
             return
@@ -662,6 +731,7 @@ extension View {
         let desktop = home.appendingPathComponent("desktop")
         let folder = home.appendingPathComponent("memory")
         let receipt = home.appendingPathComponent("ids.json")
+        OddotStyle.stored = .aizuri
         let app = OddotStore(dataFolder: desktop)
         let memory = MemoryStore(folder: folder)
         app.name = "Test profile"
@@ -745,6 +815,16 @@ extension View {
             WorkSession.shared.files = [attachment]
             let tabs = WorkTabs.shared
             let oldCount = tabs.other.count
+            try await click("todoChatPlane", in: window)
+            try await wait("paper plane attaches without sending") {
+                app.mode == .chat && app.chosen.first == app.desk.taskPairs?.first?.task && app.chosen.count == 1
+            }
+            guard app.section == .oddot, tabs.other.count == oldCount, app.pending == nil,
+                  app.workDraft == "do not replace", WorkSession.shared.files == [attachment]
+            else { throw Failure.failed("paper plane changed Work or sent a message") }
+            app.chosen = []
+            app.mode = .tasks
+            try await click("inspect", in: window)
             try await click("workPreview", in: window)
             func draftText() -> String? { (target("workText", window.contentView) as? Target)?.value }
             try await wait("draft preview") { draftText()?.contains(title) == true }

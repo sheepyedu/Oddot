@@ -6,6 +6,19 @@ extension TodoInspection {
         if item.privateTaskID != nil { return app.effectiveHomeAccess == .full }
         return !locked
     }
+
+    @MainActor func chatHint(_ app: OddotStore) -> String {
+        if item.privateTaskID != nil && app.effectiveHomeAccess != .full {
+            return app.t("主聊天需要完全访问才能附加私密待办。", "Full access is required to attach a private to-do in the main chat.")
+        }
+        if item.privateTaskID == nil && locked {
+            return app.t("任务关联不可用，无法附加。", "This task link is unavailable.")
+        }
+        if !allowsChat(app) {
+            return app.t("请等待当前请求或附件传输完成。", "Wait for the current request or attachment transfer to finish.")
+        }
+        return app.t("附加到主聊天草稿，不会自动发送。", "Attach to the main chat draft without sending.")
+    }
 }
 
 /// A short, unambiguous chat reference. Copying it never includes the title,
@@ -18,14 +31,14 @@ struct TodoReferenceButton: View {
         let mention = app.t("待办 \(reference)", "To-do \(reference)")
         let local = reference.hasPrefix("#P")
         let hint = local
-            ? app.t("复制“\(mention)”以便用 ⌘K 在本机查找", "Copy “\(mention)” to find it locally with ⌘K")
+            ? app.t("复制“\(mention)”用于完全访问的主聊天或本机搜索", "Copy “\(mention)” for main chat with Full access or local search")
             : app.t("复制“\(mention)”以便在聊天中引用", "Copy “\(mention)” to use in chat")
         Button {
             let board = NSPasteboard.general
             board.clearContents()
             let copied = board.setString(mention, forType: .string)
             let confirmation = local
-                ? app.t("已复制\(mention)，按 ⌘K 在本机查找", "Copied \(mention). Use ⌘K to find it locally.")
+                ? app.t("已复制\(mention)，按 ⌘F 在本机查找", "Copied \(mention). Use ⌘F to find it locally.")
                 : app.t("已复制\(mention)", "Copied \(mention)")
             app.flash(copied ? confirmation : app.t("无法复制待办编号", "Couldn't copy the to-do number"))
         } label: {
@@ -121,7 +134,7 @@ struct TodoInspector: View {
                             Label(t("奇异点聊天", "Oddot chat"), systemImage: "bubble.left")
                         }.buttonStyle(QuietPill(compact: true))
                             .disabled(!inspection.allowsChat(app))
-                            .help(t("将待办添加到奇异点聊天草稿", "Add to an Oddot chat draft"))
+                            .help(inspection.chatHint(app))
                             .accessibilityLabel(t("添加到奇异点聊天", "Add to Oddot chat"))
                             .accessibilityIdentifier("todo.oddot." + inspection.item.id.uuidString)
                             #if ODDOT_TODO_WINDOW_TEST
@@ -129,8 +142,11 @@ struct TodoInspector: View {
                             #endif
                         Spacer(minLength: 0)
                         Button { change(.work) } label: {
-                            Label(t("预览 Work", "Preview Work"), systemImage: "paperplane")
+                            Label(t("预览 Work", "Preview Work"), systemImage: "doc.text")
                         }.buttonStyle(SheetPrimary())
+                            #if ODDOT_TODO_WINDOW_TEST
+                            .windowTarget("workPreview")
+                            #endif
                     }.padding(12)
                 }
             }
@@ -343,7 +359,7 @@ struct TodoInspector: View {
     }
 
     private func sourceLabel(_ info: TodoInspection) -> String {
-        if info.locked { return t("仅限本机", "Local only") }
+        if info.locked { return t("不可转交 Work", "Unavailable to Work") }
         guard let first = info.proofs.first else { return info.reason == nil ? t("未记录", "Not recorded") : t("跟进原因", "Reason") }
         return TrackingPolicy.name(first.appID, en) + (info.proofs.count > 1 ? " +\(info.proofs.count - 1)" : "")
     }
@@ -361,8 +377,8 @@ struct TodoInspector: View {
     }
 
     private var privateNote: some View {
-        Label(t("私密或已失效的任务仅可在本机查看，来源不会带入 Work。",
-                "Private or unavailable tasks stay local. Sources are excluded from Work."), systemImage: "lock")
+        Label(t("此任务的来源不能带入 Work。主聊天开启完全访问后可查询私密任务。",
+                "Sources cannot be shared with Work. Private tasks are searchable in the main chat with Full access."), systemImage: "lock")
             .font(.callout).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
     }
     private func section(_ value: String) -> some View {

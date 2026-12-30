@@ -11,6 +11,10 @@ struct MemoryTools {
     var callbackOnly = false
     var statusOnly = false
     var memoryOnly = false
+    var mainChat = false
+    var canReadPrivateTasks: Bool {
+        mainChat && includePrivate && !memoryOnly && !callbackOnly && !statusOnly && channel?.permitsPrivateTaskRead == true
+    }
 
     enum Issue: String, Error {
         case invalidArguments = "invalid_arguments"
@@ -48,6 +52,10 @@ struct MemoryTools {
             guard !once, tools.channel != nil else { exit(64) }
             tools.callbackOnly = true
             tools.statusOnly = flags.contains("--work-final")
+        }
+        if flags.contains("--home-private-tasks") {
+            tools.mainChat = true
+            guard tools.canReadPrivateTasks, !flags.contains("--work-final") else { exit(64) }
         }
         while let line = readLine() {
             autoreleasepool {
@@ -188,7 +196,7 @@ struct MemoryTools {
                 paged(["id": id]), ["id"]),
             tool(
                 "desktop_search",
-                "Search local to-dos, completion summaries and, if allowed, notes and saved review/guide pages. For exact to-do lookup use kind=todos and query=#N or the to-do UUID, including completed items. Never use a PR or issue number. Day refers to created/due/completed date for to-dos.",
+                "Search local to-dos, completion summaries and, if allowed, notes and saved review/guide pages. For exact to-do lookup use kind=todos and query=#N\(canReadPrivateTasks ? ", #P followed by the private task number," : "") or the to-do UUID, including completed items. Never use a PR or issue number. Day refers to created/due/completed date for to-dos.",
                 paged([
                     "kind": Self.choices(desktopKinds), "query": query, "day": day,
                 ]), ["kind"]),
@@ -334,14 +342,25 @@ struct MemoryTools {
         let bindings = try load("desktop/desk-v1.json", as: ReminderBindings.self)
         let desk = PersonalDesk(todos: bindings?.todos ?? [], taskPairs: bindings?.taskPairs)
         let hidden = desk.privateTodoIDs(in: library)
+        let readTasks = canReadPrivateTasks
         guard !DreamTransaction.hasPending(home: home) else { throw Issue.unavailable }
+        var exactPrivate: Set<UUID>?
         if name == "memory_search" {
             let query = TodoReference(args.query)
-            guard query.privateNumbers.isEmpty, hidden.isDisjoint(with: query.ids) else { return args.page([]) }
+            if !query.privateNumbers.isEmpty || !hidden.isDisjoint(with: query.ids) {
+                guard readTasks else { return args.page([]) }
+                let lookup = try privateTaskNumbers(library)
+                exactPrivate = Set(lookup.compactMap { query.privateNumbers.contains($1) ? $0 : nil })
+                    .union(desk.linkedTodoIDs(query.ids))
+            }
         }
         let includeFrozen = includePrivate && args.values["includeFrozen"] as? Bool == true
         var rows = library.filter {
-            !hidden.contains($0.id) && (includePrivate || !$0.isPrivate) && (includeFrozen || !$0.isFrozen)
+            if hidden.contains($0.id) {
+                // Read the actual private card, never a stale public mirror or a frozen task.
+                return readTasks && $0.category == .tasks && $0.isPrivate && !$0.isFrozen
+            }
+            return (includePrivate || !$0.isPrivate) && (includeFrozen || !$0.isFrozen)
         }
         if name == "memory_catalog" {
             let categories: [Object] = MemoryCategory.allCases.map { category in
@@ -379,10 +398,13 @@ struct MemoryTools {
                 if includePrivate {
                     let visible = Set(rows.map(\.id))
                     result["links"] = row.links.filter(visible.contains).map(\.uuidString)
-                    result["revision"] = AssistantEdits.revision(row)
+                    if !hidden.contains(row.id) { result["revision"] = AssistantEdits.revision(row) }
                     result["stateIndex"] = row.state
                 }
                 var text = row.title + "\n" + row.source + "\n" + row.body
+                if hidden.contains(row.id), let action = row.privateReminder?.plan?.action, action != row.title {
+                    text += "\nTo-do · " + action
+                }
                 if let notes = row.originNotes {
                     text += "\n" + notes.filter { $0 != row.source }.joined(separator: "\n")
                 }
@@ -414,7 +436,9 @@ struct MemoryTools {
             $0.updated == $1.updated ? $0.id.uuidString < $1.id.uuidString : $0.updated > $1.updated
         }) {
             let aliases = row.category == .people ? (row.formerNames ?? []) : []
-            let titles = ([row.title] + aliases).joined(separator: " · ")
+            // A task's displayed next action may differ from its memory title.
+            let action = hidden.contains(row.id) ? row.privateReminder?.plan?.action : nil
+            let titles = ([row.title] + aliases + [action].compactMap { $0 }).joined(separator: " · ")
             let groupNames = row.circle == .family ? "亲人 / 家人 / Family" : "朋友 / Friends"
             let fields: [(String, String)] = [
                 ("title", titles), ("body", row.body), ("source", row.source),
@@ -422,7 +446,9 @@ struct MemoryTools {
                 ("state", row.stateName(false) + " / " + row.stateName(true)),
                 ("group", row.category == .people ? groupNames : ""),
             ]
-            guard let hit = fields.first(where: { (field == "all" || $0.0 == field) && args.matches($0.1) })
+            if let exactPrivate, !exactPrivate.contains(row.id) { continue }
+            let reference = exactPrivate == nil ? nil : ("reference", row.title)
+            guard let hit = reference ?? fields.first(where: { (field == "all" || $0.0 == field) && args.matches($0.1) })
             else { continue }
             if skipped < args.offset {
                 skipped += 1

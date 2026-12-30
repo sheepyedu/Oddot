@@ -685,7 +685,7 @@ enum DreamPromptBudget {
                     throw MemoryTools.Issue.invalidArguments
                 }
                 args["occurred"] = ev[0].date.formatted(.iso8601)
-                if ev.contains(where: { OddotMCP.restricted($0.source) }) { args["isPrivate"] = true }
+                if OddotMCP.protectDreamCard(args, sources: ev.map(\.source)) { args["isPrivate"] = true }
             }
             try AssistantEdits.validateCreation(name: tool, args: args)
             creates.append((tool, args, ev[0].date))
@@ -1016,6 +1016,7 @@ extension DreamPass {
                         .contains(
                             $0.key)
                 }
+                let protect = OddotMCP.protectDreamCard(patch, sources: ev.map(\.source), existing: row)
                 let tracked=row.category == .tasks || row.category == .projects
                 let terminal=row.category == .tasks ? 4:3
                 let suggested=patch["done"] as? Bool==true || (args["state"] as? Int ?? 0)>=terminal
@@ -1039,9 +1040,9 @@ extension DreamPass {
                     }
                     args["state"]=nil
                     args["frozen"]=nil
-                    if args.isEmpty && patch["isPrivate"] as? Bool != true && !ev.contains(where:{OddotMCP.restricted($0.source)}) {continue}
+                    if args.isEmpty && !protect { continue }
                 }
-                if patch["isPrivate"] as? Bool == true || ev.contains(where: { OddotMCP.restricted($0.source) }) {
+                if protect {
                     args["isPrivate"] = true
                 }
                 if ev.isEmpty, let state = args["state"] as? Int,

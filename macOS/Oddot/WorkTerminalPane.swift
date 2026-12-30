@@ -571,7 +571,7 @@ struct TerminalSurface<Log:View>:View {
                 Spacer()
                 if tty.showing {
                     Button {openSearch()} label:{Image(systemName:"magnifyingglass")}
-                        .keyboardShortcut(tabs.current === work ? KeyboardShortcut("f",modifiers:.command):nil).help(en ? "Find in terminal":"查找终端内容")
+                        .keyboardShortcut(tabs.current === work ? KeyboardShortcut("f",modifiers:[.command,.shift]):nil).help(en ? "Find in terminal (⇧⌘F)":"查找终端内容 (⇧⌘F)")
                     if tty.running {
                         Button(en ? "End process":"结束进程"){tty.stop()}
                     } else {

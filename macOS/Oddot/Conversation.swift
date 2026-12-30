@@ -119,7 +119,7 @@ struct Conversation: View {
                             } else {
                                 let draft=app.draft
                                 app.draft="/goal "+action
-                                app.send(records:memory.records)
+                                app.send(records: memory.records, mainChat: true)
                                 app.draft=draft
                             }
                         },edit:{schedule=$0}).padding(.bottom,6)
@@ -659,7 +659,7 @@ struct Conversation: View {
         // A typed turn takes over the same log. Voice has no text queue to drain.
         if voiceVisible { app.voice.stop() }
         if app.handleHomeProviderCommand(app.draft) { return }
-        if busy { app.enqueueHome(); return }
+        if busy { app.enqueueHome(mainChat: true); return }
         let raw = app.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if let (name, rest) = ChatCommand.parts(raw), input.catalog.contains(where: { $0.id == name && !$0.skill }) {
             app.draft = ""
@@ -737,7 +737,7 @@ struct Conversation: View {
             default: app.draft = ChatCommand.task(name, argument: rest, english: app.english) ?? raw
             }
         }
-        app.send(records: memory.records)
+        app.send(records: memory.records, mainChat: true)
     }
     @Environment(\.scenePhase) private var transcriptPhase
     @Environment(\.homeTranscripts) private var transcripts

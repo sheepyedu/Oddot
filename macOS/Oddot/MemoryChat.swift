@@ -17,8 +17,8 @@ struct PrivateReminderScope {
 
 extension OddotStore {
     var localTodoReferenceNotice: String {
-        t("私密待办编号仅限本机。按 ⌘K 查找待办，或在待办右栏选择“奇异点聊天”主动附上任务。",
-          "Private to-do references are local. Press ⌘K to find the to-do, or choose Oddot chat in its inspector to attach the task.")
+        t("请在完全访问的主聊天中查询私密待办，或按 ⌘F 在本机查看。",
+          "Ask about private tasks in the main chat with Full access, or press ⌘F to find them locally.")
     }
 }
 

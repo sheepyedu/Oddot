@@ -22,8 +22,8 @@ enum HomeAccess: String, CaseIterable, Sendable {
         switch self {
         case .full:
             en
-                ? "The selected provider can search memories, including private ones except local-only tasks, run commands, change files and access the network."
-                : "所选客户端可检索记忆（含私密记忆，仅限本机的任务除外）、执行命令、修改文件和联网。"
+                ? "The main chat can look up private memories and tasks, run commands, change files and access the network."
+                : "主聊天可按需检索私密记忆和私密任务、执行命令、修改文件和联网。"
         case .memory:
             en
                 ? "Search non-private memories, tasks and enabled databases. No shell."
@@ -123,6 +123,12 @@ struct HomeChat: Sendable {
     var workRound = 0
     var workClosed = false
     var memoryOnly = false
+    // Only a user turn from the desktop main chat opts in. Voice, memory
+    // management, mobile, and callbacks also use this client.
+    var mainChat = false
+    var canReadPrivateTasks: Bool {
+        mainChat && access == .full && channelID != nil && !memoryOnly && workFeedback == nil && !workClosed
+    }
     var generalCleanup = false
     var provider: WorkAgent = .codex
     let deepSeek: DeepSeekHarness.Config?
@@ -168,6 +174,7 @@ struct HomeChat: Sendable {
         if memoryOnly { server.append("--memory-only") }
         if access == .full {
             server.append("--include-private")
+            if canReadPrivateTasks { server.append("--home-private-tasks") }
             if let channelID { server.append("--assistant-channel=" + channelID.uuidString) }
             if workFeedback != nil {
                 server.append("--work-callback")
@@ -271,7 +278,9 @@ struct HomeChat: Sendable {
             memory_get by UUID, memory_related for links, desktop_search for to-dos and reviews and database_search for enabled
             cached sources. Paginate when necessary. Use narrow queries. Omitted scopes or incomplete matches do not prove absence.
             Cite to-dos by their returned reference (#N). PRs, issues and bare numbers are not to-do references.
-            Private task reminders are local only. Use only an explicitly attached excerpt for discussion. Never look up or edit a private reminder through memory tools.
+            \(canReadPrivateTasks
+                ? "Private tasks are readable here. For #P numbers use desktop_search(kind: todos, query: #P...). Include relevant private tasks in task queries, using memory_search or memory_get for details. Preserve #P references exactly. Never edit private tasks or forward their contents to Work, peers or schedules."
+                : "Private tasks are unavailable to these tools. Never look up or edit private tasks.")
             For other attached projects or tasks, use the ID with memory_get and memory_related when dependencies, ownership or prior decisions matter. Follow relevant links in either direction, respecting the current scope. A selected excerpt does not grant its linked records to Work.
             Cite relevant titles, sources and local dates briefly. Distinguish what the user said, what others said, and inferences.
             Never bypass a disabled source or unavailable scope by opening a raw Oddot store, client database or credentials.

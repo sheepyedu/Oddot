@@ -353,6 +353,7 @@ enum EditChecks {
         try legacyReferences(root: physical)
         try reminderPrivacy(root: physical)
         try await privateNumbers(root: physical)
+        try await homeTaskAccess(root: physical)
     }
 
     private static func reminderPrivacy(root: URL) throws {
@@ -571,6 +572,122 @@ enum EditChecks {
         print("PASS legacy desk and Memory · equal timestamps, reload, UUID/#N search, edits and #P/UUID privacy")
     }
 
+    private static func homeTaskAccess(root: URL) async throws {
+        let base = root.appendingPathComponent("AssistantTests-main-chat-" + UUID().uuidString)
+        let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
+        let library = MemoryStore(folder: base.appendingPathComponent("memory"))
+        app.assistantLibrary = library
+        app.homeAccess = .full
+        var project = MemoryRecord(title: "Shared project", body: "Reference", category: .projects)
+        project.memoryDomain = "work"
+        var task = MemoryRecord(title: "Private review", body: "Zulu42", category: .tasks,
+                                isPrivate: true, links: [project.id], importance: 2)
+        task.privateReminder = JournalTodo(text: task.title, priority: true, plan: TodoPlan(action: "Demo access check", importance: 2, progress: 0))
+        var frozen = MemoryRecord(title: "Frozen private", body: "Zulu42", category: .tasks, isPrivate: true)
+        frozen.frozenAt = Date()
+        let publicTodo = JournalTodo(text: "Public")
+        precondition(library.commitConsolidation([task, project, frozen]) && app.persist(publicTodo))
+        app.bindTaskSync(library)
+        app.syncTasks()
+        guard let number = app.privateTodoNumber(task.id) else { preconditionFailure("No private reference") }
+        let ref = "#P\(number)"
+        let question = "请帮我看一下 " + ref
+        let before = try Data(contentsOf: library.privateTodoNumbersFile)
+        precondition(app.privateChatReferences(question, mainChat: true)?.map(\.id) == [task.id])
+        precondition(app.privateChatReferences(ref + " 和 #P999", mainChat: true) == nil)
+        precondition(app.privateChatReferences(question, mainChat: false) == nil)
+        app.chatID = UUID()
+        app.pending = app.chatID
+        app.draft = question
+        precondition(app.enqueueHome(mainChat: true) && app.upNext.first?.mainChat == true)
+        let queued = app.upNext[0]
+        precondition(queued.memories.isEmpty && queued.text == question && !app.canGuide(queued))
+        app.dequeueHome(queued)
+        app.homeAccess = .memory
+        app.draft = question
+        precondition(!app.enqueueHome(mainChat: true) && app.draft == question)
+        app.pending = nil
+        precondition(app.privateChatReferences(question, mainChat: true) == nil)
+        app.homeAccess = .full
+        app.chatInput.toolsEnabled = false
+        precondition(app.privateChatReferences(question, mainChat: true) == nil)
+        app.chatInput.toolsEnabled = true
+        precondition(app.desk.chatTodos(in: library.records).map(\.id) == [publicTodo.id])
+        let work = WorkMemoryScope(mode: .combined)
+        precondition(work.permits(project, enabled: []) && !work.permits(task, enabled: []))
+        precondition(app.desk.modelMemories(in: library.records).contains(where: { $0.id == project.id }))
+        precondition(!app.desk.modelMemories(in: library.records).contains(where: { $0.id == task.id }))
+        typealias Object = MemoryTools.Object
+        func results(_ tools: MemoryTools, _ name: String, _ args: Object) -> [Object] {
+            let data = tools.invoke(["name": name, "arguments": args])
+            guard let items = data["items"] as? [Object] else { preconditionFailure("Expected search results") }
+            return items
+        }
+        for level in HomeAccess.allCases {
+            var client = HomeChat(access: level, sources: [], directory: base, deepSeek: nil)
+            client.fixture = base
+            client.mainChat = true
+            let grant = AssistantChannel(root: base, id: UUID())
+            try grant.open(readPrivateTasks: true)
+            defer { grant.close() }
+            client.channelID = grant.id
+            let flags = try client.memoryArguments()
+            precondition(flags.contains("--home-private-tasks") == (level == .full))
+            let host = try ChatHost(client)
+            guard let tools = host.tools else { precondition(level == .selected); continue }
+            let exact = results(tools, "desktop_search", ["kind": "todos", "query": ref])
+            let search = results(tools, "memory_search", ["query": "Zulu42"])
+            let related = results(tools, "memory_related", ["id": project.id.uuidString])
+            let get = tools.invoke(["name": "memory_get", "arguments": ["id": task.id.uuidString]])
+            if level == .full {
+                precondition(exact.count == 1 && exact.first?["reference"] as? String == ref && exact.first?["revision"] == nil)
+                precondition(results(tools, "desktop_search", ["kind": "todos", "query": "Private review"]).count == 1)
+                precondition(results(tools, "memory_search", ["query": "Demo access check"]).count == 1)
+                precondition((get["text"] as? String)?.contains("Demo access check") == true)
+                precondition(results(tools, "desktop_search", ["kind": "todos", "query": "#P999"]).isEmpty)
+                precondition(results(tools, "memory_search", ["query": ref]).first?["id"] as? String == task.id.uuidString)
+                precondition(search.count == 1 && related.first?["id"] as? String == task.id.uuidString)
+                precondition((get["text"] as? String)?.contains("Zulu42") == true && get["revision"] == nil)
+                client.mainChat = false
+                let ambient = try ChatHost(client).tools!
+                precondition(results(ambient, "memory_search", ["query": "Zulu42"]).isEmpty)
+                client.mainChat = true
+                client.memoryOnly = true
+                precondition(!client.canReadPrivateTasks)
+                client.memoryOnly = false
+                client.workFeedback = "callback"
+                precondition(!client.canReadPrivateTasks)
+            } else {
+                precondition(exact.isEmpty && search.isEmpty && related.isEmpty && get["text"] == nil)
+            }
+        }
+        let after = try Data(contentsOf: library.privateTodoNumbersFile)
+        precondition(before == after)
+        print("PASS private task lookup confined to full desktop Home, linked project remains available to Work")
+        #if ODDOT_ASSISTANT_FIXTURE
+        guard WorkBridge.resolve("codex")?.hasSuffix("/mock-assistant") == true else { throw WorkIssue.launch }
+        app.chatInput.agent = .codex
+        app.chatInput.options = .standard(.codex)
+        app.chatInput.folder = base
+        app.openChat()
+        var existing: UUID?
+        for (index, query) in ["今天有哪些需要跟进的事？", "还有哪些事项没有完成？", "请查看私密任务 " + ref].enumerated() {
+            precondition(app.chosen.isEmpty && app.chatID == existing)
+            app.draft = query
+            app.send(records: library.records, mainChat: true)
+            guard app.pending != nil else { throw WorkIssue.launch }
+            let deadline = ContinuousClock.now + .seconds(15)
+            while app.pending != nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            guard app.failed == nil, app.pending == nil, let chat = app.activeChat,
+                  chat.entries.last?.text == "PRIVATE_LOOKUP_OK", chat.entries.count == (index + 1) * 2 else {
+                throw WorkIssue.failed
+            }
+            existing = chat.id
+        }
+        print("PASS full Home lookup in empty and existing chats without manual attachments, then exact reference")
+        #endif
+    }
+
     private static func privateNumbers(root: URL) async throws {
         let fm = FileManager.default, base = root.appendingPathComponent("local-" + UUID().uuidString)
         defer { try? fm.removeItem(at: base) }
@@ -630,14 +747,14 @@ enum EditChecks {
         planner.executor = { _, _ in preconditionFailure("A private number reached the model") }
         planner.input = question + " 和待办 #1"
         await planner.chat(app, includeTasks: true)
-        precondition(planner.history.selectedChat?.turns.last?.answer.contains("⌘K") == true)
+        precondition(planner.history.selectedChat?.turns.last?.answer.contains("⌘F") == true)
         let privateQuery = "待办 " + secret.id.uuidString.lowercased()
         app.draft = privateQuery
         app.send(records: library.records)
         precondition(app.pending == nil && app.draft == privateQuery)
         planner.input = privateQuery
         await planner.chat(app, includeTasks: true)
-        precondition(planner.history.selectedChat?.turns.last?.answer.contains("⌘K") == true)
+        precondition(planner.history.selectedChat?.turns.last?.answer.contains("⌘F") == true)
         let restored = TodoPlanner(home: home)
         restored.executor = { prompt, _ in
             precondition(!prompt.contains("#P1") && !prompt.contains(secret.title) && !prompt.localizedCaseInsensitiveContains(secret.id.uuidString))

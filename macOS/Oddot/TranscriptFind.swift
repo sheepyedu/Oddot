@@ -137,7 +137,7 @@ private struct TranscriptFindKeys: NSViewRepresentable {
             if case .work(let address)=scope,WorkTabs.shared.current.address != address {return false}
             let flags = event.modifierFlags.intersection([.command,.control,.option,.shift])
             let key = event.charactersIgnoringModifiers?.lowercased()
-            if flags == .command && key == "f" { show(); return true }
+            if flags == [.command, .shift] && key == "f" { show(); return true }
             guard open else { return false }
             if flags.isEmpty && event.keyCode == 53 { close(); return true }
             if key == "g" && (flags == .command || flags == [.command,.shift]) {

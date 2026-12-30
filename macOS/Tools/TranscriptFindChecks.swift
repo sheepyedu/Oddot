@@ -81,7 +81,8 @@ private struct Fixture: View {
         key("f", .command, 3, handled: false)
         WorkTabs.shared.current = active
         let bottom=scroll.documentVisibleRect.minY
-        key("f",.command,3)
+        key("f", .command, 3, handled: false)
+        key("f", [.command, .shift], 3)
         try await settle()
         let first=scroll.documentVisibleRect.minY
         if let name = CommandLine.arguments.dropFirst().first,let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
@@ -104,8 +105,8 @@ private struct Fixture: View {
         fflush(stdout)
         precondition(bottom > second && second > first && abs(first-previous) < 8)
         precondition(!window.isVisible)
-        print("PASS hidden hosted transcript, initial pin, Command-F, next, previous, parked reader during stream and Escape")
-        key("f",.command,3)
+        print("PASS hidden hosted transcript, initial pin, global Command-F passthrough, Shift-Command-F, next, previous, parked reader during stream and Escape")
+        key("f", [.command, .shift], 3)
         try await settle()
         key("g",.command,5)
         try await settle()

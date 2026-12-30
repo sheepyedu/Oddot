@@ -54,7 +54,7 @@ struct Rail: View {
                     Image(systemName: "magnifyingglass")
                     Text(app.t("搜索", "Search"))
                     Spacer()
-                    Text("⌘ K").font(.system(size: 11, weight: .medium, design: flow ? .rounded : .monospaced)).padding(.horizontal, 4)
+                    Text("⌘ F").font(.system(size: 11, weight: .medium, design: flow ? .rounded : .monospaced)).padding(.horizontal, 4)
                         .padding(.vertical, 2)
                         .background(flow ? Color.primary.opacity(0.055) : Aizuri.well, in: .rect(cornerRadius: flow ? 5 : 4))
                 }.foregroundStyle(Aizuri.secondary).padding(.horizontal, flow ? 12 : 10).frame(height: flow ? 33 : 34)

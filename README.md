@@ -175,11 +175,17 @@ In **Memory → People → Projects**, select two or three projects and click an
 
 </details>
 
+On Mac, press **⌘F** for global search. Select a memory result to open the matching card in its category. Choose “Ask Oddot” to start a conversation. Use **⇧⌘F** to find text inside a chat or terminal.
+
 ## To-dos and Work
 
 Open a to-do to check its timing, related people and sources. Cards matched by name alone stay out of the draft. A time mentioned in the text leaves the scheduled deadline unchanged.
 
-**Click the paper plane to preview a Work draft.** Start with the to-do itself. As you select linked tasks or source excerpts, the preview shows exactly what will be included. Confirm to open a new local Work chat with memory access off. Existing drafts and attachments stay in place. **Click Send in Work to submit the task.**
+**Click the paper plane to attach a to-do to your main chat draft.** Add instructions and review the draft before sending. With Full access in the Mac main chat, you can also ask about private tasks by keyword or reference (such as #P40) without attaching them.
+
+Dreaming can keep a routine task extracted from a message or recording available to Work when it is explicitly classified as work and non-private. Confidential tasks, protected sources such as health and billing records, and existing private cards stay protected. Linking a card does not change another card’s access.
+
+**Choose “Preview Work draft” from the ··· menu.** Private to-dos are excluded from Work. For other to-dos, start with the task itself. As you select linked tasks or source excerpts, the preview shows exactly what will be included. Confirm to open a new local Work chat with memory access off. Existing drafts and attachments stay in place. **Click Send in Work to submit the task.**
 
 <table>
 <tr>
