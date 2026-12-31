@@ -73,7 +73,40 @@ enum OddotMCP {
             ],
         ]
     }
-    static func action(_ name: String, requireEvidence: Bool = true) -> Object {
+    /// Dreaming references are local to its authorized snapshot. A new: reference
+    /// is never resolved against a pre-existing card, even on a replay.
+    static func newProjectRefs(_ edits: [Object], source: (String) -> String?) -> Set<String> {
+        var seen = Set<String>(), ambiguous = Set<String>()
+        for edit in edits {
+            guard edit["tool"] as? String == "memory_create", let args = edit["arguments"] as? Object,
+                  args["category"] as? String == "projects", let title = args["title"] as? String else { continue }
+            let key = "new:" + title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sources = (edit["evidence"] as? [String] ?? []).compactMap(source)
+            if !seen.insert(key).inserted || (args["state"] as? Int ?? 0) >= 3
+                || protectDreamCard(args, sources: sources) { ambiguous.insert(key) }
+        }
+        return seen.subtracting(ambiguous)
+    }
+
+    static func checkProject(_ value: Object, tool: String, corpus: [DreamRow], staged: Set<String>? = nil) throws {
+        guard let raw = value["projectID"] else { return }
+        guard let ref = raw as? String, !ref.isEmpty, ref.unicodeScalars.count <= 304,
+              !ref.utf8.contains(0), value["isPrivate"] as? Bool != true,
+              (value["evidence"] as? [String])?.isEmpty == false
+        else { throw DreamInspector.Rejection("projectID requires a non-private task and original evidence.") }
+        if tool.hasSuffix("_update") {
+            guard let row = corpus.first(where: { $0.id == value["id"] as? String }),
+                  row.collection == "todo" || (row.collection == "memory" && row.source == "tasks")
+            else { throw DreamInspector.Rejection("projectID: target a task or to-do.") }
+        } else if tool == "memory_create", value["category"] as? String != "tasks" {
+            throw DreamInspector.Rejection("projectID: tasks and to-dos only.")
+        }
+        guard (ref.hasPrefix("new:") && ref.count > 4 && (staged?.contains(ref) ?? true)) || corpus.contains(where: {
+            $0.id == ref && $0.collection == "memory" && $0.source == "projects" && $0.frozen != true && $0.isOpen != false
+        }) else { throw DreamInspector.Rejection("projectID: use an active project ID from memory_lookup or new: followed by the new project's exact title.") }
+    }
+
+    static func action(_ name: String, requireEvidence: Bool = true, projectLinks: Bool = false) -> Object {
         let original = AssistantEdits.definitions.first { $0["name"] as? String == name }?["inputSchema"] as? Object
         var fields = original?["properties"] as? Object ?? [:]
         let update = name.hasSuffix("_update")
@@ -113,6 +146,12 @@ enum OddotMCP {
                     as Object
             }
         }
+        if projectLinks {
+            fields["projectID"] = [
+                "type": "string", "minLength": 1, "maxLength": 304,
+                "description": "Tasks and to-dos only. Active public project ID from this run, or new: plus the exact title of a project created in this batch. Cite direct evidence. Omit when uncertain. For old tasks cite their original source.",
+            ] as Object
+        }
         fields["evidence"] = evidence
         if !update || requireEvidence { required.append("evidence") }
         return shape(fields, required)
@@ -150,7 +189,7 @@ enum OddotMCP {
                     name,
                     purpose
                         + " Staged until dream_complete. Repeating the same target replaces its proposal. Do not repeat it in the final response.",
-                    action(name, requireEvidence: needsEvidence(contract.stage))))
+                    action(name, requireEvidence: needsEvidence(contract.stage), projectLinks: true)))
         }
         var batch: Object = ["discard": id]
         for tool in result {
@@ -168,7 +207,7 @@ enum OddotMCP {
     // This is also used by the compatibility form in dream_complete.
     static func editItem() -> Object {
         let options = ["memory_create", "todo_create"].map { name -> Object in
-            var args = action(name)
+            var args = action(name, projectLinks: true)
             var fields = args["properties"] as! Object
             fields["evidence"] = nil
             args["properties"] = fields
@@ -180,7 +219,7 @@ enum OddotMCP {
         return ["anyOf": options]
     }
     static func patchItem(_ stage: DreamStage?) -> Object {
-        ["anyOf": ["memory_update", "todo_update"].map { action($0, requireEvidence: needsEvidence(stage)) }]
+        ["anyOf": ["memory_update", "todo_update"].map { action($0, requireEvidence: needsEvidence(stage), projectLinks: true) }]
     }
     static func explainInvalidFields(_ args: Object, stage: DreamStage?, corpus: [DreamRow]) throws {
         let records = Set(corpus.filter { $0.collection != "event" }.map(\.id))
@@ -464,7 +503,7 @@ struct DreamActions {
             return ["results": results, "needs_fix": failures, "pending": entries.count]
         }
         var args = args.filter { !($0.value is NSNull) }
-        let schema = OddotMCP.action(name, requireEvidence: OddotMCP.needsEvidence(contract.stage))
+        let schema = OddotMCP.action(name, requireEvidence: OddotMCP.needsEvidence(contract.stage), projectLinks: true)
         let fields = schema["properties"] as! Object
         if DeepSeekHarness.isActive {
             let allowedKeys = Set(fields.keys)
@@ -546,6 +585,7 @@ struct DreamActions {
         guard args["evidence"] == nil || args["evidence"] is [String], !needs || !evidence.isEmpty,
             Set(evidence).isSubset(of: known)
         else { throw Reject("\(name).evidence: use verified event IDs from this run.") }
+        try OddotMCP.checkProject(args, tool: name, corpus: corpus)
         if name.hasSuffix("_update") {
             let collection = name == "todo_update" ? "todo" : "memory"
             guard let id = args["id"] as? String,
@@ -704,6 +744,7 @@ struct DreamActions {
                     }
                 }
             }
+            value["projectID"] = nil // Resolved by the host only after the complete batch is known.
             do { try AssistantEdits.validateCreation(name: name, args: value) } catch {
                 throw Reject("\(name): verify category-specific fields, dates and nonempty text.")
             }

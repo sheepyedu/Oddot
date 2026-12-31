@@ -80,7 +80,8 @@ enum AssistantEdits {
             memory, ["category", "title"])
         let makeTodo = tool(
             "todo_create", "Add a desktop to-do. Provide due only with evidence. Default is open.",
-            todo, ["text"])
+            todo.merging(["projectID": text(36, "Exact UUID from memory_get for an active public project. Omit if uncertain.")]) { a, _ in a },
+            ["text"])
         memory["isPrivate"] = ["type":"boolean","description":"Omit to keep the current access setting. " + OddotMCP.privacy] as Object
         memory["expectedRevision"] = revision
         memory["frozen"] = [
@@ -546,8 +547,20 @@ enum AssistantEdits {
             guard !memories.error, app.desk.chatTodos(in: memories.allRecords).contains(where: { $0.id == item.id })
             else { throw Failure.protected }
         }
-        func todoReceipt(_ item: JournalTodo, created: Bool = false, changed: Bool = false) -> Object {
+        let project = (args["projectID"] as? String).flatMap(UUID.init(uuidString:))
+        if args["projectID"] != nil {
+            guard !dreaming, create, project != nil else { throw Failure.badLink }
+            guard app.homeAccess == .full else { throw Failure.protected }
+        }
+        func todoReceipt(_ item: JournalTodo, created: Bool = false, changed: Bool = false) throws -> Object {
             var result = receipt(item.id, revision(item), created: created, changed: changed)
+            if let project {
+                // An idempotent create must not reassign an existing reminder.
+                let graph = TaskProjectMap(memories.allRecords, desk: app.desk)
+                guard graph.projects.contains(project), let task = graph.byTodo[item.id],
+                      graph.owners[task] == [project] else { throw Failure.badLink }
+                result["projectID"] = project.uuidString
+            }
             result["reference"] = app.desk.todoReference(item)
             if item.proposedCompletion != nil { result["completion"] = "pending_user_confirmation" }
             return result
@@ -580,21 +593,25 @@ enum AssistantEdits {
                         || row.proofs?.contains(where: { $0.summary == args["source"] as? String }) == true
                 {
                     try checkAccess(row)
-                    return todoReceipt(row)
+                    return try todoReceipt(row)
                 }
                 throw Failure.duplicate
             }
         }
         if let old {
             if revision(item) == revision(old) {
-                return todoReceipt(old)
+                return try todoReceipt(old)
             }
             guard !create else { throw Failure.duplicate }
         }
         item.trackCompletion(previous: old, automatic: dreaming)
         item.dreamManaged = dreaming ? true : nil
-        guard app.persistAssistantTodo(item) else { throw Failure.storage }
+        if let project {
+            try DreamTransaction.createProjectTodo(item, project: project, app: app, library: memories)
+        } else {
+            guard app.persistAssistantTodo(item) else { throw Failure.storage }
+        }
         let saved = app.desk.todos.first(where: { $0.id == item.id }) ?? item
-        return todoReceipt(saved, created: old == nil, changed: true)
+        return try todoReceipt(saved, created: old == nil, changed: true)
     }
 }

@@ -461,6 +461,7 @@ struct PersonalDesk: Codable {
     }
     @Published var showLogin = false
     lazy var planner = TodoPlanner(home:home)
+    @Published var attachmentReview: ChatAttachmentReview?
     private let inputSession: WorkSession
     // The home workspace is assigned once at initialization and never follows
     // Work tab changes. Rendering a link must not subscribe to editor keystrokes.
@@ -774,17 +775,19 @@ struct PersonalDesk: Codable {
                 "Use the main chat with Full access for private tasks, or press ⌘F to find them locally."))
         return nil
     }
-    @discardableResult func enqueueHome(mainChat: Bool = false) -> Bool {
+    @discardableResult func enqueueHome(mainChat: Bool = false, interactiveAttachments: Bool = false, prepared: PreparedChatAttachments? = nil) -> Bool {
+        guard !interactiveAttachments || attachmentReview == nil else { return false }
         let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canQueue, let chatID, !body.isEmpty || !chatInput.files.isEmpty else { return false }
         guard !handleHomeProviderCommand(body) else { return false }
         let route = DeepSeekHarness.interactiveConfig
         if OddotEdition.isDeepSeek {
             guard route != nil, DeepSeekHarness.claudePath != nil else { openHomeProviderSetup(); return false }
-            guard (try? WorkFiles(chatInput.files, .claude)) != nil else { chatInput.error = attachmentError; return false }
         }
         guard privateChatReferences(body, mainChat: mainChat) != nil else { return false }
-        if let issue = chatInput.imageInputIssue(chatInput.files,english:english) { chatInput.error=issue; return false }
+        guard attachmentBatch(agent: OddotEdition.isDeepSeek ? .claude : chatInput.agent, selection: chatInput.composerOptions,
+                              access: effectiveHomeAccess, promptBytes: body.utf8.count, interactive: interactiveAttachments,
+                              queued: true, includeRejected: mainChat, prepared: prepared) != nil else { return false }
         followUps.append(FollowUp(chat:chatID, access:effectiveHomeAccess, model:chatInput.composerOptions,
                                   provider:chatInput.agent, directory:chatInput.folder, text:body,
                                   files:chatInput.files, memories:chosen, route:mainChat ? route?.frozenForHomeTurn() : route, mainChat:mainChat))
@@ -822,14 +825,21 @@ struct PersonalDesk: Codable {
             }
         }
     }
-    func drainHome(_ chat: UUID) {
+    func drainHome(_ chat: UUID, prepared: PreparedChatAttachments? = nil) {
         guard !isChatPending(chat), !storageProblem, chatID == chat, let item = upNext.first,
             sameContext(item), !item.guiding, !item.uncertain, !item.declined, chatInput.pendingTransfers == 0 else { return }
+        if !item.files.isEmpty, prepared == nil {
+            prepareAttachments(item.files, queued: false, rejected: []) { [weak self] files in
+                guard let self, self.upNext.first?.id == item.id else { return }
+                self.drainHome(chat, prepared: files)
+            }
+            return
+        }
         // Preserve a partially typed draft while starting the next isolated turn.
         let composing = (draft,chosen,chatInput.files)
         defer { (draft,chosen,chatInput.files) = composing }
         (draft,chosen,chatInput.files) = (item.text,item.memories,item.files)
-        send(records:assistantLibrary?.records ?? [], route: item.route, mainChat: item.mainChat, queuedOptions: item.model)
+        send(records:assistantLibrary?.records ?? [], route: item.route, mainChat: item.mainChat, queuedOptions: item.model, prepared: prepared)
         if homeRuns[chat] != nil {
             pausedChats.remove(chat)
             followUps.removeAll { $0.id == item.id }
@@ -1040,12 +1050,23 @@ struct PersonalDesk: Codable {
             flash(t("请先解锁这条私密任务。", "Unlock the private task first."))
         }
     }
+    func forkEntries(_ entries: [Entry], from source: UUID, to destination: UUID) -> [Entry] {
+        entries.map { entry in
+            var copy = entry
+            copy.id = UUID()
+            copy.workReceipts = nil
+            if let labels = entry.attachments, !labels.isEmpty {
+                attachmentStore(for: source).fork(entry.id, to: copy.id, chat: destination, labels: labels)
+            }
+            return copy
+        }
+    }
     func branchChat(at message:UUID) {
         guard let chat=activeChat,let index=chat.entries.firstIndex(where:{$0.id==message}),chatInput.pendingTransfers==0 else{return}
         let item=chat.entries[index]
-        var prefix=Array(chat.entries.prefix(index+(item.user ? 0:1)))
-        for i in prefix.indices { prefix[i].id=UUID(); prefix[i].workReceipts=nil }
-        let fork=ChatLog(entries:prefix,configuration:chat.homeConfiguration,customTitle:t("分支 · ","Fork · ")+String(chat.title.prefix(39)))
+        let destination = UUID()
+        let prefix = forkEntries(Array(chat.entries.prefix(index + (item.user ? 0 : 1))), from: chat.id, to: destination)
+        let fork=ChatLog(id:destination,entries:prefix,configuration:chat.homeConfiguration,customTitle:t("分支 · ","Fork · ")+String(chat.title.prefix(39)))
         desk.chats.insert(fork,at:0)
         openChat(fork.id)
         if item.user {draft=item.text}
@@ -1259,7 +1280,12 @@ struct PersonalDesk: Codable {
         }
         for job in (desk.dispatchReceipts ?? []) where job.chat==id {desk.dispatchTitles?[job.id]=nil}
         desk.dispatchReceipts?.removeAll { $0.chat == id }
+        let attached = desk.chats.first { $0.id == id }?.entries.filter { $0.attachments?.isEmpty == false } ?? []
         desk.chats.removeAll { $0.id == id }
+        chatInput.rejectedByDraft[id] = nil
+        if !storageProblem, !attached.isEmpty {
+            for entry in attached { attachmentStore(for: id).discard(entry.id) }
+        }
     }
     func cancel() {
         if voice.activeChatID == chatID { voice.cancel() }
@@ -1287,7 +1313,8 @@ struct PersonalDesk: Codable {
                 "Check file access. Images are limited to 5 MB each and 20 MB total. Draft and attachments retained.")
             : t("请检查附件大小或读取权限，已保留草稿。", "Attachment too large or inaccessible. Draft retained.")
     }
-    func send(records: [MemoryRecord], singleAction: Bool = false, route: DeepSeekHarness.Config? = nil, mainChat: Bool = false, queuedOptions: WorkOptions? = nil) {
+    func send(records: [MemoryRecord], singleAction: Bool = false, route: DeepSeekHarness.Config? = nil, mainChat: Bool = false, queuedOptions: WorkOptions? = nil, interactiveAttachments: Bool = false, prepared: PreparedChatAttachments? = nil) {
+        guard !interactiveAttachments || attachmentReview == nil else { return }
         let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = raw.isEmpty && !chatInput.files.isEmpty ? t("请查看所选附件。", "Please inspect the attachments.") : raw
         guard !isChatPending(chatID ?? chatInput.address), !text.isEmpty, chatInput.pendingTransfers == 0 else { return }
@@ -1302,7 +1329,6 @@ struct PersonalDesk: Codable {
         let agent: WorkAgent = OddotEdition.isDeepSeek ? .claude : chatInput.agent
         let selection = selected.map { WorkOptions(model: $0.model, effort: "", tier: "") }
             ?? queuedOptions ?? (mainChat ? chatInput.composerOptions : chatInput.options)
-        if let issue = chatInput.imageInputIssue(chatInput.files,english:english,selection:selection) { chatInput.error=issue; return }
         if OddotEdition.isDeepSeek {
             guard selected?.stillSelected == true, DeepSeekHarness.claudePath != nil else {
                 openHomeProviderSetup()
@@ -1336,14 +1362,6 @@ struct PersonalDesk: Codable {
         client.useEnvironment =
             agent == .codex && !ConnectorAI.enabled && WorkDiscovery.shared.accounts[agent]?.inheritedAPI == true
         let fileURLs = chatInput.files
-        do {
-            var files = try WorkFiles(fileURLs, agent)
-            if selected != nil { try files.prepareClaudeImages() }
-            client.files = files
-        } catch {
-            chatInput.error = attachmentError
-            return
-        }
         #if ODDOT_MEMORY_TEST
             client.fixture = home.deletingLastPathComponent()
         #endif
@@ -1378,11 +1396,25 @@ struct PersonalDesk: Codable {
         var thread = activeChat ?? ChatLog(id: chatInput.address)
         let id = thread.id
         guard
-            let prompt = try? client.prompt(
+            let questionPrompt = try? client.prompt(
                 question: text, history: thread.entries.filter { !hasPrivateTodoReference($0.text) },
                 attachments: Array(attached), english: english)
         else {
             flash(t("无法准备问题，请稍后重试。", "Could not prepare this question. Try again."))
+            return
+        }
+        // Resolve every attachment before clearing a draft or starting a provider.
+        // The validated text is frozen here, never read a second time after submission.
+        guard let batch = attachmentBatch(agent: agent, selection: selection, access: access,
+            promptBytes: questionPrompt.utf8.count + (channel == nil ? 0 : HomeChat.teamInstructions.utf8.count),
+            interactive: interactiveAttachments, includeRejected: homeLookup && queuedOptions == nil, prepared: prepared) else { return }
+        let prompt = questionPrompt + batch.suffix
+        do {
+            var files = try prepared?.files ?? WorkFiles(batch.images, agent)
+            if selected != nil && prepared == nil { try files.prepareClaudeImages() }
+            client.files = files
+        } catch {
+            chatInput.error = attachmentError
             return
         }
         client.languageEnglish=english
@@ -1425,11 +1457,15 @@ struct PersonalDesk: Codable {
         let effectiveProvider = client.executedProvider
         let effectiveModel = client.executedModel ?? selection.model
         let question = Entry(
-            user: true, text: text, contextCount: attached.count, scope: access.rawValue, provider: effectiveProvider,
+            id: prepared?.id ?? UUID(), user: true, text: text, contextCount: attached.count, scope: access.rawValue, provider: effectiveProvider,
             model: effectiveModel, providerDestination: selected?.destination,
-            attachments: fileURLs.map {
-                chatInput.temporaryFiles.contains($0) ? t("粘贴图片", "Pasted image") : $0.lastPathComponent
-            })
+            attachments: batch.accepted.map(\.label))
+        do { if prepared?.staged != true { try attachmentStore(for: id).save(batch, for: question.id) } }
+        catch {
+            chatInput.error = t("无法在本机保存附件引用，草稿已保留。请检查磁盘空间和权限。",
+                                "Could not save local attachment links. Check disk space and permissions. Draft retained.")
+            return
+        }
         let temp = chatInput.temporaryFiles.intersection(fileURLs)
         chatInput.temporaryFiles.subtract(temp)
         chatInput.removeFiles(fileURLs, cleanup: false)

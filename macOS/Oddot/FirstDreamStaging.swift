@@ -129,7 +129,7 @@ struct FirstDreamCarry:Codable {
                 errors.append("\(label): memory body must contain 1-15000 characters.")
                 continue
             }
-            do {try AssistantEdits.validateCreation(name:name,args:input)}
+            do {try AssistantEdits.validateCreation(name:name,args:input.filter { $0.key != "projectID" })}
             catch {
                 errors.append("\(label): invalid arguments. For memory use category,title,body. For todo use text. Omit uncertain fields. Check state/fields indices, importance only on tasks/knowledge and taskDomain only on tasks/todos.")
                 continue

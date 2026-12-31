@@ -188,7 +188,8 @@ struct DreamCompletion {
                 "message": ["type":["object","null"],"additionalProperties":false,
                     "properties":["title":string,"text":string,"kind":["type":"string","enum":["question","suggestion"]] as Object,
                                   "todo":string,"evidence":OddotMCP.evidence] as Object,"required":["title","text","kind"]] as Object,
-                "relations": ["type": "array", "items": ["type": "array", "items": ["type": "string"]] as Object]
+                "relations": ["type": "array", "description": "Pairs of exact titles only. Prefer projectID for project membership.",
+                              "items": ["type": "array", "items": ["type": "string"]] as Object]
                     as Object,
             ]
         if let plan=c.plan {
@@ -229,7 +230,13 @@ struct DreamCompletion {
             let edits = args["edits"] as? [Object]
         else { throw invalid }
         _ = try DreamReduction.parse(args, ids: Set(corpus.filter { $0.collection == "memory" }.map(\.id)))
-        let events = Set(corpus.filter { $0.collection == "event" }.flatMap { [$0.id, $0.ref ?? $0.id] })
+        var eventSources = [String: String]()
+        for row in corpus where row.collection == "event" {
+            eventSources[row.id] = row.source ?? ""
+            if let ref = row.ref { eventSources[ref] = row.source ?? "" }
+        }
+        let staged = OddotMCP.newProjectRefs(edits) { eventSources[$0] }
+        let events = Set(eventSources.keys)
         let ids = Set(corpus.filter { $0.collection != "event" }.map(\.id))
         func check(_ item: Object, _ required: Bool) throws {
             if let raw=item["evidence"], !(raw is [String]) {throw invalid}
@@ -238,9 +245,13 @@ struct DreamCompletion {
         }
         for edit in edits {
             guard let name = edit["tool"] as? String, ["memory_create", "todo_create"].contains(name),
-                edit["arguments"] is Object
+                var fields = edit["arguments"] as? Object
             else { throw invalid }
             try check(edit, true)
+            if fields["projectID"] != nil {
+                fields["evidence"] = edit["evidence"]
+                try OddotMCP.checkProject(fields, tool: name, corpus: corpus, staged: staged)
+            }
         }
         if let rows = args["moments"] {
             guard let list = rows as? [Object] else { throw invalid }
@@ -251,6 +262,7 @@ struct DreamCompletion {
             for p in list {
                 guard let id = p["id"] as? String, ids.contains(id) else { throw invalid }
                 try check(p, false)
+                try OddotMCP.checkProject(p, tool: "task_update", corpus: corpus, staged: staged)
             }
         }
         if let raw = args["todoPlan"] {

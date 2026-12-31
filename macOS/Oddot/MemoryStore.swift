@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import SwiftUI
 
 enum MemoryCategory: String, Codable, CaseIterable, Identifiable {
@@ -145,6 +146,8 @@ struct MemoryRecord: Codable, Identifiable, Equatable {
     var reviewedByAgent:Date?
     var finishProposal: TodoCompletionProposal?
     var rejectedFinish:String?
+    // nil for legacy/unassigned, true for ambiguous evidence, false for a user's explicit choice.
+    var needsProjectReview: Bool?
 
     var activityDate: Date {
         if dreamManaged != true { return max(updated, occurred ?? updated) }
@@ -178,12 +181,154 @@ struct MemoryRecord: Codable, Identifiable, Equatable {
 
 extension MemoryRecord {
     func related(in list: [MemoryRecord]) -> [MemoryRecord] {
-        list.filter { links.contains($0.id) || $0.links.contains(id) }
+        guard !list.isEmpty else { return [] }
+        let outgoing = Set(links)
+        // Filter the caller's visible rows, preserving both direction and order.
+        return list.filter { outgoing.contains($0.id) || $0.links.contains(id) }
     }
 
     func formattedDate(_ en: Bool) -> String {
         (occurred ?? updated).formatted(
             Date.FormatStyle().month(.abbreviated).day().locale(Locale(identifier: en ? "en_US" : "zh_CN")))
+    }
+}
+
+/// Local UI only. This type must never be a member of MemoryRecord,
+/// OddotChange, DreamEvidence or a phone / assistant payload.
+struct ProjectRevision: Codable, Equatable, Identifiable {
+    struct Difference: Codable, Equatable, Identifiable {
+        let id: String
+        let before: String
+        let after: String
+
+        func label(_ english: Bool) -> String {
+            if let i = Int(id), MemoryCategory.projects.prompts.indices.contains(i) {
+                let prompt = MemoryCategory.projects.prompts[i]
+                return english ? prompt.1 : prompt.0
+            }
+            return english ? OddotLanguage.event(id) : id
+        }
+        func display(_ value: String, _ english: Bool) -> String {
+            if id == "状态", let i = Int(value), MemoryCategory.projects.states.indices.contains(i) {
+                let state = MemoryCategory.projects.states[i]
+                return english ? state.1 : state.0
+            }
+            if id == "固定" {
+                return value == "1" ? (english ? "Pinned" : "已固定") : (english ? "Unpinned" : "未固定")
+            }
+            return value
+        }
+    }
+    let id: UUID
+    let target: UUID
+    let at: Date
+    let viaAssistant: Bool
+    let differences: [Difference]
+
+    static let perProject = 32
+    static let total = 512
+    static let maxValueBytes = 2 << 20
+    static let maxEditBytes = 128 << 10
+    var valueBytes: Int { differences.reduce(0) { $0 + $1.before.utf8.count + $1.after.utf8.count } }
+    var valid: Bool {
+        let allowed = Set(["标题", "正文", "状态", "固定"] + MemoryCategory.projects.prompts.indices.map(String.init))
+        return !differences.isEmpty && differences.count <= allowed.count && valueBytes <= Self.maxEditBytes
+            && Set(differences.map(\.id)).count == differences.count
+            && differences.allSatisfy { allowed.contains($0.id) && $0.before != $0.after }
+    }
+
+    init?(_ change: OddotChange, before: MemoryRecord, after: MemoryRecord) {
+        guard change.isProjectEdit, before.id == change.target, after.id == change.target,
+              before.canShowProjectHistory, after.canShowProjectHistory else { return nil }
+        var values = [Difference]()
+        func compare(_ key: String, _ old: String, _ new: String) {
+            if old != new { values.append(Difference(id: key, before: old, after: new)) }
+        }
+        compare("标题", before.title, after.title)
+        compare("正文", before.body, after.body)
+        for i in MemoryCategory.projects.prompts.indices {
+            let key = String(i)
+            compare(key, before.fields[key] ?? "", after.fields[key] ?? "")
+        }
+        compare("状态", String(before.state), String(after.state))
+        compare("固定", before.pinned ? "1" : "0", after.pinned ? "1" : "0")
+        guard !values.isEmpty else { return nil }
+        id = change.id
+        target = change.target
+        at = change.at
+        viaAssistant = change.viaAssistant
+        differences = values
+    }
+
+    /// Keep complete comparisons only. A truncated pair could hide the
+    /// actual difference or make a large edit look like a deletion.
+    static func retained(_ entries: [Self]) -> [UUID: [Self]] {
+        var bytes = 0
+        var ids = Set<UUID>()
+        var result = [UUID: [Self]]()
+        for entry in entries.sorted(by: { $0.at == $1.at ? $0.id.uuidString < $1.id.uuidString : $0.at > $1.at }) {
+            guard ids.count < total else { break }
+            guard (result[entry.target]?.count ?? 0) < perProject, entry.valid else { continue }
+            let size = entry.valueBytes
+            guard size + bytes <= maxValueBytes, ids.insert(entry.id).inserted else { continue }
+            result[entry.target, default: []].append(entry)
+            bytes += size
+        }
+        return result
+    }
+}
+
+extension MemoryRecord {
+    var canShowProjectHistory: Bool { category == .projects && !isFrozen && !isPrivate }
+}
+
+/// Only the private, atomic library document includes this extra key.
+/// A regular decode as [MemoryRecord] ignores it. Re-encoding a memory for
+/// revision checks, export, sync or a tool cannot include earlier values.
+private struct LocalMemoryRow: Codable {
+    private enum Keys: String, CodingKey { case localProjectHistory, localProjectChecksum, localProjectSince }
+
+    private static func checksum(_ entries: [ProjectRevision]) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return Data(SHA256.hash(data: try encoder.encode(entries)))
+    }
+    let record: MemoryRecord
+    let history: [ProjectRevision]?
+    let since: Date?
+
+    init(_ record: MemoryRecord, _ history: [ProjectRevision]?, _ since: Date?) {
+        self.record = record
+        self.history = record.canShowProjectHistory ? history : nil
+        self.since = record.canShowProjectHistory ? since : nil
+    }
+    init(from decoder: Decoder) throws {
+        let item = try MemoryRecord(from: decoder)
+        let fields = try decoder.container(keyedBy: Keys.self)
+        let since = fields.contains(.localProjectSince)
+            ? (try? fields.decode(Date.self, forKey: .localProjectSince)) ?? .distantFuture : nil
+        // A damaged optional history must never disable the underlying library.
+        guard item.canShowProjectHistory, fields.contains(.localProjectHistory),
+              let entries = try? fields.decode([ProjectRevision].self, forKey: .localProjectHistory),
+              !entries.isEmpty, entries.count <= ProjectRevision.perProject,
+              entries.allSatisfy({ $0.target == item.id && $0.at >= (since ?? .distantPast) && $0.valid }),
+              Set(entries.map(\.id)).count == entries.count,
+              let digest = try? fields.decode(Data.self, forKey: .localProjectChecksum),
+              (try? Self.checksum(entries)) == digest else {
+            self.init(item, nil, since)
+            return
+        }
+        self.init(item, entries, since)
+    }
+    func encode(to encoder: Encoder) throws {
+        try record.encode(to: encoder)
+        guard record.canShowProjectHistory else { return }
+        var fields = encoder.container(keyedBy: Keys.self)
+        try fields.encodeIfPresent(since, forKey: .localProjectSince)
+        if let history, !history.isEmpty {
+            try fields.encode(history, forKey: .localProjectHistory)
+            try fields.encode(Self.checksum(history), forKey: .localProjectChecksum)
+        }
     }
 }
 
@@ -198,6 +343,55 @@ final class MemoryStore: ObservableObject {
     var dreamWriting = false
     private var canWrite = true
     private let file: URL
+    private var revisions = [UUID: [ProjectRevision]]()
+    // Obsolete desk entries must not acquire a new title after a UUID is
+    // reused, a project is unfrozen or a private project becomes public again.
+    private var projectSince = [UUID: Date]()
+    private var revisionFile: RevisionFile?
+    private struct RevisionFile: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let modified: Int
+        let nanoseconds: Int
+
+        init?(_ file: URL) {
+            var info = stat()
+            guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_uid == geteuid(), info.st_nlink == 1, info.st_mode & 0o077 == 0 else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            modified = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+    // A staged transaction can save the same row several times. Compare only
+    // its committed endpoints and forget the baseline on any loss of access.
+    private var projectBaseline: [UUID: MemoryRecord]?
+
+    private static func decode(_ data: Data) throws -> ([MemoryRecord], [UUID: [ProjectRevision]], [UUID: Date]) {
+        let rows = try JSONDecoder().decode([LocalMemoryRow].self, from: data)
+        var since = [UUID: Date]()
+        for row in rows { since[row.record.id] = row.since }
+        return (rows.map(\.record), ProjectRevision.retained(rows.flatMap { $0.history ?? [] }), since)
+    }
+
+    func currentProjectEvent(_ event: OddotChange) -> Bool {
+        event.at >= (projectSince[event.target] ?? .distantPast)
+    }
+
+    /// Check the file once per view, never once per activity. The map contains
+    /// only active, public projects after every load, install and adoption.
+    var visibleProjectHistory: [UUID: [ProjectRevision]] {
+        guard !error, !revisions.isEmpty, let revisionFile, RevisionFile(file) == revisionFile,
+              !DreamTransaction.hasPending(home: file.deletingLastPathComponent().deletingLastPathComponent()
+                  .appendingPathComponent("desktop")) else { return [:] }
+        return revisions
+    }
+
+    func projectHistory(for id: UUID) -> [ProjectRevision] {
+        visibleProjectHistory[id] ?? []
+    }
+
     var privateTodoNumbersFile: URL {
         file.deletingLastPathComponent().appendingPathComponent(".local-todos/numbers-v1.json")
     }
@@ -207,9 +401,13 @@ final class MemoryStore: ObservableObject {
             ?? OddotEdition.appSupportURL.appendingPathComponent("memory", isDirectory: true)
         file = dir.appendingPathComponent("library-v1.json")
         do {
+            let stamp = RevisionFile(file)
             let data = try Data(contentsOf: file)
-            let loaded = try JSONDecoder().decode([MemoryRecord].self, from: data)
+            let (loaded, history, since) = try Self.decode(data)
+            revisionFile = stamp
             guard Set(loaded.map(\.id)).count == loaded.count else { throw CocoaError(.fileReadCorruptFile) }
+            revisions = history
+            projectSince = since
             memoryIndex = FrozenMemoryIndex(loaded)
         } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
             // First launch. The preview never creates a file.
@@ -225,7 +423,8 @@ final class MemoryStore: ObservableObject {
         guard canWrite else { return false }
         do {
             let data = try Data(contentsOf: file, options: .mappedIfSafe)
-            return try JSONDecoder().decode([MemoryRecord].self, from: data) == allRecords
+            let (loaded, history, since) = try Self.decode(data)
+            return loaded == allRecords && history == revisions && since == projectSince
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return allRecords.isEmpty
         } catch { return false }
@@ -237,14 +436,69 @@ final class MemoryStore: ObservableObject {
 
     /// DreamTransaction has already installed this validated snapshot. Publishing
     /// it must not overwrite a subsequent change or advance record timestamps.
-    func adopt(_ entries: [MemoryRecord]) {
-        memoryIndex = FrozenMemoryIndex(entries)
+    func adopt(_ staged: MemoryStore) {
+        revisions = staged.revisions
+        projectSince = staged.projectSince
+        revisionFile = staged.revisionFile
+        memoryIndex = FrozenMemoryIndex(staged.allRecords)
     }
 
     func commitConsolidation(_ rows: [MemoryRecord]) -> Bool {
         let ids = Set(rows.map(\.id))
         guard rows.allSatisfy({ !$0.links.contains($0.id) && Set($0.links).isSubset(of: ids) }) else { return false }
         return commit(rows)
+    }
+
+    func beginProjectTransaction() {
+        projectBaseline = Dictionary(uniqueKeysWithValues: allRecords.filter(\.canShowProjectHistory).map { ($0.id, $0) })
+    }
+
+    func sealProjectTransaction(original: PersonalDesk, staged: OddotStore, assistant: Bool) throws {
+        guard let baseline = projectBaseline, !baseline.isEmpty else { return }
+        let current = allRecords.filter { baseline[$0.id] != nil && $0.canShowProjectHistory }
+        let actions = OddotChange.memoryChanges(Array(baseline.values), current, assistant: assistant)
+            .filter(\.isProjectEdit)
+        guard !actions.isEmpty else { return }
+        // A user-confirmed archive already carries its own activity UUID.
+        let priorIDs = Set((original.activity ?? []).map(\.id))
+        let recorded = (staged.desk.activity ?? []).filter { $0.isProjectEdit && !priorIDs.contains($0.id) }
+        let edits = actions.map { change in
+            recorded.first { $0.target == change.target && $0.details == change.details } ?? change
+        }
+        let additions = projectRevisions(edits, prior: baseline, current: current)
+        if !additions.isEmpty {
+            guard matchesSavedLibrary() else { throw DreamTransaction.Failure.conflict }
+            let history = ProjectRevision.retained(revisions.values.flatMap { $0 } + additions)
+            try install(allRecords, history: history, since: projectSince)
+        }
+        let existingIDs = Set(recorded.map(\.id))
+        let events = edits.filter { !existingIDs.contains($0.id) }
+        if !events.isEmpty { staged.desk.record(events) }
+    }
+
+    private func projectRevisions(_ changes: [OddotChange], prior: [UUID: MemoryRecord],
+                                  current: [MemoryRecord]) -> [ProjectRevision] {
+        let edits = Dictionary(uniqueKeysWithValues: changes.filter(\.isProjectEdit).map { ($0.target, $0) })
+        guard !edits.isEmpty else { return [] }
+        return current.compactMap { row in
+            guard let change = edits[row.id], let before = prior[row.id] else { return nil }
+            return ProjectRevision(change, before: before, after: row)
+        }
+    }
+
+    private func install(_ entries: [MemoryRecord], history: [UUID: [ProjectRevision]], since: [UUID: Date]) throws {
+        let dir = file.deletingLastPathComponent()
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let data = try JSONEncoder().encode(entries.map { LocalMemoryRow($0, history[$0.id], since[$0.id]) })
+        let temp = dir.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: temp) }
+        guard fm.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]),
+              try Data(contentsOf: temp) == data, rename(temp.path, file.path) == 0
+        else { throw CocoaError(.fileWriteUnknown) }
+        revisions = history
+        projectSince = since
+        revisionFile = RevisionFile(file)
     }
 
     @discardableResult
@@ -258,21 +512,23 @@ final class MemoryStore: ObservableObject {
             return false
         }
         do {
-            let dir = file.deletingLastPathComponent()
-            let fm = FileManager.default
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let data = try JSONEncoder().encode(entries)
-            let temp = dir.appendingPathComponent(UUID().uuidString)
-            defer { try? fm.removeItem(at: temp) }
-            guard fm.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]),
-                try Data(contentsOf: temp) == data,
-                rename(temp.path, file.path) == 0
-            else { throw CocoaError(.fileWriteUnknown) }
-            let prior = allRecords
-            memoryIndex = FrozenMemoryIndex(entries)
-            if let onActivity {
-                onActivity(OddotChange.memoryChanges(prior, entries, assistant: editingThroughAssistant))
+            let live = Set(entries.lazy.filter(\.canShowProjectHistory).map(\.id))
+            var history = revisions.filter { live.contains($0.key) }
+            var since = projectSince.filter { live.contains($0.key) }
+            let priorProjects = allRecords.lazy.filter(\.canShowProjectHistory).map(\.id)
+            let now = Date()
+            for id in live.subtracting(priorProjects) { since[id] = now }
+            let changes = projectBaseline == nil || onActivity != nil
+                ? OddotChange.memoryChanges(allRecords, entries, assistant: editingThroughAssistant) : []
+            if projectBaseline == nil && changes.contains(where: \.isProjectEdit) {
+                let prior = Dictionary(uniqueKeysWithValues: allRecords.filter(\.canShowProjectHistory).map { ($0.id, $0) })
+                let additions = projectRevisions(changes, prior: prior, current: entries)
+                history = ProjectRevision.retained(history.values.flatMap { $0 } + additions)
             }
+            try install(entries, history: history, since: since)
+            projectBaseline = projectBaseline?.filter { live.contains($0.key) }
+            memoryIndex = FrozenMemoryIndex(entries)
+            onActivity?(changes)
             error = false
             return true
         } catch {
@@ -337,6 +593,8 @@ final class MemoryStore: ObservableObject {
         }
         var others = allRecords.filter { $0.id != item.id }
         if item.category == .tasks && membership != .unchanged {
+            guard membership != .review else { return false } // Filter only.
+            item.needsProjectReview = false
             // Ownership is an edge in the existing graph. Keep unrelated and frozen edges intact.
             let projects = Set(others.filter { $0.category == .projects && !$0.isFrozen }.map(\.id))
             item.links.removeAll(where: projects.contains)

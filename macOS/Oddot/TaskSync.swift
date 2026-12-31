@@ -35,7 +35,53 @@ struct TaskPair: Codable, Equatable {
     }
 }
 
+/// Index both link directions, including frozen or private owners. Those edges
+/// prevent reassignment even when their destination isn't a valid new target.
+struct TaskProjectMap {
+    let projects: Set<UUID>
+    let byTodo: [UUID: UUID]
+    let byTask: [UUID: UUID]
+    let owners: [UUID: Set<UUID>]
+    let blocked: Set<UUID>
+
+    static func accepts(_ row: MemoryRecord) -> Bool {
+        row.category == .projects && !row.isPrivate && !row.isFrozen && row.state < 3
+    }
+
+    init(_ rows: [MemoryRecord], desk: PersonalDesk) {
+        let publicTodos = Set(desk.chatTodos(in: rows).map(\.id))
+        let pairs = desk.taskPairs ?? []
+        var excluded = desk.privateTodoIDs(in: rows)
+        var tasks = [UUID: UUID](), reminders = [UUID: UUID]()
+        for pair in pairs {
+            if publicTodos.contains(pair.todo) && pair.muted != true {
+                tasks[pair.todo] = pair.task
+                reminders[pair.task] = pair.todo
+            } else {
+                excluded.insert(pair.task)
+            }
+        }
+        let all = Set(rows.lazy.filter { $0.category == .projects }.map(\.id))
+        var links = [UUID: Set<UUID>]()
+        for row in rows {
+            if row.category == .tasks {
+                if row.isPrivate || row.isFrozen || row.reminderArchivedInto != nil { excluded.insert(row.id) }
+                for id in row.links where all.contains(id) { links[row.id, default: []].insert(id) }
+            } else if row.category == .projects {
+                for id in row.links { links[id, default: []].insert(row.id) }
+            }
+        }
+        projects = Set(rows.lazy.filter(Self.accepts).map(\.id)).subtracting(excluded)
+        byTodo = tasks
+        byTask = reminders
+        owners = links
+        blocked = excluded
+    }
+}
+
 extension MemoryRecord {
+    var isOpenTask: Bool { category == .tasks && !isFrozen && state < 4 }
+
     var taskDeadline: Date? {
         guard category == .tasks else { return nil }
         if let deadline { return deadline }
@@ -468,6 +514,68 @@ enum TaskSync {
         row.dreamManaged = todo.dreamManaged
         return row
     }
+    /// An atomic assignment needs the final TaskPair, including when a native
+    /// reminder shares neither its ID nor its spelling with the matched card.
+    /// Don't promote unrelated reminders, run group logic or change a replay's horizon.
+    static func bindProjectTodos(_ selected: Set<UUID>, rows: inout [MemoryRecord], desk: inout PersonalDesk,
+                                 visible: Set<UUID>? = nil) {
+        guard !selected.isEmpty else { return }
+        var pairs = desk.taskPairs ?? []
+        let usedTodos = Set(pairs.map(\.todo))
+        guard !selected.isSubset(of: usedTodos) else { return }
+        var usedRows = Set(pairs.map(\.task))
+        let ids = Set(rows.map(\.id))
+        if let visible { usedRows.formUnion(ids.subtracting(visible)) }
+        let protected = desk.privateTodoIDs(in: rows)
+        if bindTodos(&rows, &desk, pairs: &pairs, usedRows: &usedRows, usedTodos: usedTodos,
+                     protectedIDs: protected, recordIDs: ids, selected: selected) {
+            desk.taskPairs = pairs
+        }
+    }
+
+    private static func bindTodos<IDs: Collection>(
+        _ rows: inout [MemoryRecord], _ desk: inout PersonalDesk, pairs: inout [TaskPair],
+        usedRows: inout Set<UUID>, usedTodos: Set<UUID>, protectedIDs: Set<UUID>,
+        recordIDs: IDs, selected: Set<UUID>? = nil
+    ) -> Bool where IDs.Element == UUID {
+        // Bind an existing pair only for an exact, unique match with compatible status and dates.
+        let candidates = Dictionary(
+            grouping: rows.indices.filter {
+                rows[$0].category == .tasks && !rows[$0].isPrivate && !rows[$0].isFrozen
+                    && !usedRows.contains(rows[$0].id) && !protectedIDs.contains(rows[$0].id)
+            }, by: { actionKey(rows[$0].title) })
+        let counts = Dictionary(grouping: desk.todos.filter { !usedTodos.contains($0.id) }, by: {actionKey($0.text)})
+        var changed = false
+        for i in desk.todos.indices where !usedTodos.contains(desk.todos[i].id)
+            && (selected?.contains(desk.todos[i].id) ?? true) {
+            var todo = desk.todos[i]
+            guard !todo.text.isEmpty, !protectedIDs.contains(todo.id) else { continue }
+            let match = candidates[actionKey(todo.text)] ?? []
+            if match.count == 1, counts[actionKey(todo.text)]?.count == 1, let j = match.first,
+                !usedRows.contains(rows[j].id), (rows[j].state >= 4) == (todo.finished != nil),
+                rows[j].taskDomain == nil || todo.taskDomain == nil || rows[j].taskDomain == todo.taskDomain,
+                rows[j].taskDeadline == nil || todo.due == nil || rows[j].taskDeadline == todo.due
+            {
+                if todo.priority { rows[j].importance = 2 }
+                if rows[j].taskDeadline == nil { rows[j].deadline = todo.due }
+                todo.priority = rows[j].importance == 2
+                todo.due = rows[j].taskDeadline
+                if rows[j].taskDomain == nil { rows[j].taskDomain = todo.taskDomain }
+                todo.taskDomain = rows[j].taskDomain
+                desk.todos[i] = todo
+                pairs.append(TaskPair(rows[j], todo: todo.id, fromTodo: true))
+                usedRows.insert(rows[j].id)
+            } else {
+                let item = mirror(todo, id: !recordIDs.contains(todo.id) ? todo.id : UUID())
+                rows.append(item)
+                usedRows.insert(item.id)
+                pairs.append(TaskPair(item, todo: todo.id, fromTodo: true, createdTask: true))
+            }
+            changed = true
+        }
+        return changed
+    }
+
     // Private tasks are projected only for the local UI. No copy in the shareable desk.
     static func visible(_ rows: [MemoryRecord], _ desk: PersonalDesk, at now: Date, finished: Bool) -> [JournalTodo] {
         let byID = Dictionary(uniqueKeysWithValues: rows.filter { $0.category == .tasks }.map { ($0.id, $0) })
@@ -588,17 +696,34 @@ enum TaskSync {
         return true
     }
 
+    /// Both directions can be the only evidence of membership. A private task
+    /// still blocks completion even when it has no matching public reminder.
+    struct OpenTaskLinks {
+        private var tasks = Set<UUID>()
+        private var parents = Set<UUID>()
+
+        init(_ records: some Sequence<MemoryRecord>) {
+            for item in records where item.isOpenTask {
+                tasks.insert(item.id)
+                parents.formUnion(item.links)
+            }
+        }
+
+        func blocksCompletion(of project: MemoryRecord) -> Bool {
+            parents.contains(project.id) || !tasks.isDisjoint(with: project.links)
+        }
+    }
+
     /// A pending project cannot be accepted after new work was linked.
     /// Drop the outdated suggestion even if the user closes that work later.
     static func clearObsoleteSuggestions(_ rows: inout [MemoryRecord]) -> Bool {
         guard rows.contains(where: { $0.finishProposal != nil }) else { return false }
-        let open = rows.filter { $0.category == .tasks && !$0.isFrozen && $0.state < 4 }
-        let tasks = Set(open.map(\.id)), parents = Set(open.flatMap(\.links))
+        lazy var links = OpenTaskLinks(rows)
         var changed = false
         for i in rows.indices where !rows[i].isFrozen && rows[i].finishProposal != nil {
             let row = rows[i]
             if (row.category == .tasks && row.state >= 4)
-                || (row.category == .projects && (row.state >= 3 || parents.contains(row.id) || !tasks.isDisjoint(with: row.links))) {
+                || (row.category == .projects && (row.state >= 3 || links.blocksCompletion(of: row))) {
                 rows[i].finishProposal = nil
                 changed = true
             }
@@ -729,40 +854,9 @@ enum TaskSync {
             desk.todos.removeAll { removedTodos.contains($0.id) }
             changed = true
         }
-        // Bind an existing pair only for an exact, unique match with compatible status and dates.
         let protectedIDs = desk.privateTodoIDs(in: rows)
-        let candidates = Dictionary(
-            grouping: rows.indices.filter {
-                rows[$0].category == .tasks && !rows[$0].isPrivate && !rows[$0].isFrozen
-                    && !usedRows.contains(rows[$0].id) && !protectedIDs.contains(rows[$0].id)
-            }, by: { actionKey(rows[$0].title) })
-        let counts = Dictionary(grouping: desk.todos.filter { !usedTodos.contains($0.id) }, by: {actionKey($0.text)})
-        for i in desk.todos.indices where !usedTodos.contains(desk.todos[i].id) {
-            var todo = desk.todos[i]
-            guard !todo.text.isEmpty, !protectedIDs.contains(todo.id) else { continue }
-            let match = candidates[actionKey(todo.text)] ?? []
-            if match.count == 1, counts[actionKey(todo.text)]?.count == 1, let j = match.first,
-                !usedRows.contains(rows[j].id), (rows[j].state >= 4) == (todo.finished != nil),
-                rows[j].taskDomain == nil || todo.taskDomain == nil || rows[j].taskDomain == todo.taskDomain,
-                rows[j].taskDeadline == nil || todo.due == nil || rows[j].taskDeadline == todo.due
-            {
-                if todo.priority { rows[j].importance = 2 }
-                if rows[j].taskDeadline == nil { rows[j].deadline = todo.due }
-                todo.priority = rows[j].importance == 2
-                todo.due = rows[j].taskDeadline
-                if rows[j].taskDomain == nil { rows[j].taskDomain = todo.taskDomain }
-                todo.taskDomain = rows[j].taskDomain
-                desk.todos[i] = todo
-                pairs.append(TaskPair(rows[j], todo: todo.id, fromTodo: true))
-                usedRows.insert(rows[j].id)
-            } else {
-                let item = mirror(todo, id: recordIndex[todo.id] == nil ? todo.id : UUID())
-                rows.append(item)
-                usedRows.insert(item.id)
-                pairs.append(TaskPair(item, todo: todo.id, fromTodo: true, createdTask: true))
-            }
-            changed = true
-        }
+        changed = bindTodos(&rows, &desk, pairs: &pairs, usedRows: &usedRows, usedTodos: usedTodos,
+                            protectedIDs: protectedIDs, recordIDs: recordIndex.keys) || changed
         for row in rows where !usedRows.contains(row.id) && !protectedIDs.contains(row.id)
             && !row.isPrivate && qualifies(row, at: now) {
             var item = project(row, as: todoIndex[row.id] == nil ? row.id : UUID())

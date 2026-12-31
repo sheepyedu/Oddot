@@ -383,6 +383,9 @@ extension AssistantChannel {
         \(memoryGuidance)
         You can organize and change the user's library and to-dos. Search before creating. For a person, project, task memory,
         knowledge or life event use memory_create or memory_update. For actual checkboxes use todo_create or todo_update.
+        When an action belongs to one active, public project, read it with memory_get and pass its UUID as projectID
+        to todo_create. For a new project use the UUID returned by memory_create. Never infer ownership from a
+        company name or a shared meeting. Ask for clarification if the project is ambiguous.
         Read memory_get or desktop_search(kind=todos) immediately before edits, pass revision as expectedRevision,
         preserve unrelated details and cite evidence. On conflict re-read and reconcile. Never write store files yourself.
         For a to-do reference (#N or UUID), read desktop_search(kind=todos) with that exact query. Use todo_update

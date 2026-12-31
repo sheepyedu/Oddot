@@ -10,21 +10,42 @@ struct OddotChange: Codable, Identifiable {
     let action: String
     var details: [String] = []
     var viaAssistant = false
+    // Only canonical prompt indexes, never caller-provided keys or values.
+    var fieldIDs: [Int]? = nil
+
+    var evidenceRef: String { DreamInputs.reference("oddot", "change/" + id.uuidString) }
+    var isProjectEdit: Bool { area == "memory" && action == "修改项目" }
+    var namesProject: Bool { area == "memory" && (action == "修改项目" || action == "新增项目") }
 
     static func memoryChanges(_ old: [MemoryRecord], _ new: [MemoryRecord], assistant: Bool) -> [Self] {
-        // The activity index is written into the shared desk. A task's
-        // identity stays local even on deletion or a visibility transition.
-        func privateTask(_ row: MemoryRecord) -> Bool { row.category == .tasks && row.isPrivate }
+        // The shared desk must not identify protected records, even when
+        // removed, restored or switched between private and public.
+        func protected(_ row: MemoryRecord) -> Bool { row.isPrivate || row.isFrozen }
         let prior = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
         let current = Set(new.map(\.id))
         var changes = [Self]()
         for row in new {
             let previous = prior[row.id]
-            guard previous != row, !row.isFrozen, !privateTask(row), previous.map(privateTask) != true else { continue }
+            guard previous != row, !protected(row), previous.map(protected) != true else { continue }
             var fields = [String]()
+            var fieldIDs = [Int]()
             if let before = previous {
                 if row.title != before.title { fields.append("标题") }
-                if row.body != before.body || row.fields != before.fields { fields.append("内容") }
+                if row.body != before.body { fields.append("正文") }
+                if row.fields != before.fields {
+                    let prompts = row.category.prompts
+                    if row.category == before.category {
+                        fieldIDs = prompts.indices.filter {
+                            row.fields[String($0), default: ""] != before.fields[String($0), default: ""]
+                        }
+                        fields += fieldIDs.map { prompts[$0].0 }
+                    }
+                    let keys = Set(row.fields.keys).union(before.fields.keys)
+                    let known = row.category == before.category ? Set(prompts.indices.map(String.init)) : []
+                    if keys.subtracting(known).contains(where: { row.fields[$0] != before.fields[$0] }) {
+                        fields.append("其他字段")
+                    }
+                }
                 if row.state != before.state { fields.append("状态") }
                 if row.taskDeadline != before.taskDeadline { fields.append("截止时间") }
                 if row.importance != before.importance { fields.append("重要程度") }
@@ -44,9 +65,9 @@ struct OddotChange: Codable, Identifiable {
                 Self(
                     target: row.id, area: "memory",
                     action: (previous == nil ? "新增" : "修改") + row.category.name(false), details: fields,
-                    viaAssistant: assistant))
+                    viaAssistant: assistant, fieldIDs: fieldIDs.isEmpty ? nil : fieldIDs))
         }
-        for row in old where !current.contains(row.id) && !privateTask(row) {
+        for row in old where !current.contains(row.id) && !protected(row) {
             changes.append(
                 Self(target: row.id, area: "memory", action: "移除" + row.category.name(false), viaAssistant: assistant)
             )
@@ -121,8 +142,10 @@ struct OddotActivityCard: View {
 
 struct OddotActivityHistory: View {
     @EnvironmentObject private var app: OddotStore
+    @EnvironmentObject private var store: MemoryStore
     @Environment(\.dismiss) private var dismiss
     @State private var events: [DreamEvidence]?
+    @State private var projectEvents = [String: OddotChange]()
     @State private var problem = false
     @State private var query = ""
     private func t(_ cn: String, _ en: String) -> String { app.t(cn, en) }
@@ -143,9 +166,14 @@ struct OddotActivityHistory: View {
             .foregroundStyle(Aizuri.secondary).font(.callout)
             TextField(t("搜索对话与修改", "Search chats and changes"), text: $query).insetField()
             if let events {
-                let shown = events.filter {
-                    query.isEmpty || $0.displayTitle(app.english).localizedStandardContains(query)
-                        || $0.displayDetail(app.english).localizedStandardContains(query)
+                let revisions = store.visibleProjectHistory
+                let visible = Set(store.records.lazy.filter(\.canShowProjectHistory).map(\.id))
+                let shown = events.filter { event in
+                    // The sheet may still be open when a live edit revokes access.
+                    if let edit = projectEvents[event.ref],
+                       !visible.contains(edit.target) || !store.currentProjectEvent(edit) { return false }
+                    return query.isEmpty || event.displayTitle(app.english).localizedStandardContains(query)
+                        || event.displayDetail(app.english).localizedStandardContains(query)
                 }
                 if shown.isEmpty {
                     ContentUnavailableView(
@@ -169,6 +197,14 @@ struct OddotActivityHistory: View {
                                             ).foregroundStyle(Aizuri.secondary)
                                         }
                                         Text(verbatim: event.displayDetail(app.english)).lineLimit(4).textSelection(.enabled)
+                                        if let edit = projectEvents[event.ref], edit.isProjectEdit {
+                                            if let revision = revisions[edit.target]?.first(where: { $0.id == edit.id }) {
+                                                ProjectRevisionDisclosure(revision: revision)
+                                            } else {
+                                                Text(t("未保留历史值", "Historical values unavailable"))
+                                                    .font(.caption).foregroundStyle(Aizuri.secondary)
+                                            }
+                                        }
                                     }
                                 }
                                 Divider()
@@ -187,6 +223,10 @@ struct OddotActivityHistory: View {
                 let root = app.home.deletingLastPathComponent()
                 let end = Date()
                 let start = Calendar.current.date(byAdding: .day, value: -7, to: end)!
+                let recent = (app.desk.activity ?? []).filter {
+                    $0.namesProject && $0.at >= start && $0.at < end
+                }
+                projectEvents = Dictionary(recent.map { ($0.evidenceRef, $0) }, uniquingKeysWith: { first, _ in first })
                 do {
                     events = try await Task.detached(priority: .utility) {
                         try OddotActivityConnector.read(root: root, start: start, end: end).sorted {
@@ -195,5 +235,55 @@ struct OddotActivityHistory: View {
                     }.value
                 } catch { problem = true }
             }
+    }
+}
+
+/// Both entry points resolve differences by the exact committed event UUID.
+/// Old actions and expired entries must never be reconstructed from today's card.
+struct ProjectRevisionDisclosure: View {
+    @EnvironmentObject private var app: OddotStore
+    @EnvironmentObject private var store: MemoryStore
+    let revision: ProjectRevision
+    var detail = false
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded, let live = store.projectHistory(for: revision.target).first(where: { $0.id == revision.id }) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(live.differences) { field in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: field.label(app.english)).font(.callout.weight(.semibold))
+                            value(app.t("修改前", "Before"), field.display(field.before, app.english))
+                            value(app.t("修改后", "After"), field.display(field.after, app.english))
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(10).printSurface(Aizuri.well)
+            }
+        } label: {
+            if detail {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(revision.viaAssistant ? app.t("奇异点", "Oddot") : app.t("我", "You"))
+                        Text(revision.at, format: .dateTime.year().month().day().hour().minute().second())
+                    }.font(.caption).foregroundStyle(Aizuri.secondary)
+                    Text(verbatim: revision.differences.map { $0.label(app.english) }.joined(separator: " · "))
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text(app.t("对比修改前后", "Compare before and after")).font(.callout).foregroundStyle(Aizuri.accent)
+            }
+        }.accessibilityIdentifier("project.revision." + revision.id.uuidString)
+    }
+
+    private func value(_ caption: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(caption).font(.caption).foregroundStyle(Aizuri.secondary)
+            if text.isEmpty {
+                Text(app.t("空白", "Empty")).italic().foregroundStyle(Aizuri.secondary)
+            } else {
+                Text(verbatim: text).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }

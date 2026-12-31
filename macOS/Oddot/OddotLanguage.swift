@@ -37,7 +37,8 @@ enum OddotLanguage {
     // Only app-owned labels. Never translate or discard user notes and names.
     static func event(_ key: String) -> String {
         let values = [
-            "标题":"Title", "内容":"Content", "状态":"Status", "截止时间":"Due date",
+            "标题":"Title", "内容":"Content", "正文":"Body", "其他字段":"Other fields",
+            "状态":"Status", "截止时间":"Due date",
             "重要程度":"Priority", "关联":"Links", "固定":"Pinned", "取消固定":"Unpinned",
             "分类":"Category", "可见范围":"Visibility", "头像":"Photo", "来源或时间":"Source or date",
             "重新打开":"Reopened", "归档对话":"Archived chat", "恢复对话":"Restored chat",
@@ -47,6 +48,9 @@ enum OddotLanguage {
             "未记录项目":"No project", "我":"You", "微信联系人":"WeChat contact", "文件传输助手":"File Transfer",
         ]
         if let value = values[key] { return value }
+        for category in MemoryCategory.allCases {
+            if let prompt = category.prompts.first(where: { $0.0 == key }) { return prompt.1 }
+        }
         for (action, verb) in [("新增","Added"), ("修改","Updated"), ("移除","Removed")] where key.hasPrefix(action) {
             let noun = String(key.dropFirst(action.count))
             let types = ["人物":"person", "项目":"project", "任务":"task", "知识":"knowledge entry",

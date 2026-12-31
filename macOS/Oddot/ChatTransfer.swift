@@ -80,7 +80,7 @@ enum ChatTransfer {
                        operation: @escaping @MainActor (WorkSession) async -> Void) {
         guard editor.files.count + editor.pendingTransfers < countLimit, jobs.count < countLimit,
               bytes <= 24 * 1024 * 1024, bytes <= byteLimit - reserved else {
-            editor.error = OddotLanguage.text("附件数量或大小超限，请分批添加", "Too many or oversized attachments. Add in smaller batches.")
+            editor.rejectAttachment(OddotLanguage.text("附件数量或大小超限，请分批添加", "Too many or oversized attachments. Add in smaller batches."))
             return
         }
         let owner = editor.address
@@ -148,7 +148,7 @@ enum ChatTransfer {
             }
         }.value
         guard address == owner else { return }
-        if let png { pasteImage(png) } else { error = OddotLanguage.text("图片无法解码或尺寸过大", "Invalid or oversized image") }
+        if let png { pasteImage(png) } else { rejectAttachment(OddotLanguage.text("图片无法解码或尺寸过大", "Invalid or oversized image"), name: file?.lastPathComponent) }
     }
     func loadImage(_ data: Data) {
         ChatImageQueue.submit(to: self, bytes: data.count) { editor in await editor.importBitmap(data) }
@@ -156,7 +156,7 @@ enum ChatTransfer {
     func intake(_ urls: [URL]) {
         for url in urls where url.isFileURL && !files.contains(url) {
             guard files.count + pendingTransfers < ChatImageQueue.countLimit else {
-                error = OddotLanguage.text("最多 32 个附件", "32 attachments maximum")
+                rejectAttachment(OddotLanguage.text("最多 32 个附件", "32 attachments maximum"), name: url.lastPathComponent)
                 break
             }
             if Self.convertImage(url) {
@@ -188,7 +188,7 @@ enum ChatTransfer {
                 } else if let data, type != UTType.fileURL.identifier {
                     await editor.importBitmap(data)
                 } else {
-                    editor.error = OddotLanguage.text("无法读取拖入的文件", "Drop unavailable")
+                    editor.rejectAttachment(OddotLanguage.text("无法读取拖入的文件", "Drop unavailable"))
                 }
             }
         }

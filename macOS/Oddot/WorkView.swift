@@ -208,6 +208,7 @@ final class WorkSession: ObservableObject {
     func requestFocus() { focusRequest += 1 }
     @Published var address = UUID()
     @Published var draft = ""
+    var rejectedByDraft: [UUID: [HomeAttachmentBatch.Issue]] = [:]
     @Published var files: [URL] = []
     @Published var followUps: [WorkFollowUp] = [] {
         didSet {
@@ -309,7 +310,7 @@ final class WorkSession: ObservableObject {
     func attach(_ urls: [URL]) {
         for url in urls where url.isFileURL && !files.contains(url) {
             guard files.count < 32 else {
-                error = OddotLanguage.text("最多 32 个附件", "32 attachments maximum")
+                rejectAttachment(OddotLanguage.text("最多 32 个附件", "32 attachments maximum"), name: url.lastPathComponent)
                 return
             }
             if remoteServerID != nil {

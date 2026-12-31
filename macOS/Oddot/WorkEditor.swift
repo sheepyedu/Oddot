@@ -164,7 +164,7 @@ import SwiftUI
 extension WorkSession {
     func pasteImage(_ data: Data) {
         guard files.count < 32, data.count < 24 * 1024 * 1024, !data.isEmpty else {
-            error = OddotLanguage.text("图片或附件数量超限", "Attachment limit")
+            rejectAttachment(OddotLanguage.text("图片或附件数量超限", "Attachment limit"))
             return
         }
         #if ODDOT_SANDBOX
@@ -179,7 +179,7 @@ extension WorkSession {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             temporaryFiles.insert(url)
             attach([url])
-        } catch { self.error = OddotLanguage.text("无法读取剪贴板图片", "Clipboard image unavailable") }
+        } catch { self.rejectAttachment(OddotLanguage.text("无法读取剪贴板图片", "Clipboard image unavailable")) }
     }
     func chooseFiles(_ folder: Bool) {
         let panel = NSOpenPanel()

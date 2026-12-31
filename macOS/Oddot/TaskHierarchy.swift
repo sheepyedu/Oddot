@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum TaskMembership: Hashable {
-    case unchanged, independent
+    case unchanged, independent, review
     case project(UUID)
 }
 struct TaskDestination: Identifiable {
@@ -13,6 +13,7 @@ struct TaskDestination: Identifiable {
 struct TaskProjectLabel: View {
     @EnvironmentObject private var app: OddotStore
     let projects: [MemoryRecord]
+    var needsReview = false
     let open: (MemoryRecord) -> Void
     var body: some View {
         Group {
@@ -29,6 +30,9 @@ struct TaskProjectLabel: View {
                 } label: {
                     Label(parent.title, systemImage: "folder.fill").lineLimit(1).truncationMode(.middle)
                 }.buttonStyle(.plain).foregroundStyle(parent.topicInk).help(parent.title)
+            } else if needsReview {
+                Label(app.t("归属待确认", "Project to confirm"), systemImage: "folder.badge.questionmark")
+                    .foregroundStyle(Aizuri.warning).lineLimit(1)
             } else {
                 Label(app.t("独立任务", "Standalone"), systemImage: "square.dashed").lineLimit(1).foregroundStyle(
                     .secondary)
@@ -46,20 +50,26 @@ struct TaskProjectPicker: View {
         let projects = store.records.filter { $0.category == .projects && $0.id != task.id }.sorted(
             by: TopicOrder.recent.precedes)
         let linked = task.related(in: projects)
+        let pending = linked.isEmpty && task.needsProjectReview == true
         let current: TaskMembership =
-            linked.count > 1 ? .unchanged : linked.first.map { .project($0.id) } ?? .independent
+            linked.count > 1 || pending ? .unchanged : linked.first.map { .project($0.id) } ?? .independent
+        let names = Dictionary(grouping: projects, by: \.title)
         Picker(
             app.t("所属项目", "Project"),
             selection: Binding(get: { selection == .unchanged ? current : selection }, set: { selection = $0 })
         ) {
-            if linked.count > 1 {
+            if pending {
+                Text(app.t("归属待确认", "Project to confirm")).tag(TaskMembership.unchanged)
+            } else if linked.count > 1 {
                 Text(app.t("保留现有 \(linked.count) 个关联项目", "Keep \(linked.count) linked projects")).tag(
                     TaskMembership.unchanged)
             }
             Label(app.t("独立任务", "Standalone task"), systemImage: "square.dashed").tag(TaskMembership.independent)
             if !projects.isEmpty { Divider() }
             ForEach(projects) { row in
-                Label(row.title, systemImage: row.projectSymbol).tag(TaskMembership.project(row.id))
+                let suffix = (names[row.title]?.count ?? 0) > 1
+                    ? " · " + String(row.previewText.prefix(30)) + " · " + String(row.id.uuidString.prefix(8)) : ""
+                Label(row.title + suffix, systemImage: row.projectSymbol).tag(TaskMembership.project(row.id))
             }
         }.accessibilityIdentifier("task.project")
     }

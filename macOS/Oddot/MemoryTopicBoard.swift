@@ -592,7 +592,7 @@ struct TaskBoard: View {
         Group {
             if compact {
                 VStack(alignment: .leading, spacing: 4) {
-                    TaskProjectLabel(projects: projects, open: actions.open)
+                    TaskProjectLabel(projects: projects, needsReview: row.needsProjectReview == true, open: actions.open)
                     MemoryTile(
                         item: row, grid: false, links: index[row].count, focused: true, topicPreview: actions.preview
                     ) { actions.open(row) }
@@ -663,7 +663,7 @@ private struct TaskCard: View {
         let task = row.privateReminder ?? app.desk.todos.first(where:{ $0.id == paired })
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 5) {
-                TaskProjectLabel(projects: projects, open: actions.open)
+                TaskProjectLabel(projects: projects, needsReview: row.needsProjectReview == true, open: actions.open)
                 Spacer(minLength: 1)
                 TopicRankBadge(rank: row.topicRank)
             }

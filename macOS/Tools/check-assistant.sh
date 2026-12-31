@@ -14,10 +14,10 @@ touch "$dir/connectors/CONNECTORS.md"
 export ODDOT_PROJECT_ROOT="$dir"
 if [[ $# == 0 || "${1:-}" == --regional-inputs ]]; then
     # Exercise the shipped Python adapter, signed-definition pin and Swift readers together.
-    /usr/bin/python3 -I -S -B -c '
+    HOME="$dir/profile" CFFIXED_USER_HOME="$dir/profile" /usr/bin/python3 -I -S -B -c '
 import json, sys
 from pathlib import Path
-sys.path[:0] = ["Tools/Exchange", "Resources/OddotID"]
+sys.path[:0] = ["Tools/Exchange", "Resources/OddotID", "../connectors"]
 from build import definition
 import connector_sources as cs
 folder = Path(sys.argv[1]) / "feishu-workspace"

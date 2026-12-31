@@ -119,6 +119,7 @@ extension DreamPass {
                 用 memory_review 翻阅已写卡片和候选，memory_lookup 查旧卡或续读长卡。沿相同目标、别名和证据主动寻找遗漏的重复项，核查完成条件和后续反证。需要时再查时间线，不用从头扫库。
                 核实后每批用 memory_decide 暂存 decisions，最后用 dream_complete 提交 summary 即可。每项 {left,right,action,reason}。相同事项可用 merge（左侧保留，右侧须为本轮新建，加 body 写合并后完整内容），不同用 separate，存疑用 uncertain。人物、手动或固定的卡片保留。不同责任人或不同验收条件不能凭相似度合并。存疑的说明原因，未决项会保留。
                 现有记忆补充用 patches，例如 {"id":"已核实的卡片编号","appendBody":"后续","evidence":["e2"]}。复核可直接调用 memory_create、memory_update、todo_create、todo_update，传字段和 evidence。集中补正可用 dream_changes(memory_update=[...])，同名单条字段不变。空参数查看暂存，最后提交时不再抄写。兼容格式也可用 edits 补充遗漏记忆和开放待办，格式为 {"tool":"memory_create","arguments":{"category":"knowledge","title":"标题","body":"事实"},"evidence":["e1"]} 或 {"tool":"todo_create","arguments":{"text":"行动"},"evidence":["e2"]}。已保存的卡片无需重新创建。可加 relations（两项精确标题的数组）和 moments（title、detail、evidence）。
+                \(Self.projectGuidance)
                 以下是交接资料，已写内容以实时记忆库为准。保留有效修订和关联，补正遗漏。
                 \(preview)
                 """

@@ -85,7 +85,9 @@ struct TopicRefinement: Equatable {
         guard task.category == .tasks, let index else { return true }
         switch project {
         case .unchanged: return true
-        case .independent: return !index[task].contains { $0.category == .projects }
+        case .independent, .review:
+            return (task.needsProjectReview == true) == (project == .review)
+                && !index[task].contains { $0.category == .projects }
         case .project(let id): return index[task].contains { $0.id == id && $0.category == .projects }
         }
     }
@@ -182,6 +184,7 @@ struct TopicRefinementBar: View {
         switch selection.project {
         case .unchanged: return project
         case .independent: return app.t("独立任务", "Standalone")
+        case .review: return app.t("归属待确认", "Project to confirm")
         case .project(let id): return projects.first { $0.id == id }?.title ?? project
         }
     }
@@ -278,6 +281,7 @@ struct TopicRefinementBar: View {
     private var projectOptions: some View {
         Picker(project, selection: $selection.project) {
             Text(app.t("全部项目与独立任务", "All projects and standalone tasks")).tag(TaskMembership.unchanged)
+            Text(app.t("归属待确认", "Project to confirm")).tag(TaskMembership.review)
             Text(app.t("独立任务", "Standalone")).tag(TaskMembership.independent)
             ForEach(projects) { parent in
                 Text(verbatim: parent.title).tag(TaskMembership.project(parent.id))
