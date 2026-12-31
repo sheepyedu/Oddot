@@ -143,9 +143,10 @@ private struct StyleSwitchCheck: View {
         precondition(TourSpace.work.steps[2] == .team && TourSpace.work.steps[3] == .board)
         precondition(TourSpace.connectors.steps.count == 7 && TourSpace.connectors.steps.last == .connected)
         let segments = ConnectorGroup.allCases
+        precondition(segments == [.active, .available, .media, .imports, .filter])
         let picker = CGRect(x: 20, y: 5, width: 100 * segments.count, height: 28)
         let selected = TourStep.available.focusRect(picker)
-        precondition(selected == CGRect(x: 20 + 100 * segments.firstIndex(of: .available)!, y: 5, width: 100, height: 28))
+        precondition(selected == CGRect(x: 120, y: 5, width: 100, height: 28))
         for space in TourSpace.allCases {
             for expected in space.steps {
                 let active = TourFlow(defaults:UserDefaults(suiteName:suite)!)
@@ -248,6 +249,9 @@ private struct StyleSwitchCheck: View {
                                    CGSize(width:562,height:645),"permissions")
             app.firstPanel = nil
             try await captureExtra(OddotActivityHistory(),CGSize(width:650,height:515),"activity")
+            try await captureExtra(MediaProcessingTabView().padding(16), CGSize(width: 700, height: 700), "media")
+            try await captureExtra(MultimodalToggleCard(sourceID: "account-feishu-2").padding(16),
+                                   CGSize(width: 580, height: 150), "multimodal")
             for space in TourSpace.allCases {
                 app.section = space == .connectors ? .connectors : (space == .work ? .work : (space == .memory ? .memory:.oddot))
                 app.mode = .chat

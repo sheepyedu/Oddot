@@ -681,6 +681,45 @@ final class ConnectorHub: ObservableObject {
         defaults.removeObject(forKey: packageKey)
         setSelected("wechat", false)
         items.removeAll { $0.id == "wechat" }
+        mediaSourceDisconnected("wechat")
+    }
+
+    // Manual sync can finish twice within one receipt timestamp. Send its kick
+    // immediately, then avoid repeating it when the receipt is published.
+    private var kickedMediaSources = Set<String>()
+    func mediaSyncFinished(_ id: String) {
+        guard MultimodalConfigStore.supports(id) else { return }
+        kickedMediaSources.insert(id)
+        NotificationCenter.default.post(name: Notification.Name("oddot.mediaQueue.kick"), object: nil)
+    }
+
+    func mediaSourceDisconnected(_ id: String) {
+        guard MultimodalConfigStore.supports(id) else { return }
+        MediaNavigationBridge.shared.cancelEnable(id)
+        if MultimodalConfigStore.isEnabled(id, root: root) {
+            do { try MultimodalConfigStore.setEnabled(false, for: id, root: root) }
+            catch { notice = OddotLanguage.text("无法关闭多模态，请检查文件权限。", "Could not disable multimodal. Check file permissions.") }
+        }
+        NotificationCenter.default.post(name: Notification.Name("oddot.mediaQueue.clearSource"), object: nil,
+                                        userInfo: ["source": id])
+    }
+
+    private func updateMediaQueue(from previous: [ConnectorInfo]) {
+        defer { kickedMediaSources.removeAll() }
+        // Credential removal and scheduled sync run outside perform(). Only a
+        // lost connection clears work. Pause and Use in Oddot keep the cache.
+        for item in previous where item.connected && item.provider == "feishu" {
+            if !items.contains(where: { $0.id == item.id && $0.connected }) {
+                mediaSourceDisconnected(item.id)
+            }
+        }
+        guard lastRefresh != nil else { return }
+        let hasNewSync = items.contains { item in
+            guard MultimodalConfigStore.supports(item.id), !kickedMediaSources.contains(item.id),
+                  item.connected, !item.issue, let date = item.lastSync else { return false }
+            return date > (previous.first { $0.id == item.id }?.lastSync ?? .distantPast)
+        }
+        if hasNewSync { NotificationCenter.default.post(name: Notification.Name("oddot.mediaQueue.kick"), object: nil) }
     }
     @Published private(set) var recent: [ConnectorUpdate] = []
     private var revision = 0
@@ -759,6 +798,7 @@ final class ConnectorHub: ObservableObject {
         } catch {noticeID=id; notice=OddotLanguage.text("无法保存同步设置", "Could not save sync preferences");return false}
     }
     func markManual(_ id:String) {
+        mediaSyncFinished(id)
         guard let item=items.first(where:{$0.id==id}),item.selected else{return}
         var rule=item.timing
         rule.manualAt=Int(Date().timeIntervalSince1970)
@@ -963,7 +1003,9 @@ final class ConnectorHub: ObservableObject {
             lastReadFailure = nil
             notice = nil
         }
+        let previous = items
         items = next
+        updateMediaQueue(from: previous)
         updateDigests()
         lastRefresh = Date()
     }
@@ -1314,6 +1356,7 @@ extension ConnectorHub {
             // Both single-server and bulk commands must publish the new SQLite snapshot before completion.
             if id == "codex-remote" { await refreshAndWait() }
             if ok {
+                if case .scheduled = action { mediaSyncFinished(id) }
                 if case .refresh(let args) = action, id != "oddot" {
                     if ["zoom","tencent-meeting"].contains(id), let index = args.firstIndex(of:"--folder"),
                        args.indices.contains(index+1), var policy = items.first(where:{$0.id == id})?.timing {

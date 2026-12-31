@@ -8,6 +8,10 @@ import UniformTypeIdentifiers
 // MARK: - Local File Scanner, Smart Paste & Loopback Discovery Helpers
 
 private enum LocalImportHelper {
+    static let feishuFiles = [
+        "json", "jsonl", "ndjson", "m4a", "ogg", "wav", "mp3", "mp4", "mov",
+        "png", "jpg", "jpeg", "webp", "heic", "pdf", "docx",
+    ]
     static let downloadsScanIDs: Set<String> = [
         "cn-bills", "cn-invoices", "health-phr", "huawei-health", "keep-fitness",
         "state-grid", "flomo", "air-china", "china-southern",
@@ -122,7 +126,8 @@ private enum LocalImportHelper {
         switch sourceID {
         case "cn-bills": return ["xlsx", "csv", "json", "jsonl", "ndjson"]
         case "cubox": return ["json", "jsonl", "ndjson", "csv", "html", "htm", "md"]
-        case "dingtalk", "wps365", "tencent-meeting-mcp", "feishu-workspace", "zhihu-mcp",
+        case "feishu-workspace": return feishuFiles
+        case "dingtalk", "wps365", "tencent-meeting-mcp", "zhihu-mcp",
              "fliggy", "flight-master", "baidu-netdisk", "qq-music":
             return ["json", "jsonl", "ndjson"]
         case "health-phr": return ["xml", "csv", "json", "jsonl", "ndjson", "zip", "md"]
@@ -554,7 +559,7 @@ private struct LocalImportBar: View {
         panel.allowsMultipleSelection = false
         let types = allowedExtensions.compactMap { UTType(filenameExtension: $0) }
         if !types.isEmpty {
-            panel.allowedContentTypes = types
+            panel.allowedContentTypes = allowDirectories ? types + [.folder] : types
         }
         if FileManager.default.fileExists(atPath: importDirectoryURL.path) {
             panel.directoryURL = importDirectoryURL
@@ -1037,7 +1042,9 @@ struct ExtraSourcePanel: View {
             trustBanner
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if ["wechat-export", "feishu-workspace"].contains(source.id) { MediaPackageHint() }
+                    if ["wechat-export", "feishu-workspace"].contains(source.id) {
+                        MultimodalToggleCard(sourceID: source.id, dismissParent: { dismiss() })
+                    }
                     if item.connected {
                         TimingControl(hub: hub, item: item)
                         if let rec = source.receipt(hub.root) {
@@ -1139,6 +1146,7 @@ struct ExtraSourcePanel: View {
                         )
                         // Preserve credentials on failed sync so the user can fix a typo or retry cleanly.
                         if ok {
+                            hub.mediaSyncFinished(source.id)
                             secret = ""
                             if source.id == "qweather" && qweatherAuthMode == 1 {
                                 qweatherPEM = ""
@@ -1304,6 +1312,7 @@ struct ExtraSourcePanel: View {
                             let file = source.file(hub.root, name)
                             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
                         }
+                        hub.mediaSourceDisconnected(source.id)
                         hub.refresh()
                         dismiss()
                     } catch {
@@ -1946,10 +1955,10 @@ struct ExtraSourcePanel: View {
                      ["json", "jsonl", "ndjson"], [("官方远程 MCP", "https://mcp.meeting.tencent.com/mcp"), ("Open v1", "https://mcp.meeting.tencent.com/mcp/wemeet-open/v1"), ("本机代理 :8080", "http://127.0.0.1:8080/mcp")])
                 case "feishu-workspace":
                     ("前往飞书开放平台", "Open Feishu Open Platform", "https://open.feishu.cn/app",
-                     "选择 lark-cli 本地导出文件，或填模块范围如 calendar,docs,tasks（需下方 Token）", "Choose local lark-cli export, or enter scopes like calendar,docs,tasks (with token)",
+                     "选择本地导出、图片、音视频、PDF 或 DOCX，或填写模块范围（需令牌）", "Choose a local export, image, audio, video, PDF or DOCX, or enter scopes with a token",
                      "支持日历、任务、云文档正文和会议记录。可按需填写 docx=文档标识、wiki=节点标识、minutes=妙记标识、vc=会议ID，用逗号分隔。",
                      "Read calendars, tasks, document text and meeting records. Select items with docx=ID, wiki=NODE, minutes=TOKEN or vc=MEETING_ID, separated by commas.",
-                     ["json", "jsonl", "ndjson", "m4a", "ogg", "wav", "mp3", "mp4", "mov"], [])
+                     LocalImportHelper.feishuFiles, [])
                 case "zhihu-mcp":
                     ("前往知乎开发者中心", "Open Zhihu Developer Profile", "https://developer.zhihu.com/profile",
                      "留空连接官方远程 SSE MCP、填 collections 同步公开收藏夹，或选本地快照", "Blank for official remote SSE MCP, enter collections for public collections, or choose local file",
@@ -2400,8 +2409,8 @@ struct ExtraSourcePanel: View {
         case "wechat-export":
             VStack(alignment: .leading, spacing: 8) {
                 Text(t(
-                    "选择你有权读取的 CSV、JSON、JSONL、微信 TXT 或含媒体的 ZIP 导出文件（最大 64 MB）。如果已有本地桥接文件，也可以直接选用。同步前请核对会话范围。",
-                    "Choose an authorized CSV, JSON, JSONL, WeChat TXT or media ZIP export (up to 64 MB), or use an existing local bridge file. Review the selected chats before syncing."
+                    "选择或拖入你有权读取的 CSV、JSON、JSONL、微信 TXT、ZIP 文件（最大 64 MB），或包含 JSONL 和同级 media/ 的导出目录。同步前请核对会话范围。",
+                    "Choose or drop an authorized CSV, JSON, JSONL, WeChat TXT or ZIP file (up to 64 MB), or an export folder containing JSONL alongside media/. Review the chats before syncing."
                 )).font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button(t("使用桥接文件", "Use bridge file")) {
@@ -2412,13 +2421,13 @@ struct ExtraSourcePanel: View {
                             consent = false
                             result = t("已选中本地桥接文件，请勾选下方确认后点「连接并同步」。", "Local bridge file selected. Confirm below and click Connect and sync.")
                         } else {
-                            result = t("未找到本地桥接文件。请点「选择文件」或使用下方导入目录按钮。", "No local bridge file was found. Choose an export file or use the import folder below.")
+                            result = t("未找到本地桥接文件。请在下方选择导出文件或目录。", "No local bridge file was found. Choose an export file or folder below.")
                         }
                     }.buttonStyle(.bordered).controlSize(.small)
                 }
                 LocalImportBar(
                     source: source, scope: $scope, consent: $consent, result: $result,
-                    english: app.english, allowedExtensions: ["csv", "json", "jsonl", "ndjson", "txt", "zip"], allowDirectories: false
+                    english: app.english, allowedExtensions: ["csv", "json", "jsonl", "ndjson", "txt", "zip"], allowDirectories: true
                 )
                 HStack(spacing: 14) {
                     Link(t("浏览连接器市场", "Open connector catalog"), destination: ConnectorMarket.oddot.base)

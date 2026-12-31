@@ -333,23 +333,39 @@ struct ConnectorLogo: View {
 }
 
 enum ConnectorGroup: CaseIterable, Hashable {
-    case active, connected, available, imports, filter
+    case active, available, media, imports, filter
 
     func title(_ english: Bool) -> String {
         switch self {
         case .active: english ? "In use" : "正在使用"
-        case .connected: english ? "Connected" : "已连接"
         case .available: english ? "Available" : "可使用"
+        case .media: english ? "Media" : "媒体处理"
         case .imports: english ? "Import" : "导入连接器"
         case .filter: "Hook"
         }
     }
+
+    func pickerTitle(_ english: Bool, items: [ConnectorInfo], pending: Int) -> String {
+        let count: Int
+        switch self {
+        case .active: count = items.filter(\.connected).count + 1 // Oddot Activity
+        case .available: count = items.filter { !$0.connected }.count
+        case .media where pending > 0: count = pending
+        default: return title(english)
+        }
+        return "\(title(english))  \(count)"
+    }
+
+    func rows(in items: [ConnectorInfo]) -> [ConnectorInfo] {
+        let rows = items.filter { $0.group == self }
+        // Keep the catalog order within each set, even while receipts refresh.
+        return self == .active ? rows.filter(\.enabled) + rows.filter { !$0.enabled } : rows
+    }
 }
 
 extension ConnectorInfo {
-    // Mirrors the sidebar badge and the data readers, including paused sources.
     var group: ConnectorGroup {
-        enabled ? .active : connected ? .connected : .available
+        connected ? .active : .available
     }
 
     func matches(_ query: String) -> Bool {
@@ -363,6 +379,8 @@ struct ConnectorsView: View {
     @EnvironmentObject private var app: OddotStore
     @ObservedObject private var hub: ConnectorHub
     @ObservedObject private var deepLink = OpenConnectorDeepLink.shared
+    @ObservedObject private var media = MediaNavigationBridge.shared
+    @ObservedObject private var queue = MediaQueueObserver.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: ConnectorInfo?
     @State private var manageServersAfterDismiss = false
@@ -384,7 +402,13 @@ struct ConnectorsView: View {
     }
 
     @State private var narrowToolbar = false
-    @State private var mediaSettings = false
+    private func openMedia() {
+        selected = nil
+        query = ""
+        group = .media
+        media.openMediaTab = false
+    }
+
     private var toolbar: some View {
         let layout =
             narrowToolbar
@@ -392,12 +416,7 @@ struct ConnectorsView: View {
         return layout {
             Picker(app.t("连接状态", "Connection state"), selection: $group) {
                 ForEach(ConnectorGroup.allCases, id: \.self) { option in
-                    let count = hub.items.filter { $0.group == option }.count + (option == .active ? 1:0)
-                    if option == .imports || option == .filter {
-                        Text(option.title(app.english)).tag(option)
-                    } else {
-                        Text("\(option.title(app.english))  \(count)").tag(option)
-                    }
+                    Text(option.pickerTitle(app.english, items: hub.items, pending: queue.totalPending)).tag(option)
                 }
             }
             .labelsHidden().pickerStyle(.segmented).fixedSize()
@@ -426,13 +445,12 @@ struct ConnectorsView: View {
                         if app.visualStyle == .flow { Capsule().fill(.quaternary.opacity(0.52)) }
                         else { Color.clear.printSurface(Aizuri.field, radius: 7) }
                     }
-                Button { mediaSettings = true } label: {
+                Button(action: openMedia) {
                     Label(app.t("媒体处理", "Media"), systemImage: "waveform.and.magnifyingglass")
                         .labelStyle(.iconOnly).frame(width: 24, height: 24)
                 }.buttonStyle(QuietPill(compact: true))
                     .accessibilityIdentifier("connectors.media")
                     .help(app.t("媒体处理", "Media processing"))
-                    .sheet(isPresented: $mediaSettings) { MediaPackagesView() }
                 Button {
                     open(.syncSettings)
                 } label: {
@@ -458,9 +476,7 @@ struct ConnectorsView: View {
     }
 
     private var emptyState: some View {
-        let hasBindings = hub.items.contains(where: \.connected)
-        let next: ConnectorGroup =
-            hub.items.contains(where: \.enabled) ? .active : hasBindings ? .connected : .available
+        let next: ConnectorGroup = group == .active ? .available : .active
         let examples = hub.items.filter { $0.group == next }.prefix(3)
         return VStack(spacing: 10) {
             if !term.isEmpty {
@@ -475,32 +491,13 @@ struct ConnectorsView: View {
                             .opacity(side ? 0.78 : 1)
                     }
                 }.padding(.bottom, 12)
-                Group {
-                    if group == .available {
-                        Text(app.t("所有来源均已连接", "All sources connected"))
-                    } else if !hasBindings {
-                        Text(app.t("尚未连接来源", "No connections yet"))
-                    } else if group == .connected {
-                        Text(app.t("已连接的来源均在使用中", "All connected sources are in use"))
-                    } else {
-                        Text(app.t("尚未启用连接器", "No connectors in use"))
-                    }
-                }.font(.system(size: 19, weight: .semibold))
-                if group == .connected && hasBindings {
-                    Text(
-                        app.t(
-                            "关闭「用于奇异点」或暂停同步的来源会留在这里。",
-                            "Sources you switch off in Oddot or pause will appear here.")
-                    )
+                Text(group == .available ? app.t("所有来源均已连接", "All sources connected")
+                     : app.t("尚未连接来源", "No connections yet"))
+                    .font(.system(size: 19, weight: .semibold))
+                Text(group == .available
+                     ? app.t("在「正在使用」中管理同步和「用于奇异点」开关。", "Manage sync and the Use in Oddot switch in the In use tab.")
+                     : app.t("在「可使用」中选择要同步的来源。", "Choose a source to sync in the Available tab."))
                     .foregroundStyle(Aizuri.secondary)
-                } else if group == .active && hasBindings {
-                    Text(
-                        app.t(
-                            "选择已连接的来源。已暂停的来源需要先恢复同步。",
-                            "Enable a connected source. Resume paused sources first.")
-                    )
-                    .foregroundStyle(Aizuri.secondary)
-                }
                 Button {
                     group = next
                 } label: {
@@ -531,8 +528,11 @@ struct ConnectorsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         if showActivity {OddotActivityCard()}
-                        ForEach(ConnectorGroup.allCases, id: \.self) { section in
-                            let rows = hits.filter { $0.group == section }
+                        if group == .active && term.isEmpty && hits.isEmpty && hub.lastRefresh != nil {
+                            emptyState.padding(.vertical, 24)
+                        }
+                        ForEach([ConnectorGroup.active, .available], id: \.self) { section in
+                            let rows = section.rows(in: hits)
                             if !rows.isEmpty {
                                 if section == .available {
                                     if !term.isEmpty {
@@ -630,7 +630,9 @@ struct ConnectorsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             toolbar
-            if group == .imports && term.isEmpty {
+            if group == .media && term.isEmpty {
+                MediaProcessingTabView(root: hub.root)
+            } else if group == .imports && term.isEmpty {
                 ConnectorImport(open: open)
             } else if group == .filter && term.isEmpty {
                 ConnectorHookView()
@@ -640,7 +642,7 @@ struct ConnectorsView: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: group)
-        .modifier(TourLayer(app, space:.connectors, ready: !pausedTour && !manageServersAfterDismiss && selected == nil && term.isEmpty && group != .imports && group != .filter &&
+        .modifier(TourLayer(app, space:.connectors, ready: !pausedTour && !manageServersAfterDismiss && selected == nil && term.isEmpty && (group == .active || group == .available) &&
             app.tour.needsConnectorTour(hub.items, refreshed:hub.lastRefresh != nil, scanning:hub.refreshing), navigate: { target in
             if target.panel, let item = hub.items.first(where: { $0.id == "codex" }) { selected = item }
         }))
@@ -651,12 +653,17 @@ struct ConnectorsView: View {
             if !term.isEmpty && app.tour.step == .codex { app.tour.move(.available) }
         }
         .onAppear {
+            queue.refresh(root: hub.root)
+            if media.openMediaTab { openMedia() }
             if deepLink.shouldOpenImports {
                 selected = nil
                 query = ""
                 group = .imports
                 deepLink.shouldOpenImports = false
             }
+        }
+        .onChange(of: media.openMediaTab) { _, open in
+            if open { openMedia() }
         }
         .onChange(of: deepLink.shouldOpenImports) { _, openImports in
             guard openImports else { return }
@@ -836,7 +843,7 @@ private struct ConnectorLine: View {
             app.flash(
                 enabled
                     ? app.t("已启用 \(name)", "\(name) is now in use")
-                    : app.t("\(name) 已移至「已连接」", "\(name) moved to Connected"))
+                    : app.t("\(name) 已停止用于奇异点（保留本机缓存）", "\(name) turned off for Oddot (local cache kept)"))
         }
     }
 
@@ -907,7 +914,7 @@ private struct ConnectorLine: View {
                     .foregroundStyle(Aizuri.secondary).lineLimit(1).timestampColumn().frame(height:60)
                     .contentShape(Rectangle()).help(item.stamp(app.english, detailed: true))
             }.buttonStyle(.plain)
-            Toggle(isOn: Binding(get: { item.selected }, set: select)) {
+            Toggle(isOn: Binding(get: { item.enabled }, set: select)) {
                 Text(app.t("在奇异点中使用\(item.zh)", "Use \(item.en) in Oddot"))
             }
             .labelsHidden().toggleStyle(.switch).controlSize(.small)
@@ -1446,7 +1453,9 @@ struct ConnectorPanel: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if id == "wechat" || id == "feishu" { MediaPackageHint() }
+                if id == "wechat" || id == "feishu" {
+                    MultimodalToggleCard(sourceID: instanceID, dismissParent: { dismiss() })
+                }
                 if id == "wechat", item.selected {
                     WeChatScopeControl(root: hub.root, exportPath: nil, scope: item.wechatScope) { scope in
                         try hub.setWeChatScope(scope)
