@@ -49,6 +49,13 @@ enum TranscriptQuote {
 struct TranscriptFile: Equatable, Identifiable, Sendable {
     let path: String
     let location: String
+    // An already mounted button or preview can outlive the directory at this path.
+    var origin: ChatDirectory? = nil
+    func pinned(to binding: ChatDirectory?, in base: URL) -> Self {
+        var item = self
+        if let binding, binding.url.path == base.path { item.origin = binding }
+        return item
+    }
     var id: String { path + location }
 
     static func candidates(in source: String) -> [TranscriptFile] {
@@ -99,6 +106,7 @@ struct TranscriptFile: Equatable, Identifiable, Sendable {
     }
 
     func resolve(in root:URL) -> URL? {
+        if let origin, origin.resolve()?.path != root.path { return nil }
         guard root.isFileURL, root.host?.isEmpty != false else { return nil }
         let base = root.standardizedFileURL
         let manager = FileManager.default

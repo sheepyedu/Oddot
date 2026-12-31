@@ -33,7 +33,7 @@ extension WorkSession {
         return true
     }
     private func eligible(_ item: WorkFollowUp, steering: Bool = false) -> Bool {
-        item.address == address && item.memoryScope == memoryScope && item.directory == folder
+        homeDirectoryValid && item.address == address && item.memoryScope == memoryScope && item.directory == folder
             && item.access == access && item.provider == agent && (!steering || item.options == (live?.options ?? options))
     }
 

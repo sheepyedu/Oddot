@@ -64,12 +64,14 @@ private struct ChatDialogs: ViewModifier {
             case .usage: WorkLoginView(agent: work.agent, selectedModel:work.composerOptions.model, selectedName:work.composerModel?.name)
             default: ChatToolSheet(work: work, editor: $editor, panel: panel)
             }
-        }.task(id: work.agent.rawValue + "|" + (work.folder?.path ?? "")) {
+        }.task(id: work.agent.rawValue + "|" + (work.folder?.path ?? "") + "|" + String(work.homeDirectoryRevision)) {
             // A remote marker is not a directory on this Mac. Remote commands come from the live provider.
             guard work.remoteServerID == nil else { work.installedSkills=[]; return }
             let agent=work.agent, folder=work.folder
+            guard work.homeDirectoryOwner.map({ $0.directoryForChat($0.chatID) == folder }) ?? true else { return }
             let skills = await ChatCommand.skills(agent, folder: folder)
-            guard !Task.isCancelled, work.remoteServerID == nil, work.agent == agent, work.folder == folder else { return }
+            guard !Task.isCancelled, work.remoteServerID == nil, work.agent == agent, work.folder == folder,
+                  work.homeDirectoryOwner.map({ $0.directoryForChat($0.chatID) == folder }) ?? true else { return }
             work.installedSkills = skills
         }
     }

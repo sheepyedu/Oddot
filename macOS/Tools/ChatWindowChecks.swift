@@ -125,7 +125,7 @@ import SwiftUI
         work.update(agent: .codex, directory: out)
         work.access = .restricted
         work.account = app.account
-        app.chatInput.folder = out
+        precondition(app.selectChatDirectory(out))
         let w = NSWindow(
             contentRect: .init(x: 0, y: 0, width: 870, height: 680), styleMask: [.titled, .closable, .resizable],
             backing: .buffered, defer: false)

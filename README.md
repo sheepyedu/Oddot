@@ -287,6 +287,7 @@ After preparing the Python dependencies above, run `./check` at the repository r
 
 | Command | Coverage |
 | :--- | :--- |
+| `bash macOS/Tools/check-chat-directories.sh` | Both Mac editions, per-chat folder selection, provider working directories, history, mobile requests, voice and Work isolation. Runs offline with synthetic data. |
 | `./check python` | Connectors, write retries, setup guides, remote protocol and mobile relay. |
 | `./check swift` | Both connector lists, styles, model providers, profile and Watch isolation, update signatures, native sources, linked tasks, recovery, Dreaming, filters and the mobile gateway. |
 | `./check gui` | Conversation search, first-use tour and reopening a to-do across processes. Requires a logged-in macOS desktop. |

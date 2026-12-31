@@ -468,6 +468,13 @@ private final class VoicePipe: @unchecked Sendable {
         if active { stop(app: app) } else { start(app: app, memory: memory) }
     }
 
+    private func voiceDirectory(_ app: OddotStore) -> ChatDirectory? {
+        guard let binding = app.chatDirectoryBinding(app.chatID) else { return nil }
+        // Restricted calls keep the historical binding but run in an isolated temporary directory.
+        guard app.effectiveHomeAccess == .full else { return binding }
+        return binding.prepared(defaultRoot: app.defaultChatDirectory)
+    }
+
     func start(app: OddotStore, memory: MemoryStore) {
         guard !finishingInChat else {
             app.flash(app.t("上一段语音任务仍在聊天中处理。", "The previous voice request is still running in chat."))
@@ -483,9 +490,11 @@ private final class VoicePipe: @unchecked Sendable {
             return
         }
         #endif
+        guard let binding = voiceDirectory(app) else { app.showDirectoryError(); return }
         store = app
         library = memory
         let origin = app.chatID
+        let chat = origin ?? app.chatInput.address
         activeEngine = OddotEdition.isDeepSeek ? .local : settings.engine
         access = app.effectiveHomeAccess
         activeChatID = app.activeChat?.id
@@ -522,18 +531,27 @@ private final class VoicePipe: @unchecked Sendable {
                 settings.refreshDevices()
                 guard !settings.selectedDeviceMissing else { endForMissingDevice(); return }
             }
+            guard (app.chatID ?? app.chatInput.address) == chat, app.effectiveHomeAccess == access else {
+                stop()
+                return
+            }
+            if access == .full, binding.resolve() == nil || app.directoryForChat(origin) != binding.url {
+                stop()
+                app.showDirectoryError()
+                return
+            }
             statusDetail = app.t("正在启动语音引擎…", "Starting voice engine…")
             beginAudio()
-            do { try connect(app, id) }
+            do { try connect(app, id, binding: binding) }
             catch { failConnection(activeEngine == .local ? "local" : "codex") }
         }
     }
 
-    private func ensureChat(_ app: OddotStore) -> UUID {
+    private func ensureChat(_ app: OddotStore, binding: ChatDirectory) -> UUID {
         if let chat = app.activeChat { return chat.id }
         let id = app.chatInput.address
         if !app.desk.chats.contains(where: { $0.id == id }) {
-            app.desk.chats.insert(ChatLog(id: id), at: 0)
+            app.desk.chats.insert(ChatLog(id: id, workingDirectory: binding), at: 0)
         }
         activeChatID = id // Publish ownership before the synchronous chatID observer fires.
         app.chatID = id
@@ -576,6 +594,13 @@ private final class VoicePipe: @unchecked Sendable {
     }
 
     private var authorized: Bool {
+        guard scopeValid else { return false }
+        guard access == .full else { return true }
+        guard let folder = client?.workingDirectory?.resolve() else { return false }
+        return store?.directoryForChat(activeChatID) == folder
+    }
+
+    private var scopeValid: Bool {
         guard let app = store, app.effectiveHomeAccess == access else { return false }
         if finishingInChat {
             guard let id = turnChatID, activeChatID == id, !app.storageProblem,
@@ -587,7 +612,7 @@ private final class VoicePipe: @unchecked Sendable {
         return app.activeChat == nil
     }
 
-    private func connect(_ app: OddotStore, _ id: UUID) throws {
+    private func connect(_ app: OddotStore, _ id: UUID, binding: ChatDirectory) throws {
         let chat = activeChatID ?? app.chatInput.address
         let link: VoicePipe
         if let warm = standby, warm.engine == activeEngine,
@@ -603,7 +628,8 @@ private final class VoicePipe: @unchecked Sendable {
         pipe = link
         var home = HomeChat(access: access, sources: ConnectorHub.shared.items.filter {
             $0.dreamEnabled && !$0.issue
-        }.map(\.id), directory: app.chatInput.folder ?? app.projectRoot, deepSeek: voiceRoute)
+        }.map(\.id), directory: binding.url, deepSeek: voiceRoute)
+        home.workingDirectory = binding
         guard !OddotEdition.isDeepSeek || voiceRoute?.stillSelected == true else { throw WorkIssue.authorization }
         home.languageEnglish = app.english
         home.provider = OddotEdition.isDeepSeek ? .claude : (activeEngine == .codex ? .codex : app.chatInput.agent)
@@ -791,7 +817,9 @@ private final class VoicePipe: @unchecked Sendable {
     }
 
     private func handle(_ event: Object) {
-        guard let app = store, authorized else { cancel(); return }
+        // Do not stat a project directory at audio-frame frequency.
+        let audioFrame = event["type"] as? String == "pcm"
+        guard let app = store, audioFrame ? scopeValid : authorized else { cancel(); return }
         if finishingInChat {
             // Only the existing RPC stream may outlive a call. Never consume buffered
             // microphone data, start a fresh question or play late RTP after hangup.
@@ -933,11 +961,11 @@ private final class VoicePipe: @unchecked Sendable {
     }
 
     private func beginTurn(_ app: OddotStore, assistantText: String = "") {
-        guard stream == nil, authorized else { return }
+        guard stream == nil, authorized, let binding = client?.workingDirectory else { return }
         // Standalone delegation and transport notifications do not constitute a message.
         guard activeChatID != nil || !liveUserTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
               !assistantText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let id = activeChatID ?? ensureChat(app)
+        let id = activeChatID ?? ensureChat(app, binding: binding)
         let next = ChatStream()
         stream = next
         turn = UUID()
@@ -1062,7 +1090,7 @@ private final class VoicePipe: @unchecked Sendable {
         pendingFollowUp = nil
         let sent = driver.guideWithResult(Self.localUtterance(text, english: app.english), validate: { [weak self, weak driver] in
             guard let self, let driver, let app = self.store, self.turn == token, self.activeDriver === driver,
-                  self.active || self.finishingInChat, self.stream != nil, self.reply == nil,
+                  self.authorized, self.stream != nil, self.reply == nil,
                   !app.hasPrivateTodoReference(text) else { return false }
             return !OddotEdition.isDeepSeek || (self.client?.deepSeek?.stillSelected == true && app.homeProviderReady)
         }) { [weak self, weak app] outcome in
@@ -1114,6 +1142,7 @@ private final class VoicePipe: @unchecked Sendable {
         brain = Task { [weak self] in
             do {
                 guard let self, !Task.isCancelled, turn == token else { return }
+                guard authorized else { cancel(); return }
                 guard allowTranscript(text, app) else { endTurn(interrupted: true); return }
                 let prompt = try home.prompt(question: text, history: history.filter {
                     Self.visible($0, access: home.access) && !app.hasPrivateTodoReference($0.text)
@@ -1702,6 +1731,7 @@ private final class VoicePipe: @unchecked Sendable {
             chat.configuration = ConversationConfiguration(app.chatInput.agent, app.chatInput.options)
         }
         chat.archivedAt = nil
+        if chat.workingDirectory == nil { chat.workingDirectory = row.workingDirectory }
         chat.entries.append(row)
         app.desk.chats[index] = chat
         if chat.entries.count == 1 { app.chatInput.bindConfiguration(chat.homeConfiguration) }
@@ -1714,6 +1744,7 @@ private final class VoicePipe: @unchecked Sendable {
                           model: client?.executedModel ?? (OddotEdition.isDeepSeek ? voiceRoute?.model : settings.codexBackingModel),
                           providerDestination: client?.deepSeek?.destination, activity: activity)
         entry.voice = true
+        entry.workingDirectory = client?.workingDirectory
         entry.interrupted = interrupted ? true : nil
         return entry
     }
@@ -1729,14 +1760,16 @@ private final class VoicePipe: @unchecked Sendable {
     func openFixture(app: OddotStore, memory: MemoryStore, engine: VoiceEngineKind) throws {
         guard !OddotEdition.isDeepSeek || engine == .local else { throw WorkIssue.authorization }
         precondition(!active && (app.chatID == nil || app.pending != app.chatID))
+        guard let binding = voiceDirectory(app) else { throw WorkIssue.authorization }
         store = app
         library = memory
         activeEngine = engine
         access = app.effectiveHomeAccess
         active = true
-        activeChatID = ensureChat(app)
+        activeChatID = ensureChat(app, binding: binding)
         observeScope(app)
-        var home = HomeChat(access: access, sources: [], directory: app.home)
+        var home = HomeChat(access: access, sources: [], directory: binding.url)
+        home.workingDirectory = binding
         #if ODDOT_MEMORY_TEST
         home.fixture = app.home.deletingLastPathComponent()
         #endif
@@ -1879,6 +1912,7 @@ private final class VoicePipe: @unchecked Sendable {
                                     provider: callback.executedProvider, model: callback.executedModel, providerDestination: callback.deepSeek?.destination,
                                     activity: reply.activity, workReceipts: delivered.isEmpty ? nil : delivered, team: reply.team)
                     row.voice = true
+                    row.workingDirectory = callback.workingDirectory
                     app.desk.chats[i].entries.append(row)
                     context.append(row)
                     if !app.storageProblem {
@@ -1896,6 +1930,7 @@ private final class VoicePipe: @unchecked Sendable {
                                                         "Could not summarize the receipt. Check the task in Work."),
                                 scope: HomeAccess.full.rawValue)
                 row.voice = true
+                row.workingDirectory = callback.workingDirectory
                 app.desk.chats[i].entries.append(row)
             }
         }

@@ -31,6 +31,7 @@ struct ChatAttachmentReview: Identifiable {
         let agent: WorkAgent
         let model: WorkOptions
         let folder: URL?
+        let workingDirectory: ChatDirectory?
         let access: HomeAccess
         let providerRevision: Int
         @MainActor init(_ app: OddotStore) {
@@ -44,6 +45,7 @@ struct ChatAttachmentReview: Identifiable {
             agent = input.agent
             model = input.composerOptions
             folder = input.folder
+            workingDirectory = app.chatDirectoryBinding(app.chatID)
             access = app.effectiveHomeAccess
             providerRevision = app.homeProviderRevision
         }

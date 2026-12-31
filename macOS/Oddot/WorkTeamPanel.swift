@@ -270,6 +270,10 @@ struct WorkTeamPanel: View {
             Menu {
                 ForEach(WorkAgent.allCases) { provider in
                     Button(provider.title) {
+                        guard work.homeDirectoryValid else {
+                            app.flash(t("工作目录已变更或不可用。", "The working folder changed or is unavailable."))
+                            return
+                        }
                         let child = tabs.add(from: work)
                         if work.homeThread != nil { app.section = .work }
                         if child.surface == .desktop { child.surface = .chat }

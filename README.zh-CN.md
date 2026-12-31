@@ -287,6 +287,7 @@ CONFIGURATION=Debug ./macOS/build.sh
 
 | 命令 | 覆盖范围 |
 | :--- | :--- |
+| `bash macOS/Tools/check-chat-directories.sh` | 使用隔离数据离线检查两款 Mac 应用的会话目录、助手执行位置、历史文件、手机代发、语音和 Work 目录隔离。 |
 | `./check python` | 连接器、写入重试、指南、远程协议和手机中继。 |
 | `./check swift` | 两份连接器清单、界面风格、模型服务、资料和手表隔离、更新签名、原生来源、任务关联、事务恢复、Dreaming、隐私过滤和手机网关。 |
 | `./check gui` | 聊天查找、首次引导、待办创建与跨进程重开。需要登录 macOS 桌面。 |

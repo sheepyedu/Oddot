@@ -126,7 +126,8 @@ struct WorkPeerStamp: Codable, Hashable, Sendable {
     var teamKind: String { homeThread != nil ? "home" : (remoteServerID == nil ? "local_work" : "remote_ssh") }
     var teamFields: OddotNode.Object {
         ["member":node.actorID, "display_name":teamName, "host":executionHost, "provider":agent.rawValue,
-         "directory":remoteDirectory ?? folder?.path ?? "", "memory_scope":memoryScope.mode.rawValue,"kind":teamKind]
+         "directory":remoteDirectory ?? (homeThread == nil && inheritedHomeDirectory == nil ? folder?.path ?? "" : ""),
+         "memory_scope":memoryScope.mode.rawValue,"kind":teamKind]
     }
     func renameMember(_ name:String) {
         displayName = String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(80))

@@ -7,6 +7,9 @@ import AppKit
     let id:String
     let provider:WorkAgent
     let folder:URL
+    let directory:ChatDirectory?
+    private var catalogMatches=true
+    var resolvedFolder:URL? { catalogMatches ? directory?.resolve() : nil }
     var name:String
     var updated:Date
     var options:WorkOptions
@@ -15,25 +18,38 @@ import AppKit
     private(set) var live:WorkRPC?
     private var submitted=false
     private static var inUse=Set<String>()
-    init(_ provider:WorkAgent, folder:URL, record:DesktopRecord?=nil) {
+    init(_ provider:WorkAgent, folder:URL, record:DesktopRecord?=nil, restoring:ChatDirectory?=nil) {
         self.provider=provider
-        self.folder=folder
+        let directory=restoring ?? ChatDirectory.local(folder)
+        self.directory=directory
+        self.folder=directory?.url ?? folder
         self.record=record
         self.id=record?.managedID ?? ("oddot_session_id:"+UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased())
         self.name=record?.title ?? provider.title
         self.updated=record?.updated ?? Date()
         self.options=(provider == .dsh && record != nil) ? .standard(.dsh) : WorkOptions.load(provider,.standard)
+        if let record {
+            catalogMatches=record.provider == provider
+            refresh(record)
+        }
     }
     func refresh(_ item:DesktopRecord) {
         guard item.native==record?.native, item.provider==provider else{return}
-        record=item
+        // A provider ID is not permission to move a draft, queue or Home link
+        // into a different working directory on catalog refresh.
+        catalogMatches = item.folder.path == folder.path ||
+            (directory != nil && ChatDirectory.local(item.folder) == directory)
+        guard catalogMatches else{return}
+        var normalized=item
+        normalized.folder=folder
+        record=normalized
         name=item.title
         updated=max(updated,item.updated)
     }
     var entry:NativeDestinations.Entry {
         .init(id:id,name:name,provider:provider,orca:nil,desktop:nil,channel:self)
     }
-    var available:Bool { !submitted || record != nil || live != nil }
+    var available:Bool { (!submitted || record != nil || live != nil) && resolvedFolder != nil }
     private func note(_ driver:WorkRPC, _ text:String) {
         guard record==nil,let sid=driver.desktopSessionID else{return}
         name=DesktopCatalog.name(text,fallback:provider.title)
@@ -45,14 +61,13 @@ import AppKit
         guard provider != .claude,allowed(),available,live==nil else {throw WorkIssue.authorization}
         var originalModel:String?
         if provider == .dsh,let record {originalModel = try await DSHHistory.validateResume(record,access:access)}
-        guard allowed(),live==nil else {throw WorkIssue.authorization}
-        var isDir:ObjCBool=false
-        guard FileManager.default.fileExists(atPath:folder.path,isDirectory:&isDir),isDir.boolValue else{throw WorkIssue.launch}
+        guard allowed(),live==nil,let folder=resolvedFolder else {throw WorkIssue.authorization}
         let claim=record?.managedID ?? id
         guard Self.inUse.insert(claim).inserted else{throw WorkIssue.authorization}
         defer { Self.inUse.remove(claim) }
         let optionsForTurn:WorkOptions = provider == .dsh && record != nil ? .standard(.dsh) : options
         let driver=WorkRPC(agent:provider,options:optionsForTurn,access:access,folder:folder,prompt:text)
+        driver.workingDirectory=directory
         driver.dshResumeModel=originalModel
         driver.desktopMode = .chat(record?.native)
         driver.inputDestination=observer?.destination
@@ -64,7 +79,8 @@ import AppKit
         var committed=false
         let args=DesktopCatalog.arguments(provider,access)
         let task=Task {
-            try await WorkBridge.invoke(provider.command,args,at:folder,timeout:nil,driver:driver)
+            guard allowed(),resolvedFolder == folder else {throw WorkIssue.authorization}
+            return try await WorkBridge.invoke(provider.command,args,at:folder,timeout:nil,driver:driver)
         }
         let monitor=Task { @MainActor in
             var revision:Int = -1

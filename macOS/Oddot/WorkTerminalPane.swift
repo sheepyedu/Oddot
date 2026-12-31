@@ -366,7 +366,7 @@ import Darwin
         startLocal(work)
     }
     private func startLocal(_ work:WorkSession,ssh:[String]? = nil) {
-        guard !running,let folder = ssh == nil ? work.folder : WorkBridge.home,
+        guard !running, ssh != nil || work.homeDirectoryValid, let folder = ssh == nil ? work.folder : WorkBridge.home,
               let binary = ssh == nil ? WorkBridge.resolve(work.agent.command) : "/usr/bin/ssh" else { failed=true;return }
         failed=false
         _ = page

@@ -112,6 +112,7 @@ struct HomeChat: Sendable {
     let access: HomeAccess
     let sources: [String]
     let directory: URL
+    var workingDirectory: ChatDirectory?
     var executable = Bundle.main.executableURL
     var channelID: UUID?
     var recentContext = ""
@@ -348,8 +349,18 @@ struct HomeChat: Sendable {
             ? FileManager.default.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString)
             : directory
         #endif
-        try FileManager.default.createDirectory(
-            at: cwd, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        func validateWorkingDirectory() throws {
+            if !transient, let workingDirectory, workingDirectory.resolve()?.path != cwd.path {
+                throw WorkIssue.launch
+            }
+        }
+        if transient || workingDirectory == nil {
+            try FileManager.default.createDirectory(
+                at: cwd, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } else {
+            // User-selected project directories must never be silently recreated.
+            try validateWorkingDirectory()
+        }
         defer { if transient { try? FileManager.default.removeItem(at: cwd) } }
         var body = prompt
         if let files {
@@ -367,6 +378,7 @@ struct HomeChat: Sendable {
             body = try await hooks.apply(body)
             if let goal = goalRequest { goalRequest = try await hooks.prepare(goal) }
         }
+        try validateWorkingDirectory()
         stream?.observe(progress)
         if provider != .codex {
             if OddotEdition.isDeepSeek && deepSeek?.stillSelected != true { throw WorkIssue.authorization }
@@ -378,6 +390,7 @@ struct HomeChat: Sendable {
             let pictures = files?.images ?? []
             let client = WorkRPC(
                 agent: provider, options: options, access: level, folder: cwd, prompt: body, images: pictures, peers: team)
+            client.workingDirectory = transient ? nil : workingDirectory
             client.inputHooks = hooks
             client.teamEnabled = team != nil
             let relay = team == nil ? nil : WorkPeerMCP(id: UUID())
@@ -449,6 +462,7 @@ struct HomeChat: Sendable {
                     ]
                 }
             }
+            try validateWorkingDirectory()
             onDriver?(client)
             if let deepSeek {
                 guard deepSeek.stillSelected else { throw WorkIssue.authorization }
@@ -468,6 +482,7 @@ struct HomeChat: Sendable {
             let driver = WorkRPC(
                 agent: .codex, options: options, access: bridge.isolated ? .restricted : .full,
                 folder: cwd, prompt: body, images: files?.images ?? [], peers: team)
+            driver.workingDirectory = transient ? nil : workingDirectory
             driver.host = bridge
             driver.inputHooks = hooks
             driver.goalRequest = bridge.isolated ? nil : goalRequest
@@ -477,6 +492,7 @@ struct HomeChat: Sendable {
             driver.teamEnabled = team != nil
             driver.useInheritedAPI = useEnvironment
             do {
+                try validateWorkingDirectory()
                 _ = try await WorkBridge.invoke(
                     "codex", WorkRPC.arguments, at: cwd, timeout: nil,
                     driver: driver, assistantProvider: true, userModel: options.model, useEnvironment: useEnvironment)
@@ -505,9 +521,10 @@ struct HomeChat: Sendable {
         if useEnvironment, let key = WorkLoginScope.inheritedAPI(ProcessInfo.processInfo.environment) {
             command = WorkLoginScope.workArgs(Array(command.dropLast()), endpoint: key) + ["-"]
         }
+        try validateWorkingDirectory()
         let data = try await WorkBridge.invoke(
             "codex", command, at: cwd, input: body + "\n", timeout: nil, assistantProvider: true,
-            userModel: settings?.model, useEnvironment: useEnvironment
+            userModel: settings?.model, useEnvironment: useEnvironment, workingDirectory: transient ? nil : workingDirectory
         ) { line in
             if let stream, let row = WorkBridge.dict(Data(line.utf8)), let name = row["type"] as? String {
                 stream.codex(name.replacingOccurrences(of: ".", with: "/"), row)

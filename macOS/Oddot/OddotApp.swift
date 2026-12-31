@@ -146,7 +146,7 @@ private struct DesktopUI: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button(app.t("新对话", "New chat")) { app.openChat() }.keyboardShortcut("n")
+                Button(app.t("新对话", "New chat")) { app.openChat(restoring: false) }.keyboardShortcut("n")
                 Button(app.t("添加待办", "New to-do")) { app.tasks() }.disabled(app.memoryReadOnly).keyboardShortcut(
                     "t", modifiers: [.command, .shift])
             }
@@ -532,7 +532,7 @@ struct TopBar: View {
                             #endif
                     } else {
                         Button {
-                            app.openChat()
+                            app.openChat(restoring: false)
                         } label: {
                             Label(app.t("新对话", "New chat"), systemImage: "square.and.pencil")
                                 .font(.system(size: 13, weight: .medium)).fixedSize()

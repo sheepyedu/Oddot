@@ -48,7 +48,8 @@ struct TranscriptFiles: View {
     @State private var files: [TranscriptFile] = []
     @State private var downloadable = Set<String>()
     @Environment(\.chatProjectRoots) private var projects
-    private struct Key: Equatable { let source: String; let root:URL; let projects:[URL] }
+    @Environment(\.chatRootIdentity) private var origin
+    private struct Key: Equatable { let source: String; let root:URL; let projects:[URL]; let origin: ChatDirectory? }
 
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
@@ -88,12 +89,13 @@ struct TranscriptFiles: View {
                 }.scrollIndicators(.hidden)
             }
         }
-        .task(id:Key(source:source,root:root,projects:projects)) {
+        .task(id:Key(source:source,root:root,projects:projects,origin:origin)) {
             files=[]
-            let matches=await Task.detached(priority:.utility) { [source,root,projects] in
+            let matches=await Task.detached(priority:.utility) { [source,root,projects,origin] in
                 var unique=Set<URL>(),visible=[TranscriptFile](),regular=Set<String>()
-                for candidate in TranscriptFile.candidates(in:source) {
-                    let folder=candidate.base(root,projects:projects)
+                for reference in TranscriptFile.candidates(in:source) {
+                    let folder=reference.base(root,projects:projects)
+                    let candidate=reference.pinned(to: origin, in: folder)
                     guard let file=candidate.resolve(in:folder),unique.insert(file).inserted else{continue}
                     visible.append(candidate)
                     if candidate.regular(in:folder) != nil {regular.insert(candidate.id)}

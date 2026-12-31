@@ -407,6 +407,10 @@ struct WorkEditor: View {
         }
     }
     private func pick(_ file: URL) {
+        if let app = work.homeDirectoryOwner {
+            guard let root = app.directoryForChat(app.chatID), root == work.folder,
+                  file.path.hasPrefix(root.path + "/") else { app.showDirectoryError(); return }
+        }
         let ns = text as NSString
         let pos = min(caret.location, ns.length)
         guard word.hasPrefix("@"), pos >= word.utf16.count else { return }
@@ -579,7 +583,7 @@ struct WorkEditor: View {
             }
         }.zIndex(2)
         .onChange(of: text) { _, value in if value.isEmpty { recalled = -1 } }
-        .task(id: (work.folder?.path ?? "") + "|" + word) {
+        .task(id: (work.folder?.path ?? "") + "|" + word + "|" + String(work.homeDirectoryRevision)) {
             matches = []
             category = 0
             choice = 0
@@ -588,8 +592,10 @@ struct WorkEditor: View {
             let filter = String(word.dropFirst())
             try? await Task.sleep(for: .milliseconds(140))
             guard !Task.isCancelled else { return }
+            guard work.homeDirectoryOwner.map({ $0.directoryForChat($0.chatID) == root }) ?? true else { return }
             let files = await WorkWorkspace.files(root, filter: filter)
-            if !Task.isCancelled { matches = files }
+            if !Task.isCancelled, work.folder == root,
+               work.homeDirectoryOwner.map({ $0.directoryForChat($0.chatID) == root }) ?? true { matches = files }
         }
     }
     private func chip(_ file: URL) -> some View {

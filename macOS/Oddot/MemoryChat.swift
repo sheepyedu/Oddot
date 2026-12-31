@@ -522,8 +522,8 @@ private struct MemoryChatPanel: View {
                                 }
                                 WorkReply(source: row.text, english: app.english).equatable()
                                     .environment(\.transcriptTurn, .message(row.id))
-                                    .environment(\.chatMediaRoot,app.chatInput.folder)
-                                if let root=app.chatInput.folder {
+                                    .environment(\.chatMediaRoot,app.directoryForMemoryTranscript)
+                                if let root=app.directoryForMemoryTranscript {
                                     TranscriptFiles(source:row.text,root:root,english:app.english)
                                 }
                             }.id(row.id)
@@ -532,7 +532,7 @@ private struct MemoryChatPanel: View {
                     if let entry = session.question, entry.scope == access.rawValue {
                         if let frame = session.liveChat {
                             ChatLiveReply(frame: frame, en: app.english).id(entry.id)
-                                .environment(\.transcriptTurn, .live).environment(\.chatMediaRoot,app.chatInput.folder)
+                                .environment(\.transcriptTurn, .live).environment(\.chatMediaRoot,app.directoryForMemoryTranscript)
                         } else {
                             ProgressView().controlSize(.small)
                         }

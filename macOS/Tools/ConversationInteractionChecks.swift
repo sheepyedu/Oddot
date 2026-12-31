@@ -255,7 +255,9 @@ import SwiftUI
         app.openChat(restoring: false)
         app.assistantLibrary = memory
         app.account = WorkAccount(signedIn: true)
-        app.chatInput.folder = workspace.appendingPathComponent("HomeTeamFixture")
+        let teamFolder = workspace.appendingPathComponent("HomeTeamFixture", isDirectory: true)
+        try FileManager.default.createDirectory(at: teamFolder, withIntermediateDirectories: true)
+        precondition(app.selectChatDirectory(teamFolder))
         app.chatInput.agent = .codex
         app.draft = "TEAM_HOST_FIXTURE"
         app.send(records: [])
@@ -298,13 +300,14 @@ import SwiftUI
         precondition(live === owner.workers[task.id] && live.active && live.surface == .chat)
         precondition(workLog.open(task.id, in: app) === live && tabs.all.count == existingTabs + 1)
         precondition(live.enqueue("哪一项还需要确认？", english: false))
-        workLog.renameSession(task.id, to: "展览核对结果", in: app)
-        workLog.archive(task.id, true)
+        precondition(!workLog.archive(task.id, true, in: app), "queued work cannot be archived")
         for _ in 0..<500 where live.active || !live.followUps.isEmpty { try await Task.sleep(for:.milliseconds(30)) }
         precondition(callbacks == [task.id] && live.lines.count == 4 && live.lines.last?.text == "还需要确认说明牌的印刷尺寸。")
         precondition(live.job == nil && live.coordinator == nil && live.memoryScope.mode == .off)
         precondition(live.lines.compactMap(\.origin).map(\.id) == [task.id])
         precondition(owner.launches.first(where:{$0.id == task.id})?.result == "已核对清单，仍有一项待确认。")
+        workLog.renameSession(task.id, to: "展览核对结果", in: app)
+        precondition(workLog.archive(task.id, true, in: app), "idle work can be archived")
         tabs.close(live)
         workLog.flush()
         workLog.load(root.appendingPathComponent("other-profile"))

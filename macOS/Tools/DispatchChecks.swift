@@ -32,9 +32,10 @@ import Foundation
         }
         work.update(agent: .claude, directory: b)
         work.access = .restricted
-        work.update(agent: .codex, directory: a)
+        work.update(agent: .codex, directory: b)
         work.access = .workspace
-        let origin = ChatLog(entries: [Entry(user: true, text: "synthetic")])
+        var origin = ChatLog(entries: [Entry(user: true, text: "synthetic")])
+        origin.workingDirectory = ChatDirectory.local(a)
         app.desk.chats = [origin]
         app.pending = origin.id
         func makePlan() -> WorkChain {

@@ -596,7 +596,10 @@ enum EditChecks {
         precondition(app.privateChatReferences(question, mainChat: true)?.map(\.id) == [task.id])
         precondition(app.privateChatReferences(ref + " 和 #P999", mainChat: true) == nil)
         precondition(app.privateChatReferences(question, mainChat: false) == nil)
-        app.chatID = UUID()
+        // A deleted or unknown chat cannot own queued work.
+        let pendingChat = ChatLog()
+        app.desk.chats.append(pendingChat)
+        app.chatID = pendingChat.id
         app.pending = app.chatID
         app.draft = question
         precondition(app.enqueueHome(mainChat: true) && app.upNext.first?.mainChat == true)
@@ -668,8 +671,8 @@ enum EditChecks {
         guard WorkBridge.resolve("codex")?.hasSuffix("/mock-assistant") == true else { throw WorkIssue.launch }
         app.chatInput.agent = .codex
         app.chatInput.options = .standard(.codex)
-        app.chatInput.folder = base
         app.openChat()
+        precondition(app.selectChatDirectory(base))
         var existing: UUID?
         for (index, query) in ["今天有哪些需要跟进的事？", "还有哪些事项没有完成？", "请查看私密任务 " + ref].enumerated() {
             precondition(app.chosen.isEmpty && app.chatID == existing)
@@ -735,7 +738,10 @@ enum EditChecks {
         precondition(app.pending == nil && app.draft == question && app.desk.chats.isEmpty)
         app.sendToOddot(item)
         precondition(app.chatAttachments(in: library.records).map(\.id) == [secret.id])
-        app.chatID = UUID()
+        // A deleted or unknown chat cannot own queued work.
+        let pendingChat = ChatLog()
+        app.desk.chats.append(pendingChat)
+        app.chatID = pendingChat.id
         app.pending = app.chatID
         app.chosen = [finished.id]
         precondition(!app.enqueueHome() && app.draft == question)

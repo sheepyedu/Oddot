@@ -112,6 +112,8 @@ struct Entry: Codable, Identifiable {
     var peer: WorkPeerStamp?
     var voice: Bool? = nil
     var interrupted: Bool? = nil
+    // Per-turn origin, never derived from the currently selected conversation.
+    var workingDirectory: ChatDirectory? = nil
 }
 struct ChatLog: Codable, Identifiable {
     var id = UUID()
@@ -130,6 +132,7 @@ struct ChatLog: Codable, Identifiable {
     var customTitle: String?
     var pinnedAt: Date?
     var archivedAt: Date?
+    var workingDirectory: ChatDirectory? = nil
     var title: String {
         customTitle ?? String((entries.first?.text ?? "").prefix(54)).replacingOccurrences(of: "\n", with: " ")
     }
@@ -463,9 +466,12 @@ struct PersonalDesk: Codable {
     lazy var planner = TodoPlanner(home:home)
     @Published var attachmentReview: ChatAttachmentReview?
     private let inputSession: WorkSession
-    // The home workspace is assigned once at initialization and never follows
-    // Work tab changes. Rendering a link must not subscribe to editor keystrokes.
-    var transcriptFolder: URL? { inputSession.folder }
+    // The shared input session is a presentation of the active composer only.
+    var landingDirectory: ChatDirectory?
+    var liveTranscriptFolder: URL? {
+        if let run = visibleRun { return run.directory.resolve() }
+        return directoryForChat(chatID)
+    }
     var chatInput: WorkSession {
         _ = sidebarState.editorRevision
         return inputSession
@@ -478,6 +484,7 @@ struct PersonalDesk: Codable {
         let files: [URL]
         let memories: [UUID]
         let provider: WorkAgent
+        let directory: ChatDirectory?
     }
     private(set) var inputDrafts: [UUID: PendingInput] {
         get { sidebarState.parked }
@@ -530,6 +537,8 @@ struct PersonalDesk: Codable {
                 choice = newValue.flatMap { parkedModelChoices.removeValue(forKey: $0) }
                 chatChanging.send(newValue)
                 sidebarState.chatID = newValue
+                landingDirectory = nil
+                refreshChatDirectory()
             }
             chatInput.bindConfiguration(activeChat?.homeConfiguration, preserving: choice)
         }
@@ -561,7 +570,12 @@ struct PersonalDesk: Codable {
         var goal: WorkGoal?
         var team: WorkJournal?
         var waiting: Date?
-        init(chat: UUID, request: UUID) { self.chat = chat; self.request = request }
+        let directory: ChatDirectory
+        init(chat: UUID, request: UUID, directory: ChatDirectory) {
+            self.chat = chat
+            self.request = request
+            self.directory = directory
+        }
     }
     @Published private var homeRuns: [UUID: HomeRun] = [:]
     @Published var voicePending: UUID?
@@ -695,6 +709,7 @@ struct PersonalDesk: Codable {
         return session
     }
     private func guideRouteValid(_ run: HomeRun) -> Bool {
+        guard let url = run.directory.resolve(), directoryForChat(run.chat) == url else { return false }
         if OddotEdition.isDeepSeek {
             guard let digest = run.routeDigest,
                   digest == DeepSeekHarness.interactiveConfig?.routeDigest,
@@ -727,6 +742,7 @@ struct PersonalDesk: Codable {
         let model: WorkOptions
         let provider: WorkAgent
         let directory: URL?
+        var binding: ChatDirectory?
         let text: String
         let files: [URL]
         let memories: [UUID]
@@ -740,7 +756,9 @@ struct PersonalDesk: Codable {
     private var pausedChats = Set<UUID>()
     var upNext: [FollowUp] { followUps.filter { $0.chat == chatID } }
     private func sameContext(_ card: FollowUp, steering: Bool = false) -> Bool {
-        guard chatID == card.chat, effectiveHomeAccess == card.access, chatInput.folder == card.directory else { return false }
+        guard chatID == card.chat, effectiveHomeAccess == card.access,
+              let folder = card.binding?.resolve(), folder == card.directory,
+              directoryForChat(card.chat) == folder, chatInput.folder == folder else { return false }
         if OddotEdition.isDeepSeek { return card.route?.stillSelected == true && homeProviderReady }
         return chatInput.agent == card.provider && (!steering || (guideDriver?.options ?? chatInput.options) == card.model)
     }
@@ -779,6 +797,11 @@ struct PersonalDesk: Codable {
         guard !interactiveAttachments || attachmentReview == nil else { return false }
         let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canQueue, let chatID, !body.isEmpty || !chatInput.files.isEmpty else { return false }
+        // A local chooser command is never a message to a running model.
+        if ChatCommand.parts(body)?.0 == "folder" {
+            flash(t("请等待当前回复结束后切换目录。", "Wait for this reply to finish before changing the folder."))
+            return false
+        }
         guard !handleHomeProviderCommand(body) else { return false }
         let route = DeepSeekHarness.interactiveConfig
         if OddotEdition.isDeepSeek {
@@ -788,8 +811,10 @@ struct PersonalDesk: Codable {
         guard attachmentBatch(agent: OddotEdition.isDeepSeek ? .claude : chatInput.agent, selection: chatInput.composerOptions,
                               access: effectiveHomeAccess, promptBytes: body.utf8.count, interactive: interactiveAttachments,
                               queued: true, includeRejected: mainChat, prepared: prepared) != nil else { return false }
+        guard let binding = chatDirectoryBinding(chatID), let url = binding.resolve(),
+              url == chatInput.folder else { showDirectoryError(); return false }
         followUps.append(FollowUp(chat:chatID, access:effectiveHomeAccess, model:chatInput.composerOptions,
-                                  provider:chatInput.agent, directory:chatInput.folder, text:body,
+                                  provider:chatInput.agent, directory:url, binding:binding, text:body,
                                   files:chatInput.files, memories:chosen, route:mainChat ? route?.frozenForHomeTurn() : route, mainChat:mainChat))
         chatInput.files = []
         chosen = []
@@ -803,7 +828,8 @@ struct PersonalDesk: Codable {
               let config = source.homeConfiguration, let agent = config.agent,
               agent == client.provider, client.access == effectiveHomeAccess else { return }
         var card = FollowUp(chat: chat, access: client.access, model: config.options, provider: agent,
-                            directory: client.directory, text: text, files: [], memories: [], route: client.deepSeek)
+                            directory: client.directory, binding: client.workingDirectory ?? chatDirectoryBinding(chat),
+                            text: text, files: [], memories: [], route: client.deepSeek)
         card.uncertain = uncertain
         followUps.append(card)
     }
@@ -811,6 +837,9 @@ struct PersonalDesk: Codable {
         guard let i = followUps.firstIndex(where: { $0.id == card.id }), !followUps[i].guiding else { return }
         if edit {
             guard chatID == card.chat, draft.isEmpty, chosen.isEmpty, chatInput.files.isEmpty else { return }
+            if let binding = card.binding, binding != chatDirectoryBinding(chatID) {
+                guard selectChatDirectory(binding) else { return }
+            }
             draft = card.text
             chosen = card.memories
             chatInput.files = card.files
@@ -866,7 +895,7 @@ struct PersonalDesk: Codable {
                     self.followUps.remove(at:index)
                     if let t = self.desk.chats.firstIndex(where: { $0.id == item.chat }) {
                         self.desk.chats[t].entries.append(Entry(user:true,text:item.text,scope:item.access.rawValue,
-                                                              provider:item.route == nil ? item.provider.rawValue : "deepseek",model:item.route?.model ?? item.model.model,providerDestination:item.route?.destination,guidance:true))
+                                                              provider:item.route == nil ? item.provider.rawValue : "deepseek",model:item.route?.model ?? item.model.model,providerDestination:item.route?.destination,guidance:true, workingDirectory:item.binding))
                     }
 
                 } else {
@@ -932,7 +961,8 @@ struct PersonalDesk: Codable {
         home =
             dataFolder
             ?? OddotEdition.appSupportURL.appendingPathComponent("desktop", isDirectory: true)
-        chatInput.folder = home.deletingLastPathComponent().appendingPathComponent("Workspace", isDirectory: true)
+        inputSession.homeDirectoryOwner = self
+        refreshChatDirectory()
         if OddotEdition.isDeepSeek {
             NotificationCenter.default.publisher(for: DeepSeekProviderStore.changed)
                 .sink { [weak self] _ in
@@ -1032,7 +1062,10 @@ struct PersonalDesk: Codable {
     var hasParkedLandingDraft: Bool { parkedDraft != nil }
     func parkLandingDraft() {
         guard chatID == nil, !draft.isEmpty || !chatInput.files.isEmpty || !chosen.isEmpty else {return}
-        parkedDraft = PendingInput(text:draft,files:chatInput.files,memories:chosen,provider:chatInput.agent)
+        parkedDraft = PendingInput(text:draft,files:chatInput.files,memories:chosen,provider:chatInput.agent,
+                                   directory: landingDirectory)
+        landingDirectory = nil
+        refreshChatDirectory()
         chatInput.files=[]
         draft=""
         chosen=[]
@@ -1066,7 +1099,8 @@ struct PersonalDesk: Codable {
         let item=chat.entries[index]
         let destination = UUID()
         let prefix = forkEntries(Array(chat.entries.prefix(index + (item.user ? 0 : 1))), from: chat.id, to: destination)
-        let fork=ChatLog(id:destination,entries:prefix,configuration:chat.homeConfiguration,customTitle:t("分支 · ","Fork · ")+String(chat.title.prefix(39)))
+        let fork=ChatLog(id:destination,entries:prefix,configuration:chat.homeConfiguration,customTitle:t("分支 · ","Fork · ")+String(chat.title.prefix(39)),
+                         workingDirectory:item.workingDirectory ?? .workspace(defaultChatDirectory))
         desk.chats.insert(fork,at:0)
         openChat(fork.id)
         if item.user {draft=item.text}
@@ -1078,10 +1112,12 @@ struct PersonalDesk: Codable {
         if let old = chatID {
             if !draft.isEmpty || !chosen.isEmpty || !chatInput.files.isEmpty || inputDrafts[old] != nil {
                 inputDrafts[old] = draft.isEmpty && chosen.isEmpty && chatInput.files.isEmpty
-                    ? nil : PendingInput(text: draft, files: chatInput.files, memories: chosen, provider: chatInput.agent)
+                    ? nil : PendingInput(text: draft, files: chatInput.files, memories: chosen, provider: chatInput.agent,
+                                         directory: chatDirectoryBinding(old))
             }
             if !chatInput.files.isEmpty { chatInput.files = [] }
         } else {
+            if id != nil { parkLandingDraft() }
             chatInput.removeFiles()
         }
         let restore = id.flatMap { inputDrafts[$0] == nil ? nil : inputDrafts.removeValue(forKey: $0) } ?? (id==nil && restoring ? parkedDraft:nil)
@@ -1089,6 +1125,15 @@ struct PersonalDesk: Codable {
         if id == nil || chatInput.address != id { chatInput.address = id ?? UUID() }
         if chatInput.error != nil { chatInput.error = nil }
         chatID = id
+        if id == nil {
+            landingDirectory = restore?.directory
+        } else if let id, let binding = restore?.directory, let index = desk.chats.firstIndex(where: { $0.id == id }),
+                  let current = desk.chats[index].workingDirectory, current != binding {
+            // A draft was written under this exact identity. A later refresh
+            // (for example a phone turn) cannot move it to a different folder.
+            desk.chats[index].workingDirectory = binding
+        }
+        refreshChatDirectory()
         let expand = id == nil && (restore != nil || firstRunning)
         if composing != expand { composing = expand }
         if draft != (restore?.text ?? "") { draft = restore?.text ?? "" }
@@ -1101,7 +1146,7 @@ struct PersonalDesk: Codable {
         if section != .oddot { section = .oddot }
     }
     func ask(_ prompt: String, memoryID: UUID? = nil) {
-        openChat()
+        openChat(restoring: false)
         composing = true
         draft = prompt
         if let memoryID { chosen = [memoryID] }
@@ -1111,7 +1156,7 @@ struct PersonalDesk: Codable {
     /// park their own drafts through openChat, so the new request has no unrelated history.
     func openTopicChat(_ row: MemoryRecord) {
         guard !row.isFrozen, row.category == .projects || row.category == .tasks else { return }
-        if chatID != nil { openChat() }
+        if chatID != nil { openChat(restoring: false) }
         section = .oddot
         mode = .chat
         composing = true
@@ -1351,12 +1396,28 @@ struct PersonalDesk: Codable {
         let request = UUID()
         let access:HomeAccess = singleAction ? .selected : effectiveHomeAccess
         let liveLibrary = assistantLibrary
+        guard let selectionRoot = chatDirectoryBinding(chatID) else { showDirectoryError(); return }
+        let binding: ChatDirectory
+        if access == .full {
+            guard let ready = selectionRoot.prepared(defaultRoot: defaultChatDirectory),
+                  ready.url.standardizedFileURL.path == chatInput.folder?.standardizedFileURL.path else {
+                refreshChatDirectory()
+                showDirectoryError()
+                return
+            }
+            binding = ready
+        } else {
+            // Restricted clients run in a disposable directory. Do not redirect
+            // their next full-access turn if the original project is unavailable.
+            binding = selectionRoot
+        }
         let channel =
             access == .full && liveLibrary != nil
             ? AssistantChannel(root: home.deletingLastPathComponent(), id: request) : nil
         var client = HomeChat(
             access: access, sources: hub.items.filter { $0.dreamEnabled && !$0.issue }.map(\.id),
-            directory: chatInput.folder ?? projectRoot, deepSeek: selected)
+            directory: binding.url, deepSeek: selected)
+        client.workingDirectory = binding
         client.provider = agent
         client.settings = selection
         client.useEnvironment =
@@ -1456,10 +1517,11 @@ struct PersonalDesk: Codable {
         }
         let effectiveProvider = client.executedProvider
         let effectiveModel = client.executedModel ?? selection.model
+        thread.workingDirectory = binding
         let question = Entry(
             id: prepared?.id ?? UUID(), user: true, text: text, contextCount: attached.count, scope: access.rawValue, provider: effectiveProvider,
             model: effectiveModel, providerDestination: selected?.destination,
-            attachments: batch.accepted.map(\.label))
+            attachments: batch.accepted.map(\.label), workingDirectory: binding)
         do { if prepared?.staged != true { try attachmentStore(for: id).save(batch, for: question.id) } }
         catch {
             chatInput.error = t("无法在本机保存附件引用，草稿已保留。请检查磁盘空间和权限。",
@@ -1475,7 +1537,7 @@ struct PersonalDesk: Codable {
             thread.configuration = ConversationConfiguration(agent, selection)
         }
         thread.entries.append(question)
-        let run = HomeRun(chat: id, request: request)
+        let run = HomeRun(chat: id, request: request, directory: binding)
         desk.chats = [thread] + desk.chats.filter { $0.id != id }
         chatID = id
         homeRuns[id] = run
@@ -1533,7 +1595,8 @@ struct PersonalDesk: Codable {
                             user: false, text: answer.text, scope: access.rawValue, tools: tools,
                             provider: next.executedProvider, model: next.executedModel,
                             providerDestination: next.deepSeek?.destination, activity: answer.activity,
-                            workReceipts:receiptsSeen.isEmpty ? nil : receiptsSeen, team:answer.team,goal:answer.goal,scheduleReceipts:answer.schedules))
+                            workReceipts:receiptsSeen.isEmpty ? nil : receiptsSeen, team:answer.team,goal:answer.goal,scheduleReceipts:answer.schedules,
+                            workingDirectory:run.directory))
                     if !storageProblem {for ticket in receiptsSeen {WorkHandoff.remove(ticket,home)}}
                     guard let plan, plan.hasWork else { success = true; return }
                     run.tool = .workStatus
@@ -1552,7 +1615,7 @@ struct PersonalDesk: Codable {
                             "Work requires authorization or the provider declined the request. Further dispatches stopped. See Work for details."
                         )
                         desk.chats[originIndex].entries.append(
-                            Entry(user: false, text: note, scope: access.rawValue, tools: tools))
+                            Entry(user: false, text: note, scope: access.rawValue, tools: tools, workingDirectory:run.directory))
                         return
                     }
                     next.channelID = UUID()
@@ -1575,7 +1638,7 @@ struct PersonalDesk: Codable {
                                 user: false,
                                 text: t(
                                     "Work 权限已变化，后续派发已停止。", "Work permissions changed. Further dispatches stopped."),
-                                scope: access.rawValue, tools: tools))
+                                scope: access.rawValue, tools: tools, workingDirectory:run.directory))
                     }
                 } else {
                     if let i = desk.chats.firstIndex(where: { $0.id == id }),

@@ -498,6 +498,9 @@ struct Conversation: View {
                         input.chooseFiles(false)
                     }
                     Button(app.t("添加文件夹…", "Add folder…"), systemImage: "folder") { input.chooseFiles(true) }
+                    Button(app.t("选择工作目录…", "Choose working folder…"), systemImage: "folder.badge.gearshape") {
+                        input.chooseFolder(app.t("选择目录", "Choose folder"), editor: $app.draft)
+                    }.disabled(app.currentChatBusy || input.pendingTransfers > 0 || app.voice.active)
                     Button(app.t("命令与工具", "Commands and tools"), systemImage: "command") {
                         if app.draft.isEmpty {
                             app.draft = "/"
@@ -603,6 +606,10 @@ struct Conversation: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !routing && !app.upNext.isEmpty { HomeQueue() }
+            if !routing, let binding = app.chatDirectoryBinding(app.chatID),
+               binding.url.path != app.defaultChatDirectory.path || input.folder == nil {
+                HomeDirectoryBar(binding: binding)
+            }
             tokens
             if let error = input.error {
                 HStack {
@@ -664,6 +671,10 @@ struct Conversation: View {
         if app.handleHomeProviderCommand(app.draft) { return }
         let raw = app.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if busy {
+            if ChatCommand.parts(raw)?.0 == "folder" {
+                app.flash(app.t("请等待当前回复结束后切换目录。", "Wait for this reply to finish before changing the folder."))
+                return
+            }
             if let (name, _) = ChatCommand.parts(raw), ["model", "speed", "effort"].contains(name),
                input.presentCommand(name) {
                 app.draft = ""
@@ -686,7 +697,7 @@ struct Conversation: View {
                 app.draft=rest.isEmpty ? "/goal ":raw
                 if rest.isEmpty {input.requestFocus();return}
             case "new", "clear":
-                app.openChat()
+                app.openChat(restoring: false)
                 app.composing = true
                 return
             case "fork", "side", "btw":
@@ -697,9 +708,11 @@ struct Conversation: View {
                 }
                 let destination = UUID()
                 let entries = app.activeChat.map { app.forkEntries($0.entries, from: $0.id, to: destination) } ?? []
-                let fork = ChatLog(id: destination, entries: entries, configuration: app.activeChat?.boundConfiguration)
+                let fork = ChatLog(id: destination, entries: entries, configuration: app.activeChat?.boundConfiguration,
+                                   workingDirectory: app.chatDirectoryBinding(app.chatID))
                 if !fork.entries.isEmpty {
                     app.desk.chats.insert(fork, at: 0)
+                    input.address = fork.id
                     app.chatID = fork.id
                 }
                 if rest.isEmpty {
@@ -850,7 +863,8 @@ private struct HomeTranscript: View {
                         }
                     }
                     HomeReceiptTail(chat:chat).id("end")
-                }.padding(14).environment(\.chatMediaRoot,app.transcriptFolder)
+                }.padding(14).environment(\.chatMediaRoot,app.liveTranscriptFolder)
+                    .environment(\.chatRootIdentity, app.chatDirectoryBinding(chat))
             }
                 .onScrollGeometryChange(for: CGSize.self) { g in
                     .init(width:g.contentSize.height, height:g.containerSize.height)
@@ -922,6 +936,12 @@ struct ChatEntryView: View {
     @EnvironmentObject var app: OddotStore
     @EnvironmentObject var memory: MemoryStore
     var body: some View {
+        let folder = app.transcriptFolder(for: item)
+        return content(folder: folder)
+            .environment(\.chatMediaRoot, folder)
+            .environment(\.chatRootIdentity, item.workingDirectory)
+    }
+    private func content(folder: URL?) -> some View {
         VStack(alignment: item.user ? .trailing : .leading, spacing: 7) {
             if let peer = item.peer {
                 Label(peer.provider.title + " · " + peer.title,systemImage:"person.2")
@@ -954,8 +974,7 @@ struct ChatEntryView: View {
                 WorkReply(source: item.text, english: app.english).equatable().id(item.id)
                     .environment(\.transcriptTurn, .message(item.id))
                     .environment(\.transcriptQuote,quote)
-                    .environment(\.chatMediaRoot,app.transcriptFolder)
-                if let folder=app.transcriptFolder, item.text.contains("](") || item.text.contains("`") || item.text.contains("/") {
+                if let folder, item.text.contains("](") || item.text.contains("`") || item.text.contains("/") {
                     TranscriptFiles(source:item.text,root:folder,english:app.english)
                 }
             }
@@ -967,6 +986,7 @@ struct ChatEntryView: View {
                     Label(issue.message(app.english),systemImage:"exclamationmark.circle")
                         .fixedSize(horizontal:false,vertical:true)
                     Button(app.t("重新编辑", "Edit again")) {
+                        guard app.restoreEntryDirectory(item) else { return }
                         app.draft = app.draft.isEmpty ? item.text : app.draft + "\n" + item.text
                         app.composing = true
                         app.chatInput.requestFocus()
@@ -1172,3 +1192,32 @@ private struct HomeAccessPicker: View {
 }
 
 /// Neutral shortcuts, independent of the system control tint.
+
+/// Keep an explicit project visible next to the draft even when the last
+/// component is identical to another project's name.
+private struct HomeDirectoryBar: View {
+    @EnvironmentObject var app: OddotStore
+    let binding: ChatDirectory
+    var body: some View {
+        let unavailable = binding.resolve() == nil
+        HStack(spacing: 7) {
+            Button {
+                app.chatInput.chooseFolder(app.t("选择目录", "Choose folder"), editor: $app.draft)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: unavailable ? "exclamationmark.triangle" : "folder")
+                    Text(verbatim: unavailable
+                         ? app.t("目录不可用，请重新选择", "Folder unavailable. Choose again.")
+                         : (binding.url.path as NSString).abbreviatingWithTildeInPath)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }.help(binding.url.path).accessibilityIdentifier("chat.workingFolder")
+            Button(app.t("使用默认目录", "Use default folder")) {
+                _ = app.selectChatDirectory(.workspace(app.defaultChatDirectory))
+            }.foregroundStyle(app.accent).fixedSize()
+        }
+        .font(.caption).buttonStyle(.plain).foregroundStyle(unavailable ? Aizuri.warning : Aizuri.secondary)
+        .padding(.horizontal, 6).padding(.trailing, 28)
+        .disabled(app.currentChatBusy || app.chatInput.pendingTransfers > 0 || app.voice.active)
+    }
+}

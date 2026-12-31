@@ -39,7 +39,7 @@ struct DesktopRecord: Sendable {
     let provider:WorkAgent
     let native:String
     let title:String
-    let folder:URL
+    var folder:URL
     let updated:Date
     var claudeID:String?
     var managedID:String {
@@ -93,6 +93,10 @@ enum DesktopCatalog {
         if let tail=text.range(of:#"(^|\n)ODT-[0-9A-Fa-f-]{36}\s*$"#,options:.regularExpression) {text.removeSubrange(tail)}
         return text.trimmingCharacters(in:.whitespacesAndNewlines)
     }
+    static func workingFolder(_ path:String) -> URL? {
+        guard path.hasPrefix("/"), !path.utf8.contains(0) else{return nil}
+        return URL(fileURLWithPath:path,isDirectory:true)
+    }
     static func list(_ agent:WorkAgent) async throws -> [DesktopRecord] {
         if agent == .claude { return await Task.detached(priority:.utility){claudeRecords()}.value }
         // ACP lists archived cards as well. The desktop app marks the header
@@ -121,12 +125,13 @@ enum DesktopCatalog {
                     let origin=item["originator"] as? String ?? ""
                     guard origin.isEmpty || ["Codex Desktop","oddot_mac"].contains(origin) else {continue}
                 }
-                let path=item["cwd"] as? String ?? ""
+                // A missing native cwd is not a request to run in the user's home.
+                guard let path=item["cwd"] as? String,let folder=workingFolder(path) else{continue}
                 let title=(item[codex ? "name":"title"] as? String) ?? (item["preview"] as? String ?? "")
                 let fallback = agent == .dsh ? (path as NSString).lastPathComponent + " · " + String(id.prefix(8)) : agent.title
                 let changed = dshFiles[id].flatMap {try? $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate}
                 rows.append(.init(provider:agent,native:id,title:name(title,fallback:fallback),
-                        folder:path.hasPrefix("/") ? URL(fileURLWithPath:path,isDirectory:true):WorkBridge.home,
+                        folder:folder,
                         updated:date(item["updatedAt"]) ?? changed ?? .distantPast))
             }
             guard let next=data["nextCursor"] as? String,!next.isEmpty,seen.insert(next).inserted,seen.count<20 else{break}
@@ -222,9 +227,9 @@ enum DesktopCatalog {
                           let data=try? LocalConnector.read(file,max:16_777_216),let item=WorkBridge.dict(data),
                           item["sessionId"] as? String==id,item["isArchived"] as? Bool != true,
                           seen.insert(id).inserted else{continue}
-                    let cwd=item["cwd"] as? String ?? ""
+                    guard let cwd=item["cwd"] as? String,let folder=workingFolder(cwd) else{continue}
                     rows.append(.init(provider:.claude,native:id,title:name(item["title"] as? String ?? "",fallback:"Claude Code"),
-                        folder:cwd.hasPrefix("/") ? URL(fileURLWithPath:cwd):home,
+                        folder:folder,
                         updated:date(item["lastActivityAt"]) ?? date(item["createdAt"]) ?? .distantPast,
                         claudeID:item["cliSessionId"] as? String))
                 }

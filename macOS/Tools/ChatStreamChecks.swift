@@ -92,7 +92,7 @@ import SwiftUI
         WorkDiscovery.shared.adopt(login, .codex)
         app.account = login
         app.homeAccess = .selected
-        app.chatInput.folder = folder
+        precondition(app.selectChatDirectory(folder))
         let work = WorkSession.shared
         work.update(agent: .codex, directory: folder)
         work.access = .restricted

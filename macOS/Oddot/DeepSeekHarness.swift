@@ -278,7 +278,12 @@ enum DeepSeekHarness {
                 lock.unlock()
                 throw abortError
             }
-            do { try process.run() } catch {
+            do {
+                if let pinned = driver?.workingDirectory, pinned.resolve()?.path != directory.path {
+                    throw WorkIssue.launch
+                }
+                try process.run()
+            } catch {
                 lock.unlock()
                 throw WorkIssue.launch
             }
