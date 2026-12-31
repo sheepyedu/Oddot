@@ -213,6 +213,11 @@ struct HomeChat: Sendable {
                 "-c", "mcp_servers.\(OddotEdition.mcpMemoryServerName).required=true",
             ]
         }
+        if canReadPrivateTasks {
+            // Non-interactive Codex cannot present a tool approval sheet. The
+            // live Home channel still verifies the grant and each source.
+            args += ["-c", "mcp_servers.\(OddotEdition.mcpMemoryServerName).tools.\(HomeConnectorSync.name).approval_mode=\"approve\""]
+        }
         if memoryOnly && access == .full {
             // The read-only CLI cannot answer approval prompts. Only the local
             // memory mutations in this one turn have app-side write authority.

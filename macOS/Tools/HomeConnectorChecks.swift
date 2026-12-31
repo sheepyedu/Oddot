@@ -44,6 +44,8 @@ import Foundation
         }
         var main = HomeChat(access:.full,sources:[],directory:root)
         main.channelID = channel.id; main.fixture = root; main.mainChat = true
+        let approval = "mcp_servers.\(OddotEdition.mcpMemoryServerName).tools.\(key).approval_mode=\"approve\""
+        try check(try main.arguments().contains(approval),"noninteractive Home approval")
         let host = try ChatHost(main)
         let list = host.tools!.definitions
         let names = list.compactMap { $0["name"] as? String }
@@ -57,6 +59,7 @@ import Foundation
         for level in [HomeAccess.selected,.memory,.full] {
             var outside = HomeChat(access:level,sources:[],directory:root)
             outside.fixture=root; outside.channelID=channel.id
+            try check(try !outside.arguments().contains(approval),"outside Home approval")
             let regular = try ChatHost(outside)
             let other = regular.tools?.definitions.compactMap {$0["name"] as? String} ?? []
             try check(!other.contains(key),"non-main exposure")
