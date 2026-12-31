@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/sheepyedu/Oddot-connectors",
-  "commit": "b27b96d8c0307a8a4d03da8aca6d548d37dc24bf",
+  "commit": "b22868ae63cd958232712f65836c76f416edc849",
   "files": {
     "connectors/oddot_connectors/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "connectors/oddot_connectors/accounts.py": "d78aa936fdfc10c00169828b64e8d69f95d89bd8b16d9bdb62792f3e0ef18694",
@@ -98,7 +98,7 @@
     "connectors/oddot_connectors/oddot/illustrations/zoom.png": "83e8f1e70d07e55145e4f1a3144ca22ffce7e08e7c7e3c53e674ea83f7b9ef54",
     "connectors/oddot_connectors/oddot/migration.py": "0d2f1245dc9baa871e3e96fad11e2e60dc2759558200a713669c1c01766fe9b7",
     "connectors/oddot_connectors/oddot/onboarding.py": "592aa5b900cc979ab26d9b54b428545bbaf346b5679c081f2b5ec9aaac6f80d5",
-    "connectors/oddot_connectors/oddot/pack.py": "656c75728ef1779636ec034e8dec59b2bbe3bf0348794d01e83d08db33214666",
+    "connectors/oddot_connectors/oddot/pack.py": "2ebeeeadbd4c4ae8d65392cda73166ab52c1175b8b3848849e173602fd21e886",
     "connectors/oddot_connectors/oddot/portable.py": "a00308dc89683c0c693ba3634fc0e8a8b7790b7757deb3873ecccee286a5aa68",
     "connectors/oddot_connectors/oddot/reader.py": "223f5cfdd5b5b3d0d13ef457ceb38ce2732f07d850f305e8723266733262f958",
     "connectors/oddot_connectors/oddot/service.py": "a594986a385f19dfbd800605979e31380b206af6be785ac9d99f622fa61483f3",
