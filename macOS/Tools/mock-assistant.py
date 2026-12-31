@@ -455,7 +455,9 @@ def work_rpc(calls, only=None):
         assert "read-only" in args and "features.shell_tool=false" in args
         assert 'web_search="disabled"' in args and "--work-callback" in server
     else:
-        assert not approvals
+        main = "--home-private-tasks" in server
+        assert ("connector_sync" in {tool["name"] for tool in items[0]["tools"]}) == main
+        assert approvals == (['mcp_servers.oddot_memory.tools.connector_sync.approval_mode="approve"'] if main else [])
         assert "danger-full-access" in args and "--work-callback" not in server
     for name,_ in calls:
         emit("item.completed",item=dict(type="mcp_tool_call",tool=name,status="completed"))

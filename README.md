@@ -287,6 +287,8 @@ New Swift files and connector tests under `connectors/tests/test_*.py` are disco
 
 After preparing the Python dependencies above, run `./check` at the repository root. It runs the Python and Swift suites by default. Combine suites as needed, or run `./check all` for [all four check groups](.github/workflows/checks.yml).
 
+Run `bash macOS/Tools/check-core.sh` to compile once per edition for the connector, correction and legacy data checks, including three time zones. The default run also covers Dreaming 2.0 and recovery on Codex. Each suite uses a separate process and disposable directory. For the three shared suites only, run `ONLY_EDITION=CODEX bash macOS/Tools/check-core.sh focused` (or set `DEEPSEEK`). Individual scripts remain available. Both clients exercise the same source states from `ci/connector-cases.json` against their respective account, timeline and permission implementations.
+
 | Command | Coverage |
 | :--- | :--- |
 | `./check python` | Connectors, write retries, setup guides, remote protocol and mobile relay. |
