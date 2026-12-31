@@ -134,7 +134,7 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
         guard !rows.isEmpty else { throw URLError(.cannotLoadFromNetwork) }
         return rows
     }
-    static let registry = URL(string: "https://raw.githubusercontent.com/sheepyedu/Oddot-connectors/main/catalog/0.11/")!
+    static let registry = URL(string: "https://raw.githubusercontent.com/sheepyedu/Oddot-connectors/main/catalog/0.11-7/")!
     static func request(_ path:String, market: ConnectorMarket = .oddot, post:Data?=nil,directSubmission:Bool=false) async throws->Data {
         let url = try market.endpoint(path, submitting: post != nil)
         let retry = post == nil && (UserDefaults.standard.object(forKey:retryKey) as? Bool ?? retryDefault)
