@@ -31,7 +31,7 @@ struct TaskProjectLabel: View {
                     Label(parent.title, systemImage: "folder.fill").lineLimit(1).truncationMode(.middle)
                 }.buttonStyle(.plain).foregroundStyle(parent.topicInk).help(parent.title)
             } else if needsReview {
-                Label(app.t("归属待确认", "Project to confirm"), systemImage: "folder.badge.questionmark")
+                Label(app.t("归属待确认", "Project to confirm"), systemImage: "questionmark.circle")
                     .foregroundStyle(Aizuri.warning).lineLimit(1)
             } else {
                 Label(app.t("独立任务", "Standalone"), systemImage: "square.dashed").lineLimit(1).foregroundStyle(
@@ -67,8 +67,9 @@ struct TaskProjectPicker: View {
             Label(app.t("独立任务", "Standalone task"), systemImage: "square.dashed").tag(TaskMembership.independent)
             if !projects.isEmpty { Divider() }
             ForEach(projects) { row in
+                let detail = row.isPrivate ? app.t("私密", "Private") : String(row.previewText.prefix(30))
                 let suffix = (names[row.title]?.count ?? 0) > 1
-                    ? " · " + String(row.previewText.prefix(30)) + " · " + String(row.id.uuidString.prefix(8)) : ""
+                    ? " · " + detail + " · " + String(row.id.uuidString.prefix(8)) : ""
                 Label(row.title + suffix, systemImage: row.projectSymbol).tag(TaskMembership.project(row.id))
             }
         }.accessibilityIdentifier("task.project")

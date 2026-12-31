@@ -1226,11 +1226,15 @@ extension DreamPass {
                 !row.isFrozen && owned[row.id].map { $0 == AssistantEdits.revision(row) } == true
             }
             let byName = Dictionary(grouping: candidates, by: \.title)
+            let newTodoIDs = Set(entry.newTodoIDs ?? [])
+            let todoNames = Set(todos.values.map(\.text)).union(app.desk.todos.lazy.filter {
+                newTodoIDs.contains($0.id)
+            }.map(\.text))
             for pair in relations where pair.count == 2 && pair[0] != pair[1] {
                 guard let a = byName[pair[0]], let b = byName[pair[1]], a.count == 1, b.count == 1,
                     // Project membership must wait until native reminders have TaskPairs.
-                    !(a[0].category == .projects && b[0].category == .tasks),
-                    !(a[0].category == .tasks && b[0].category == .projects),
+                    !(a[0].category == .projects && (b[0].category == .tasks || todoNames.contains(pair[1]))),
+                    !(b[0].category == .projects && (a[0].category == .tasks || todoNames.contains(pair[0]))),
                     let row = live(a[0].id), !row.links.contains(b[0].id), !b[0].links.contains(row.id)
                 else { continue }
                 let args: Object = [
@@ -1398,8 +1402,10 @@ extension DreamPass {
                   discovery?.plan?.protected.contains(FirstBatchReceipt.key(task)) != true
             else { continue }
             if let prior = original[task], prior.dreamManaged != true { continue }
-            if let id = graph.byTask[task], protectedIDs.contains(id) || priorTodos[id].map({ $0.dreamManaged != true }) == true {
-                continue
+            if let id = graph.byTask[task], !newTodos.contains(id) {
+                // This reminder might be outside the time window, held locally,
+                // or manually changed even though its task card still looks automatic.
+                guard !protectedIDs.contains(id), priorTodos[id]?.dreamManaged == true else { continue }
             }
             guard !uncertain.contains(task), claims[task]?.count == 1, let project = claims[task]?.first else {
                 rows[index].needsProjectReview = true

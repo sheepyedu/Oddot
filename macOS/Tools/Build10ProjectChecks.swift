@@ -17,7 +17,7 @@ import Foundation
         let library = MemoryStore(folder: folder)
         let now = Date()
         let event = DreamEvidence(ref: String(repeating: "a", count: 24), source: "notes", date: now,
-                                  title: "交付纪要", text: "北辰交付：寄送样机。南站改造：确认预算。", mine: true)
+                                  title: "交付纪要", text: "北辰交付：寄送样机。南站改造：确认预算、等原文佐证。", mine: true)
         let other = DreamEvidence(ref: String(repeating: "b", count: 24), source: "notes", date: now,
                                   title: "另一次会议", text: "拟议中的纪念品。", mine: true)
         func pass() throws -> DreamPass {
@@ -153,6 +153,21 @@ import Foundation
                 throw Failure.check("Home invalid project accepted")
             } catch AssistantEdits.Failure.badLink {}
             try expect(app.desk.todos == before, "rejected requests leave no reminders")
+        }
+        let conflict = try pass()
+        let unlinked = try install(conflict, ["edits": [
+            edit("todo_create", ["text": "两个归属候选", "projectID": try key(conflict, second.id)]),
+            edit("todo_create", ["text": unrelated.title])
+        ], "relations": [[site.title, "两个归属候选"], [unrelated.title, second.title]]])
+        try expect(try unlinked.linked == 0 && row("两个归属候选").needsProjectReview == true &&
+                   library.records.first(where: { $0.id == unrelated.id })?.links.isEmpty == true,
+                   "conflicting claims and category collisions do not attach an unrelated card")
+        for unknown in [second.id.uuidString, "new:" + second.title, "m9999"] {
+            let invalid = edit("todo_create", ["text": "拒绝裸 ID", "projectID": unknown])
+            do {
+                try DreamCompletion.validate(["summary": "invalid", "edits": [invalid]], kind: .organize, corpus: corpus)
+                throw Failure.check("foreign or dangling project reference accepted")
+            } catch is DreamInspector.Rejection {}
         }
         let task = MemoryRecord(title: "匹配已有任务", body: "保留任务正文", category: .tasks, dreamManaged: true)
         try expect(library.saveCompleteRecord(task), "existing task")
