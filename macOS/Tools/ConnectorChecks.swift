@@ -4,6 +4,70 @@ import SwiftUI
 import SQLite3
 
 @main struct ConnectorChecks {
+    static func checkRemoteCodex(root: URL) throws {
+        let database = root.appendingPathComponent("codex-remote/store.sqlite3")
+        let settings = root.appendingPathComponent("remote/hosts-v1.json")
+        for file in [database, settings] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        let old = UUID().uuidString, current = UUID().uuidString, legacy = UUID().uuidString
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        precondition(sqlite3_open(database.path, &db) == SQLITE_OK)
+        func execute(_ sql: String) {
+            precondition(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        }
+        func inspect() -> ConnectorInfo {
+            ConnectorBridge.inspect(root: root, providerOnly: "codex-remote").first!
+        }
+        execute("""
+            CREATE TABLE servers(server_id TEXT PRIMARY KEY, enabled INTEGER, last_ok TEXT, last_error TEXT,
+                                 codex_dir TEXT, resolved_dir TEXT);
+            INSERT INTO servers VALUES('\(legacy)',1,'1900000000','no_source','/legacy',NULL);
+            """)
+        // A CLI-only installation can predate both desktop settings and desktop_hosts.
+        precondition(inspect().issue)
+        execute("""
+            CREATE TABLE desktop_hosts(server_id TEXT PRIMARY KEY, account TEXT);
+            INSERT INTO desktop_hosts VALUES('\(old)',NULL),('\(current)',NULL);
+            INSERT INTO servers VALUES('\(old)',1,NULL,'no_source','/old',NULL),
+                                      ('\(current)',1,'1700000000',NULL,'/current','/resolved');
+            """)
+        precondition(Array(inspect().remoteCodexServers.keys) == [legacy])
+        var host = RemoteServerProfile(id: current, label: "Fixture", hostname: "fixture.invalid",
+                                       codexDataDir: "/current", syncRemoteCodex: true)
+        func save(_ profiles: [RemoteServerProfile]) throws {
+            try JSONEncoder().encode(profiles).write(to: settings, options: .atomic)
+        }
+        try save([host])
+        let card = inspect()
+        precondition(card.connected && !card.issue && card.lastSync == Date(timeIntervalSince1970: 1700000000))
+        precondition(Array(card.remoteCodexServers.keys) == [current] && card.enScope.contains("1 server"))
+        execute("UPDATE servers SET last_error='host_offline' WHERE server_id='\(current)'")
+        precondition(inspect().issue)
+        host.codexDataDir = "/changed"
+        try save([host])
+        let changed = inspect()
+        precondition(!changed.issue && changed.lastSync == nil && changed.remoteCodexServers[current]?.directory == "/current")
+        precondition(changed.currentRemoteCodexServers.isEmpty)
+        host.codexDataDir = "/current"
+        host.sshEnabled = false
+        try save([host])
+        precondition(!inspect().issue)
+        host.sshEnabled = true
+        host.syncRemoteCodex = false
+        try save([host])
+        precondition(inspect().currentRemoteCodexServers.isEmpty)
+        try save([])
+        let empty = inspect()
+        precondition(!empty.connected && !empty.issue && empty.remoteCodexServers.isEmpty)
+        try Data("invalid".utf8).write(to: settings)
+        let invalid = inspect()
+        precondition(invalid.issue && invalid.remoteCodexServers.isEmpty)
+        precondition(ConnectorBridge.rows(database, "SELECT count(*) FROM servers") == [["3"]])
+        print("PASS remote Codex status follows saved hosts without deleting cached receipts")
+    }
+
     @MainActor static func checkMedia(root: URL, defaults: UserDefaults) async throws {
         let fm = FileManager.default
         let folder = root.appendingPathComponent("oddot")
@@ -306,6 +370,7 @@ import SQLite3
         }
         let mediaDefaults = UserDefaults(suiteName: suite + ".media")!
         defer { mediaDefaults.removePersistentDomain(forName: suite + ".media") }
+        try checkRemoteCodex(root: test.appendingPathComponent("remote-codex-checks"))
         try await checkMedia(root: test.appendingPathComponent("media-checks"), defaults: mediaDefaults)
         for id in ["wechat", "messages", "browser"] {
             let base = root.appendingPathComponent(id)

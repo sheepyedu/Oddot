@@ -94,10 +94,14 @@ struct ConnectorInfo: Identifiable, Sendable {
     struct RemoteCodexStatus: Sendable {
         let lastSync: Date?
         let failed: Bool
+        let isCurrent: Bool
         var directory: String = ""
         var resolvedDirectory: String? = nil
     }
     var remoteCodexServers: [String: RemoteCodexStatus] = [:]
+    var currentRemoteCodexServers: [String: RemoteCodexStatus] {
+        remoteCodexServers.filter { $0.value.isCurrent }
+    }
     var wechatPackage: WeChatPackage?
     var wechatScope: WeChatImportScope?
     var wechatCounts: (chats: Int, messages: Int)?
@@ -233,6 +237,32 @@ enum ConnectorBridge {
         return result
     }
 
+    private static func remoteCodexReceipts(root: URL, database: URL) throws -> [String: ConnectorInfo.RemoteCodexStatus] {
+        let servers = rows(database,
+            "SELECT server_id, last_ok, COALESCE(last_error, '') != '', codex_dir, COALESCE(resolved_dir,'') FROM servers WHERE enabled=1")
+        guard !servers.isEmpty else { return [:] }
+        let profiles = try DreamRemoteCodexInputs.Subscription.loadIfPresent(root)
+        // A CLI-only install may have no settings file and no desktop_hosts table.
+        // Never revive a known desktop binding when its settings are missing.
+        let managed = profiles == nil ? Set(rows(database, "SELECT server_id FROM desktop_hosts").map { $0[0] }) : []
+        var receipts: [String: ConnectorInfo.RemoteCodexStatus] = [:]
+        for row in servers {
+            let id = row[0], directory = row[3]
+            let current: Bool
+            if let profiles {
+                // Match the detail panel even for old receipts without a desktop_hosts marker.
+                guard let host = profiles[id] else { continue }
+                current = host.sshEnabled && host.syncRemoteCodex && host.codexDataDir == directory
+            } else {
+                guard !managed.contains(id) else { continue }
+                current = true
+            }
+            receipts[id] = .init(lastSync: timestamp(row[1]), failed: row[2] == "1", isCurrent: current,
+                                 directory: directory, resolvedDirectory: row[4].isEmpty ? nil : row[4])
+        }
+        return receipts
+    }
+
     static func statusFile(_ path: URL) -> [String: Any] {
         guard let data = try? Data(contentsOf: path), data.count < 2_000_000 else { return [:] }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -351,19 +381,18 @@ enum ConnectorBridge {
                 item.connected = item.lastSync != nil
                 item.issue = errors(statusFile(base.appendingPathComponent("background.json")))
             case "codex-remote":
-                // Derive both the card and each row from the same read. Compare dates, not ISO strings.
-                let servers = rows(
-                    base.appendingPathComponent("store.sqlite3"),
-                    "SELECT server_id, last_ok, COALESCE(last_error, '') != '', codex_dir, COALESCE(resolved_dir,'') FROM servers WHERE enabled=1"
-                )
-                for row in servers {
-                    item.remoteCodexServers[row[0]] = .init(lastSync: timestamp(row[1]), failed: row[2] == "1",
-                        directory: row[3], resolvedDirectory: row[4].isEmpty ? nil : row[4])
+                do {
+                    item.remoteCodexServers = try remoteCodexReceipts(root: root, database: base.appendingPathComponent("store.sqlite3"))
+                } catch {
+                    item.issue = true
+                    break
                 }
-                let count = item.remoteCodexServers.count
-                item.connected = count > 0
-                item.lastSync = item.remoteCodexServers.values.compactMap(\.lastSync).max()
-                item.issue = item.remoteCodexServers.values.contains(where: \.failed)
+                // Keep an old directory for the detail panel's “Folder changed” hint only.
+                item.connected = !item.remoteCodexServers.isEmpty
+                let current = item.currentRemoteCodexServers
+                let count = current.count
+                item.lastSync = current.values.compactMap(\.lastSync).max()
+                item.issue = current.values.contains(where: \.failed)
                 if count > 0 {
                     item.zhScope = "已绑定 \(count) 台服务器 · 纯文本与文件引用"
                     item.enScope = "\(count) server\(count == 1 ? "" : "s") · Text & file references"
@@ -1379,7 +1408,7 @@ extension ConnectorHub {
                 } else if case .remoteCodex(let profile, true) = action {
                     notice = english ? "Probe succeeded: \(profile.label)" : "目录探测通过：\(profile.label)"
                 } else if id == "codex-remote" {
-                    let servers = items.first(where: { $0.id == id })?.remoteCodexServers ?? [:]
+                    let servers = items.first(where: { $0.id == id })?.currentRemoteCodexServers ?? [:]
                     // sync-all can exit successfully even if one or more servers failed.
                     let results: [ConnectorInfo.RemoteCodexStatus]
                     if case .remoteCodex(let profile, _) = action {
