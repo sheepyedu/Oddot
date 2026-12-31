@@ -32,8 +32,8 @@ struct Rail: View {
                             .tracking(flow ? 0 : -0.6).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(Aizuri.ink)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("rail.newChat")
-                    .help(app.t("回到首页并新建对话", "Home and new chat"))
-                    .accessibilityLabel(app.t("回到首页并新建对话", "Home and new chat"))
+                    .help(app.t("回到首页或继续草稿", "Home or resume draft"))
+                    .accessibilityLabel(app.t("回到首页或继续草稿", "Home or resume draft"))
                 Spacer(minLength: 0)
                 Button {
                     app.editSidebar = true

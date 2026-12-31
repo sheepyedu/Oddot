@@ -124,6 +124,7 @@ extension WorkBridge {
         child.memoryApp = parent.memoryApp
         child.surface=parent.surface
         child.update(agent: parent.agent, directory: parent.folder)
+        child.inheritedHomeDirectory = parent.inheritedHomeDirectory
         other.append(child)
         selected = child.tab
         if team { parent.connect(child) }
@@ -164,6 +165,7 @@ struct WorkNote: Identifiable {
     let visited: Set<UUID>
     let access: WorkAccess
     let provider: WorkAgent
+    var workingDirectory: ChatDirectory?
 }
 
 extension WorkSession {
@@ -171,7 +173,8 @@ extension WorkSession {
     var tabTitle: String {
         if !displayName.isEmpty { return displayName }
         if let homeThread { return OddotLanguage.text("奇异点", "Oddot") + " · " + String(homeThread.uuidString.prefix(8)) }
-        return lines.first(where: { $0.mine })?.text.components(separatedBy: "\n").first ?? folder?.lastPathComponent
+        return lines.first(where: { $0.mine })?.text.components(separatedBy: "\n").first
+            ?? (inheritedHomeDirectory == nil ? folder?.lastPathComponent : nil)
             ?? agent.title
     }
     var latest: WorkJournal? { lines.reversed().lazy.compactMap { self.journals[$0.id] }.first }
@@ -189,7 +192,7 @@ extension WorkSession {
         }
         guard !WorkHistory.shared.isArchived(address), !WorkHistory.shared.isArchived(sender.address)
         else { return "unavailable" }
-        guard folder != nil else { return "recipient needs a working folder" }
+        guard folder != nil, homeDirectoryValid else { return "recipient needs a working folder" }
         let signature = WorkLaunch.digest([source.id, text])
         if !request.isEmpty, let (ticket, receipt) = receipts.first(where: {
             $0.value.from == source && $0.value.request == request
@@ -205,7 +208,8 @@ extension WorkSession {
         guard inbox.count < 30 else { return "busy" }
         let stamp = WorkPeerStamp(sender: sender.address, provider: sender.agent,
                                   title: String(sender.tabTitle.prefix(120)), group: peerGroup?.id)
-        let mail = WorkNote(from: source, text: text, stamp: stamp, visited: visited, access: access, provider: agent)
+        let mail = WorkNote(from: source, text: text, stamp: stamp, visited: visited, access: access, provider: agent,
+                            workingDirectory: inheritedHomeDirectory)
         if receipts.count >= 96 {
             guard let old = receipts.first(where: { !["running","queued"].contains($0.value.state) }) else { return "busy" }
             receipts[old.key] = nil
@@ -229,6 +233,7 @@ extension WorkSession {
             let mail = inbox.removeFirst()
             guard toolsEnabled, access == mail.access, agent == mail.provider,
                   homeThread == nil || memoryApp?.effectiveHomeAccess == .full,
+                  homeDirectoryValid, mail.workingDirectory == nil || mail.workingDirectory?.resolve() == folder,
                   links[mail.from] != nil, let other = WorkTabs.shared.target(mail.from),
                   !groupConflict(with: other), other.toolsEnabled, other.links[route] != nil
             else {
@@ -266,7 +271,7 @@ extension WorkSession {
     }
 
     func peer(_ action: String, _ target: String, _ text: String, _ request: String) async -> String {
-        guard active, toolsEnabled, !Task.isCancelled else { return "expired" }
+        guard active, toolsEnabled, homeDirectoryValid, !Task.isCancelled else { return "expired" }
         if remoteServerID != nil || restrictedPeerTurn {
             guard canCollaborate, peerGroup?.runtimeID != nil,
                   ["list","send","wait","doc_list","doc_read","doc_update","doc_ack"].contains(action)

@@ -511,7 +511,7 @@ struct DreamDesk: View {
     private func sendReply(_ msg:DreamMessage) {
         guard canReply, let prompt = Self.prepareReply(msg, draft: &text, app: app, runtime: runtime) else { return }
         selectedMessage = nil
-        app.openChat()
+        app.openChat(restoring: false)
         app.draft = prompt
         app.send(records: memories.records)
     }

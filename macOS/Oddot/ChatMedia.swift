@@ -36,6 +36,11 @@ extension WorkHistory {
 
 private struct MediaRoot:EnvironmentKey {static let defaultValue:URL?=nil}
 extension EnvironmentValues {
+    private struct RootIdentity: EnvironmentKey { static let defaultValue: ChatDirectory? = nil }
+    var chatRootIdentity: ChatDirectory? {
+        get { self[RootIdentity.self] }
+        set { self[RootIdentity.self] = newValue }
+    }
     var chatMediaRoot:URL? {
         get {self[MediaRoot.self]}
         set {self[MediaRoot.self]=newValue}
@@ -48,6 +53,7 @@ extension EnvironmentValues {
 struct ChatRichParagraph:View {
     let value:AttributedString
     let english:Bool
+    @Environment(\.chatRootIdentity) private var origin
     @Environment(\.chatMediaRoot) private var root
     @Environment(\.chatRemoteContext) private var remote
     private var mediaRoot:URL? { remote.map { WorkSession.remoteMarker($0.serverID,$0.workspacePath) } ?? root }
@@ -104,7 +110,8 @@ struct ChatRichParagraph:View {
             .environment(\.openURL,OpenURLAction { url in
                 if let index=InlineMath.fileIndex(url,count:links.count) {
                     let file=links[index]
-                    ChatPreviewWindows.shared.show(file,in:remote == nil ? file.base(root,projects:projects) : root,en:english,remote:remote)
+                    let base = remote == nil ? file.base(root,projects:projects) : root
+                    ChatPreviewWindows.shared.show(file.pinned(to: origin, in: base), in: base, en: english, remote: remote)
                     return .handled
                 }
                 if WorkMarkdown.permitted(url) {open(url);return .handled}
@@ -116,7 +123,8 @@ struct ChatRichParagraph:View {
             ForEach(parts) { part in
                 if let path=part.path {
                     if let root=mediaRoot,let item=TranscriptFile.parse(path),item.previewable {
-                        ChatMediaCard(file:item,root:remote == nil ? item.base(root,projects:projects) : root,english:english,remote:remote)
+                        let base = remote == nil ? item.base(root,projects:projects) : root
+                        ChatMediaCard(file:item.pinned(to: origin, in: base), root:base, english:english, remote:remote)
                     } else if let url=URL(string:path),WorkMarkdown.permitted(url) {
                         Link(destination:url) { Label(String(part.body.characters),systemImage:"photo") }
                     } else {Text(part.body).foregroundStyle(.secondary)}
@@ -135,6 +143,7 @@ struct ChatRichParagraph:View {
 struct GeneratedImageRow:View {
     let step:ChatActivity.Step
     let en:Bool
+    @Environment(\.chatRootIdentity) private var origin
     @Environment(\.chatMediaRoot) private var root
     @Environment(\.chatRemoteContext) private var remote
     private var mediaRoot:URL? { remote.map { WorkSession.remoteMarker($0.serverID,$0.workspacePath) } ?? root }
@@ -157,7 +166,7 @@ struct GeneratedImageRow:View {
                 ChatMediaCard(file:file,root:root,english:en,remote:remote)
             } else { Label(en ? "Image unavailable":"无法获取图片",systemImage:"photo") }
         } else if remote == nil,let path=step.generatedImage,let root,let (file,base)=Self.reference(path,root:root,projects:projects) {
-            ChatMediaCard(file:file,root:base,english:en)
+            ChatMediaCard(file:file.pinned(to: origin, in: base),root:base,english:en)
         } else if step.state == .running {
             HStack {ProgressView().controlSize(.small);Text(en ? "Generating image…":"正在生成图片…")}
         } else {

@@ -213,7 +213,7 @@ private final class WorkChild: @unchecked Sendable {
 
     func run(
         _ path: String, _ arguments: [String], tool: String, provider: ConnectorAI?, useEnvironment: Bool,
-        directory: URL, input: String,
+        directory: URL, workingDirectory: ChatDirectory?, input: String,
         rpc: Bool,
         timeout: Double?, driver: WorkRPC?, acceptOrcaStatus: Bool, compactToolLog: Bool, event: (@Sendable (String) -> Void)?
     ) throws -> Data {
@@ -289,6 +289,12 @@ private final class WorkChild: @unchecked Sendable {
         if let reason {
             lock.unlock()
             throw reason
+        }
+        // The worker queue, CLI preparation and provider environment all run
+        // after the caller's validation. Check identity again at process launch.
+        if let binding = workingDirectory, binding.resolve()?.path != directory.path {
+            lock.unlock()
+            throw WorkIssue.authorization
         }
         do { try process.run() } catch {
             lock.unlock()
@@ -555,7 +561,7 @@ enum WorkBridge {
         input: String = "", rpc: Bool = false, timeout: Double? = 20, driver: WorkRPC? = nil,
         acceptOrcaStatus: Bool = false, assistantProvider: Bool = false, userModel: String? = nil,
         useEnvironment: Bool = false, providerTest: ConnectorAI? = nil, compactToolLog:Bool = false,
-        event: (@Sendable (String) -> Void)? = nil
+        workingDirectory: ChatDirectory? = nil, event: (@Sendable (String) -> Void)? = nil
     ) async throws -> Data {
         if name == "orca" && !OrcaConsent.allowed { throw WorkIssue.authorization }
         guard let binary = resolve(name) else { throw WorkIssue.notInstalled }
@@ -590,7 +596,8 @@ enum WorkBridge {
                         let result = try child.run(
                             binary, args, tool: name,
                             provider: endpoint, useEnvironment: useEnvironment,
-                            directory: directory, input: input, rpc: rpc, timeout: timeout, driver: driver,
+                            directory: directory, workingDirectory: driver?.workingDirectory ?? workingDirectory,
+                            input: input, rpc: rpc, timeout: timeout, driver: driver,
                             acceptOrcaStatus: acceptOrcaStatus, compactToolLog:compactToolLog, event: event
                         )
                         promise.resume(returning: result)

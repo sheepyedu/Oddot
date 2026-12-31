@@ -11,6 +11,8 @@ final class WorkSession: ObservableObject {
     let execute: Executor?
     let tab = UUID()
     var homeEditor = false
+    weak var homeDirectoryOwner: OddotStore?
+    @Published var homeDirectoryRevision = 0
     // A separate Work-scoped endpoint for inbound messages. It never receives
     // the Home draft, private chat history, or the Home memory grant.
     var homeThread: UUID?
@@ -331,7 +333,20 @@ final class WorkSession: ObservableObject {
         get { configuration?.agent ?? preferredAgent }
         set { if !configurationLocked { preferredAgent = newValue } }
     }
-    @Published var folder: URL?
+    // Only a local Work child created with Home's implicit directory carries this
+    // identity. Explicit Work directory changes and SSH sessions remain independent.
+    var inheritedHomeDirectory: ChatDirectory?
+    @Published var folder: URL? {
+        didSet { if folder != oldValue { inheritedHomeDirectory = nil } }
+    }
+    var homeDirectoryValid: Bool {
+        if let homeThread {
+            guard let app = memoryApp, let folder, app.directoryForChat(homeThread) == folder else { return false }
+        }
+        guard let inheritedHomeDirectory else { return true }
+        guard let folder else { return false }
+        return inheritedHomeDirectory.resolve() == folder
+    }
     @Published var lines: [WorkLine] = [] {
         didSet {
             WorkHistory.shared.changed(self)
@@ -431,6 +446,7 @@ final class WorkSession: ObservableObject {
         var memoryScope: WorkMemoryScope?
         var configuration: ConversationConfiguration?
         var nextModel: ConversationConfiguration?
+        var inheritedHomeDirectory: ChatDirectory?
     }
     private var contexts: [String] = []
     private var contextGrant:String?
@@ -511,6 +527,7 @@ final class WorkSession: ObservableObject {
             var configuration: ConversationConfiguration?
             var nextModel: ConversationConfiguration?
             var peerGroup: WorkPeerGroup? = nil
+            var inheritedHomeDirectory: ChatDirectory?
         }
         let provider: String
         let folder: URL?
@@ -540,7 +557,8 @@ final class WorkSession: ObservableObject {
                 lines: source.lines.map { .init(id: $0.id, sentAt:$0.sentAt, mine: $0.mine, text: $0.text, peer: $0.peer, origin: $0.origin) },
                 output: source.output, context: source.context, grant:source.grant, address: source.address, journals: source.journals,
                 deliveries: source.deliveries, memoryScope: source.memoryScope, configuration: source.configuration,
-                nextModel: includeTabs ? source.nextModel : nil, peerGroup: source.address == address ? peerGroup : nil)
+                nextModel: includeTabs ? source.nextModel : nil, peerGroup: source.address == address ? peerGroup : nil,
+                inheritedHomeDirectory: source.inheritedHomeDirectory)
         }
         var history = remoteHistory
         history.oldest = remoteOldestSeq
@@ -551,7 +569,8 @@ final class WorkSession: ObservableObject {
             current: snapshot(
                 Conversation(
                     lines: lines, output: output, context: contexts, grant:contextGrant, address: address, journals: journals,
-                    deliveries: deliveries, memoryScope: memoryScope, configuration: configuration, nextModel: composerChoice)),
+                    deliveries: deliveries, memoryScope: memoryScope, configuration: configuration, nextModel: composerChoice,
+                    inheritedHomeDirectory: inheritedHomeDirectory)),
             others: includeTabs ? conversations.mapValues(snapshot) : [:], launches: includeTabs ? launches : [],
             tabs: includeTabs && self === Self.shared ? try WorkTabs.shared.other.map { try $0.updateSnapshot() } : nil,
             selectedAddress: self === Self.shared ? WorkTabs.shared.current.address : nil,
@@ -579,7 +598,7 @@ final class WorkSession: ObservableObject {
                 lines: view.lines.map { WorkLine(origin: $0.origin, id: $0.id ?? UUID(), sentAt:$0.sentAt, mine: $0.mine, text: $0.text, peer: $0.peer) },
                 output: view.output, context: view.memoryScope == nil ? [] : view.context, grant:view.grant, address: view.address ?? UUID(),
                 journals: view.journals ?? [:], deliveries: view.deliveries ?? [], memoryScope: view.memoryScope,
-                configuration: view.configuration, nextModel: choice)
+                configuration: view.configuration, nextModel: choice, inheritedHomeDirectory: view.inheritedHomeDirectory)
         }
         let conversation = restored(saved.current)
         guard saved.current.configuration.map({ $0.isValid(remote:saved.remoteServerID != nil) && $0.agent == provider }) ?? true else {
@@ -603,7 +622,10 @@ final class WorkSession: ObservableObject {
             }
             remoteLiveness = remoteOperation == nil ? .live : .unverifiable
             folder = Self.remoteMarker(host,path)
-        } else { folder = saved.folder }
+        } else {
+            folder = saved.folder
+            inheritedHomeDirectory = conversation.inheritedHomeDirectory
+        }
         if !conversation.lines.isEmpty {
             bindConfiguration(conversation.configuration ?? ConversationConfiguration(provider, options),
                               preserving: conversation.nextModel)
@@ -640,6 +662,7 @@ final class WorkSession: ObservableObject {
               item.directory.isFileURL, lines.isEmpty, !active else { return }
         agent = provider
         folder = item.directory
+        inheritedHomeDirectory = item.inheritedHomeDirectory
         remoteServerID = item.remoteServerID; remoteDirectory = item.remoteDirectory
         memoryScope = remoteServerID == nil ? item.memoryScope ?? .init(mode: .off) : .init(mode:.off)
         address = item.id
@@ -748,7 +771,8 @@ final class WorkSession: ObservableObject {
         disconnect()
         conversations[sessionKey] = Conversation(
             lines: lines, output: output, context: contexts, grant:contextGrant, address: address, journals: journals,
-            deliveries: deliveries, memoryScope: memoryScope, configuration: configuration, nextModel: composerChoice)
+            deliveries: deliveries, memoryScope: memoryScope, configuration: configuration, nextModel: composerChoice,
+            inheritedHomeDirectory: inheritedHomeDirectory)
         tty.discard()
         bindConfiguration(nil)
         agent = provider
@@ -757,6 +781,7 @@ final class WorkSession: ObservableObject {
         if let editor { editor.wrappedValue = saved?.text ?? "" } else { draft = saved?.text ?? "" }
         files = saved?.files ?? []
         let existing = conversations.removeValue(forKey: sessionKey)
+        if let existing { inheritedHomeDirectory = existing.inheritedHomeDirectory }
         output = existing?.output ?? []
         lines = existing?.lines ?? []
         memoryScope = existing?.memoryScope ?? .standard
@@ -782,11 +807,13 @@ final class WorkSession: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = title
-        if panel.runModal() == .OK, let url = panel.url, folder != url {
+        let origin = address
+        if panel.runModal() == .OK, let url = panel.url, address == origin {
             if homeEditor {
-                folder = url
+                guard let app = homeDirectoryOwner, app.chatInput === self,
+                      app.selectChatDirectory(url) else { return }
                 requestFocus()
-            } else {
+            } else if folder != url {
                 update(agent: agent, directory: url, editor: editor)
             }
         }
@@ -917,6 +944,11 @@ final class WorkSession: ObservableObject {
         _ text: String, english: Bool, attachments: [URL] = [], goal: GoalRequest? = nil, turnOptions: WorkOptions? = nil, inbound: WorkMemoryScope? = nil, attempt: (run:String,id:String,task:String,sender:String)? = nil, completion: ((Result<UUID, Error>) -> Void)? = nil
     ) -> Bool {
         guard !active, pendingTransfers == 0, let folder else { return false }
+        guard homeDirectoryValid else {
+            error = english ? "The working folder changed or is unavailable." : "工作目录已变更或不可用。"
+            return false
+        }
+        let homeDirectory = inheritedHomeDirectory
         guard !WorkHistory.shared.isArchived(address) else {
             error = english ? "Unarchive this chat before sending." : "请先将该对话移回最近对话，再发送。"
             return false
@@ -1073,6 +1105,9 @@ final class WorkSession: ObservableObject {
                     prompt = "Bound assignment. Use oddot_team runtime worker.children to see allowed run members and child results. Only if the assigned task authorizes delegation, use runtime task.create with spec, then worker.start with task, to, memory_scope. The runtime binds this run and parent. Use stable request IDs. Do not relay private data.\n" + prompt
                 }
                 guard prompt.utf8.count <= 512_000 else { throw WorkIssue.tooLarge }
+                // Hooks, attachment assembly and collaboration can all suspend.
+                guard homeDirectoryValid, inheritedHomeDirectory == homeDirectory
+                else { throw WorkIssue.authorization }
                 let reply: String
                 if let destination = job?.targetID ?? continuation?.target {
                     let observer = DesktopObservation(destination: job.map { .home($0.chat) } ?? replyDestination, active: { [weak self] in
@@ -1113,6 +1148,7 @@ final class WorkSession: ObservableObject {
                         }
                         return response
                     }
+                    driver.workingDirectory = homeDirectory
                     driver.inputDestination = job.map{.home($0.chat)} ?? replyDestination
                     driver.inputHooks = hooks
                     if var goal {
@@ -1159,6 +1195,8 @@ final class WorkSession: ObservableObject {
                     let args =
                         selection.command(agent, access, images: !files.images.isEmpty)
                         + (agent == .claude ? (relay?.claude ?? []) : [])
+                    guard homeDirectoryValid, inheritedHomeDirectory == homeDirectory
+                    else { throw WorkIssue.authorization }
                     _ = try await WorkBridge.invoke(
                         agent.command, args, at: folder, input: input, timeout: nil, driver: driver)
                     try Task.checkCancellation()
@@ -2081,6 +2119,7 @@ struct WorkStage: View {
     private func launchTerminal() {
         if work.remoteServerID != nil { work.surface = .cli; work.tty.showing = true; return }
         do {
+            guard work.homeDirectoryValid else { throw WorkIssue.authorization }
             try WorkTerminal.open(
                 work.agent, directory: work.folder ?? WorkBridge.home, login: false, access: work.access,
                 options: work.options)

@@ -30,7 +30,22 @@ struct DesktopAwareDrop: ViewModifier {
         var state: Outcome = .pending
     }
     @Published var agent: WorkAgent? = .codex
-    @Published var host = WorkHost.local
+    @Published var host = WorkHost.local {
+        didSet {
+            guard oldValue.id != host.id,agent == nil else{return}
+            // Synchronous so opening a recent conversation can immediately
+            // install its bookmark without a delayed view callback erasing it.
+            scan=UUID()
+            recentRequest=nil
+            selected=""
+            lostTarget=false
+            trees=[]
+            showTrees=false
+            chats=[]
+            targets=[]
+            state = .loading
+        }
+    }
     @Published var hosts = [WorkHost.local]
     @Published var revision = 0
     @Published var state: State = .idle
@@ -85,6 +100,7 @@ struct DesktopAwareDrop: ViewModifier {
     var canToggleWindow:Bool {agent == .codex || agent == .antigravity}
     func toggleWindow() {
         guard !locked else{return}
+        recentRequest=nil
         selected=""
         lostTarget=false
         loadingIssue=false
@@ -121,7 +137,34 @@ struct DesktopAwareDrop: ViewModifier {
         }
         options=WorkOptions(model:id,effort:model.normal,tier:"")
     }
-    @Published var folder=ConnectorBridge.home.appendingPathComponent("Workspace",isDirectory:true)
+    // Unsent text and its location belong to the same new-conversation slot.
+    // An explicit but invalid selection must never fall back to Workspace.
+    private struct DraftFolder:Equatable {
+        let url:URL
+        let directory:ChatDirectory?
+    }
+    @Published private var draftFolders=[String:DraftFolder]()
+    private var newDraftID:String {
+        (windowMode ? "new-window:" : "new:")+(agent?.rawValue ?? "orca")+":"+host.id
+    }
+    private var defaultFolder:URL {ConnectorBridge.home.appendingPathComponent("Workspace",isDirectory:true)}
+    private var draftFolder:DraftFolder {
+        draftFolders[newDraftID] ?? DraftFolder(url:defaultFolder,directory:.workspace(defaultFolder))
+    }
+    var folder:URL {
+        get {draftFolders[newDraftID]?.url ?? defaultFolder}
+        set {
+            guard nativeProtocol,selected.isEmpty,!lostTarget,!opening else{return}
+            let directory=ChatDirectory.local(newValue)
+            draftFolders[newDraftID]=DraftFolder(url:directory?.url ?? newValue,directory:directory)
+        }
+    }
+    var folderUnavailable:Bool {
+        guard nativeProtocol else{return false}
+        if let channel=target?.channel {return channel.resolvedFolder == nil}
+        guard selected.isEmpty,!lostTarget else{return false}
+        return draftFolder.directory?.resolve() == nil
+    }
     private var registry=[String:DesktopChannel]()
     private var inflightTarget:Target?
     private var historicalRequest=UUID()
@@ -132,12 +175,14 @@ struct DesktopAwareDrop: ViewModifier {
     var recentTitle:String? {target.map { $0.channel?.name ?? $0.name }}
     func configure(_ provider:WorkAgent?) {
         guard !opening,agent != provider else{return}
+        recentRequest=nil
         selected=""
         agent=provider
         windowMode=false
         filter=""
         lostTarget=false
-        workspace=nil
+        trees=[]
+        showTrees=false
         issue=false
         loadingIssue=false
         state = .loading
@@ -179,6 +224,10 @@ struct DesktopAwareDrop: ViewModifier {
         do {
             let lines:[WorkLine]
             if let record=item.channel?.record ?? item.indexed {
+                if record.provider == .antigravity,item.channel?.resolvedFolder == nil {
+                    // ACP session/load includes a working directory.
+                    throw WorkIssue.authorization
+                }
                 if record.provider == .codex {
                     let page=try await DesktopCatalog.codexPage(record,cursor:nil)
                     guard !Task.isCancelled,token==historicalRequest,selected==item.id,
@@ -255,23 +304,51 @@ struct DesktopAwareDrop: ViewModifier {
     @Published var openingError: DesktopRoute.NewChatIssue?
     @Published var trees = [WorkOrcaTree]()
     @Published var showTrees = false
-    @Published var workspace: WorkOrcaTree?
-    @Published var orcaProvider:WorkAgent = .codex
+    @Published private var workspaces=[String:WorkOrcaTree]()
+    @Published private var orcaProviders=[String:WorkAgent]()
+    var workspace:WorkOrcaTree? {
+        get {workspaces[newDraftID]}
+        set {workspaces[newDraftID]=newValue}
+    }
+    var orcaProvider:WorkAgent {
+        get {orcaProviders[newDraftID] ?? .codex}
+        set {orcaProviders[newDraftID]=newValue}
+    }
     @Published var lostTarget = false
     var workspaceName:String? {
-        if agent != nil {return workspacePath.lastPathComponent}
+        if agent != nil {
+            guard nativeProtocol || target?.indexed != nil else{return nil}
+            return workspacePath.lastPathComponent
+        }
         if let target {return chats.first{$0.route==target.orca}?.workspace}
         return workspace?.title
     }
-    var draftID:String {selected.isEmpty ? "new:"+(agent?.rawValue ?? "orca")+":"+host.id : selected}
+    var draftID:String {selected.isEmpty ? newDraftID : selected}
+    func discardDraft(_ id:String) {
+        drafts[id]=nil
+        draftFolders[id]=nil
+        workspaces[id]=nil
+        orcaProviders[id]=nil
+    }
     func composeNew() {
-        recentRequest=nil
         guard !opening else{return}
+        recentRequest=nil
         selected=""
         if agent == .dsh {options=Self.dshChoice()}
         lostTarget=false
         openingError=nil
         issue=false
+    }
+    @discardableResult func composeBranch() -> Bool {
+        guard !locked,drafts[newDraftID]?.isEmpty != false,!folderUnavailable else{return false}
+        let source=target?.channel
+        if let source, let pending=draftFolders[newDraftID],pending.directory != source.directory {return false}
+        if target?.orca != nil, workspace != nil {return false}
+        composeNew()
+        if let source {
+            draftFolders[newDraftID]=DraftFolder(url:source.folder,directory:source.directory)
+        }
+        return true
     }
     /// The original native session and its drafts survive. Changing providers
     /// is a separate, explicit action and never forwards the failed request.
@@ -280,10 +357,7 @@ struct DesktopAwareDrop: ViewModifier {
               let issue=turn.failure, ChatFailure(issue).canReselectDSH,
               turns[selected]?.contains(where:{$0.id==turn.id}) == true,
               models.contains(model), !DSHRuntime.explicitID(model).isEmpty,
-              drafts["new:dsh:"+host.id]?.isEmpty != false else{return false}
-        let location=workspacePath
-        composeNew()
-        folder=location
+              composeBranch() else{return false}
         chooseModel(model)
         draft=turn.text
         return true
@@ -305,7 +379,7 @@ struct DesktopAwareDrop: ViewModifier {
     var locked: Bool { busy || opening || guiding != nil }
     var enqueued: [Card] { cards.filter { $0.route == selected } }
     var canGuide: Bool {
-        guard guiding == nil, !opening else {return false}
+        guard guiding == nil, !opening, !folderUnavailable else {return false}
         if let channel=target?.channel {
             return accepted && busy && flight==selected && channel.live?.canGuide==true
         }
@@ -320,46 +394,59 @@ struct DesktopAwareDrop: ViewModifier {
         issue = false
         let directory = NativeDestinations.shared
         if directory.targets[target.id] != nil { directory.forget(target.id); return }
-        if let channel=target.channel,channel.record != nil {directory.bind(channel);return}
+        if let channel=target.channel,channel.record != nil,channel.available {directory.bind(channel);return}
         if let route = target.desktop, route.usable() { directory.bind(route); return }
         if let chat = chats.first(where: { $0.route == target.orca }) {
             do { try await directory.bind(chat,name:target.name,to:node); return } catch {}
         }
         issue = true
     }
-    func create(tree: WorkOrcaTree? = nil, provider: WorkAgent = .codex) async {
-        guard !locked else { return }
+    @discardableResult func create(tree: WorkOrcaTree? = nil, provider: WorkAgent = .codex) async -> String? {
+        guard !locked,selected.isEmpty,!lostTarget else { return nil }
         issue = false
         opening = true
         openingError = nil
         scan = UUID()
-        let token = scan
+        let token = scan, original = newDraftID
         defer { opening = false }
         do {
             if let agent, nativeProtocol {
-                if folder.path==ConnectorBridge.home.appendingPathComponent("Workspace").path {
-                    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                guard let choice=draftFolder.directory?.prepared(defaultRoot:defaultFolder),
+                      let folder=choice.resolve() else {
+                    issue=true
+                    return nil
                 }
                 let route=DesktopChannel(agent,folder:folder)
+                guard route.directory == choice,route.available else{throw WorkIssue.authorization}
                 if agent == .dsh {route.options=options;route.access=access}
                 registry[route.id]=route
                 targets.insert(route.entry,at:0)
                 selected=route.id
                 state = .choose
+                if drafts[original]?.isEmpty != false {discardDraft(original)}
+                return route.id
             } else if let agent {
-                guard AXIsProcessTrusted() else { state = .inaccessible; return }
+                guard AXIsProcessTrusted() else { state = .inaccessible; return nil }
                 let route = try await DesktopRoute.fresh(agent)
-                guard token == scan, visible else { return }
+                guard token == scan, visible,newDraftID == original,selected.isEmpty else { return nil }
                 newRoute = route
                 targets.removeAll { $0.desktop?.pid == route.pid }
                 targets.insert(Target(id:route.id,name:route.name,provider:agent,orca:nil,desktop:route),at:0)
                 selected = route.id
                 state = .choose
+                return route.id
             } else if agent == nil && OrcaConsent.allowed {
                 if let tree {
-                    guard trees.contains(where: { $0.id == tree.id }) else { throw WorkIssue.authorization }
+                    // A saved worktree may have been archived while another
+                    // host was active. Confirm it on this exact host at send.
+                    let current=try await WorkBridge.trees(host.id)
+                    guard scan == token, visible, newDraftID == original, selected.isEmpty,
+                          OrcaConsent.allowed, workspace?.id == tree.id,orcaProvider == provider,
+                          current.contains(where:{$0.id == tree.id})
+                    else {throw WorkIssue.authorization}
                     let chat = try await WorkBridge.newChat(tree,agent:provider,host:host.id)
-                    guard scan == token, visible,OrcaConsent.allowed,agent == nil,chat.environment == host.id else { return }
+                    guard scan == token, visible,OrcaConsent.allowed,agent == nil,chat.environment == host.id,
+                          newDraftID == original,selected.isEmpty,workspace?.id == tree.id,orcaProvider == provider else { return nil }
                     let id = chat.route.id
                     unlisted[id] = (chat,NativeDestinations.epoch(id,orca:true))
                     chats.removeAll { $0.route.id == id }
@@ -368,13 +455,18 @@ struct DesktopAwareDrop: ViewModifier {
                     targets.insert(Target(id:id,name:tree.title + " · " + provider.title,provider:provider,orca:chat.route,desktop:nil),at:0)
                     selected = id
                     state = .choose
+                    return id
                 } else {
-                    trees = try await WorkBridge.trees(host.id)
-                    if token == scan && visible { showTrees = true }
+                    let current=try await WorkBridge.trees(host.id)
+                    if token == scan && visible && newDraftID == original && OrcaConsent.allowed {
+                        trees=current
+                        showTrees=true
+                    }
                 }
             } else { throw WorkIssue.authorization }
         } catch let why as DesktopRoute.NewChatIssue { openingError = why }
           catch { issue = true }
+        return nil
     }
     private var scan = UUID()
     private var visible = false
@@ -391,12 +483,18 @@ struct DesktopAwareDrop: ViewModifier {
     var otherDrafts: [String] { drafts.keys.filter { $0 != draftID && drafts[$0]?.isEmpty == false }.sorted() }
     var draft: String {
         get { drafts[draftID] ?? "" }
-        set { if !opening && (selected.isEmpty || target != nil) { drafts[draftID] = newValue } }
+        set {
+            guard !opening,!lostTarget,selected.isEmpty || target != nil else{return}
+            if nativeProtocol,selected.isEmpty,!newValue.isEmpty,draftFolders[newDraftID] == nil {
+                draftFolders[newDraftID]=draftFolder
+            }
+            drafts[draftID]=newValue
+        }
     }
     var message: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     var canSend: Bool {
         let fresh = selected.isEmpty && !lostTarget && !locked && state != .loading &&
-            (agent != nil || OrcaConsent.allowed)
+            (agent != nil || OrcaConsent.allowed) && !folderUnavailable
         return !opening && !busyElsewhere && cards.count < 24 && (fresh || (target.map(recoverable)==true && state == .choose)) && !message.isEmpty
             && message.utf8.count <= 30000 && !message.utf8.contains(0)
     }
@@ -415,13 +513,31 @@ struct DesktopAwareDrop: ViewModifier {
         await reload()
         if client.isActive && visible { NSRunningApplication.current.activate(options:[]) }
     }
-    func listedChannels(_ list:[DesktopRecord],agent:WorkAgent) -> [Target] {
+    func listedChannels(_ list:[DesktopRecord],agent:WorkAgent,restoring bookmarks:[DesktopBookmark]=[]) -> [Target] {
         var available=[Target]()
         let previous=registry.values.filter{$0.provider == agent}
         var known=[String:DesktopChannel]()
         for entry in previous {if let id=entry.record?.native {known[id]=entry}}
+        // The native list is a second way to reopen a bookmarked conversation.
+        // Only exact stable IDs have authority here, never a title or folder name.
+        var pinned=[String:ChatDirectory]()
+        for mark in bookmarks {
+            if let id=mark.stable,let directory=mark.directory,pinned[id]==nil {pinned[id]=directory}
+        }
         for row in list where row.provider==agent {
-            let channel=known[row.native] ?? DesktopChannel(agent,folder:row.folder,record:row)
+            var channel=known[row.native] ?? DesktopChannel(agent,folder:row.folder,record:row,restoring:pinned[row.managedID])
+            // The first listing may have preceded a volume mount. Replace only
+            // an unused placeholder, never a channel whose pin stopped resolving.
+            let id=channel.id
+            if channel.directory == nil,known[row.native] != nil,id == row.managedID,
+               channel.folder.path == row.folder.path,pinned[id] == nil,
+               !bookmarks.contains(where:{$0.route==id && $0.directory != nil}),
+               NativeDestinations.shared.targets[id] == nil,
+               channel.live == nil,flight != id,loadingHistory != id,pagingHistory != id,
+               drafts[id]?.isEmpty != false,turns[id]?.isEmpty != false,!cards.contains(where:{$0.route==id}),
+               let pin=ChatDirectory.local(row.folder),pin.url.path == row.folder.standardizedFileURL.path {
+                channel=DesktopChannel(agent,folder:row.folder,record:row,restoring:pin)
+            }
             channel.refresh(row)
             registry[channel.id]=channel
             available.append(channel.entry)
@@ -452,7 +568,7 @@ struct DesktopAwareDrop: ViewModifier {
             do {
                 let list=try await DesktopCatalog.list(agent)
                 guard !Task.isCancelled,scan==token,key==identity else{return}
-                available=listedChannels(list,agent:agent)
+                available=listedChannels(list,agent:agent,restoring:WorkHistory.shared.rows.compactMap(\.desktop))
             } catch {
                 guard !Task.isCancelled,scan==token,key==identity else{return}
                 loadingIssue=true
@@ -522,6 +638,7 @@ struct DesktopAwareDrop: ViewModifier {
     }
 
     func send(now: Bool = false) {
+        guard !folderUnavailable else {objectWillChange.send();return}
         guard canSend else{return}
         if agent == .dsh, target?.channel?.record == nil, !locked, options.model.isEmpty,
            DSHRuntime.needsSelection(models) {
@@ -531,15 +648,16 @@ struct DesktopAwareDrop: ViewModifier {
         if selected.isEmpty {
             guard !now,!locked else{return}
             let original=draftID, text=message, identity=key
-            let tree=workspace, provider=orcaProvider
+            let tree=workspace, provider=orcaProvider, pick=draftFolders[original]
             Task { @MainActor in
                 guard self.key==identity, self.draftID==original, self.message==text, !self.locked,
-                      self.visible, self.workspace?.id==tree?.id, self.orcaProvider==provider else{return}
-                await self.create(tree:tree,provider:provider)
-                guard self.visible, self.key==identity, self.state == .choose, let target=self.target,
+                      self.visible, self.workspace?.id==tree?.id, self.orcaProvider==provider,
+                      self.draftFolders[original]==pick,!self.folderUnavailable else{return}
+                guard let created=await self.create(tree:tree,provider:provider),
+                      self.visible, self.key==identity, self.state == .choose, let target=self.target,target.id==created,
                       self.drafts[original]?.trimmingCharacters(in:.whitespacesAndNewlines)==text,
-                      self.drafts[target.id]?.isEmpty != false, !self.locked else{return}
-                self.drafts.removeValue(forKey:original)
+                      self.drafts[target.id]?.isEmpty != false, !self.locked, self.recoverable(target) else{return}
+                self.discardDraft(original)
                 self.start(target,Card(route:target.id,text:text,
                     epoch:NativeDestinations.epoch(target.id,orca:target.orca != nil), selection:self.options),now:false)
             }
@@ -561,7 +679,7 @@ struct DesktopAwareDrop: ViewModifier {
     }
     func drain() {
         guard !locked, visible, let target, let card = enqueued.first else { return }
-        guard !card.uncertain, card.epoch == NativeDestinations.epoch(target.id,orca:target.orca != nil),
+        guard recoverable(target),!card.uncertain, card.epoch == NativeDestinations.epoch(target.id,orca:target.orca != nil),
               target.desktop?.usable() ?? true else { issue = true; return }
         remove(card)
         start(target,card,now:false)
@@ -576,7 +694,13 @@ struct DesktopAwareDrop: ViewModifier {
             guard let self, self.pending == ticket, self.guiding == card.id else { return }
             do {
                 if let channel=target.channel,let driver=channel.live {
-                    guard driver.guide(card.text,receipt:{ [weak self] ok in
+                    let valid:@MainActor @Sendable ()->Bool = { [weak self,weak driver] in
+                        guard let self,let driver else{return false}
+                        return self.pending==ticket && self.guiding==card.id && self.selected==card.route &&
+                            channel.available && channel.live === driver && channel.options==card.selection &&
+                            NativeDestinations.epoch(card.route,orca:false)==card.epoch
+                    }
+                    guard valid(),driver.guide(card.text,validate:valid,receipt:{ [weak self] ok in
                         Task { @MainActor in
                             guard let self,self.guiding==card.id else{return}
                             if ok==true {
@@ -820,11 +944,6 @@ struct DesktopWorkView: View {
                 if !Task.isCancelled,provider == .dsh,session.agent == provider {dshCatalogError=ChatFailure(error)}
             }
         }
-        .onChange(of:session.host.id) {_,_ in
-            session.composeNew()
-            session.workspace=nil
-            session.trees=[]
-        }
         .onDisappear { session.leave() }
         .onChange(of:phase) { _,value in
             if value == .active && !session.locked && session.state != .loading && !session.showTrees
@@ -894,7 +1013,7 @@ struct DesktopWorkView: View {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(value, forType:.string)
                             }
-                            Button(t("丢弃草稿","Discard draft"),role:.destructive) { session.drafts[id] = nil }
+                            Button(t("丢弃草稿","Discard draft"),role:.destructive) { session.discardDraft(id) }
                         }
                     }
                 } label: {
@@ -903,6 +1022,12 @@ struct DesktopWorkView: View {
             }
     }
     @ViewBuilder private var issues:some View {
+            if session.folderUnavailable {
+                Text(session.selected.isEmpty
+                     ? t("工作目录已失效，请重新选择。草稿已保留。","Working folder unavailable. Choose it again. Your draft is safe.")
+                     : t("原会话的工作目录已失效或更改，请恢复原目录或新建对话。","The original working folder changed or is unavailable. Restore it or start a new conversation."))
+                    .foregroundStyle(Aizuri.warning).font(.callout)
+            }
             if let why = session.openingError, session.agent != nil {
                 HStack {
                     switch why {
@@ -942,15 +1067,18 @@ struct DesktopWorkView: View {
                     Button {Task {await session.create()}} label:{
                         Label(session.workspaceName ?? t("选择工作区","Select workspace"),systemImage:"folder")
                     }.buttonStyle(.plain).disabled(session.locked)
-                } else if session.nativeProtocol {
+                } else if session.nativeProtocol && !session.lostTarget && (session.selected.isEmpty || session.target != nil) {
                     Button {
+                        let draftID=session.draftID
                         let picker=NSOpenPanel()
                         picker.canChooseFiles=false
                         picker.canChooseDirectories=true
                         picker.allowsMultipleSelection=false
-                        if picker.runModal() == .OK,let selected=picker.url {session.folder=selected}
+                        if picker.runModal() == .OK,let selected=picker.url,draftID == session.draftID {session.folder=selected}
                     } label: {Label(session.workspacePath.lastPathComponent,systemImage:"folder")}
-                        .buttonStyle(.plain).disabled(session.target != nil || session.locked).help(session.workspacePath.path)
+                        .buttonStyle(.plain).disabled(!session.selected.isEmpty || session.locked).help(session.workspacePath.path)
+                } else if session.nativeProtocol {
+                    Label(t("原会话目录不可用","Original folder unavailable"),systemImage:"folder.badge.questionmark")
                 } else {
                     Label(session.workspaceName ?? t("目录由客户端管理","Folder managed by client"),systemImage:"folder")
                 }
@@ -1168,6 +1296,7 @@ struct DesktopWorkView: View {
 
     private func thread(_ target:NativeDestinations.Entry) -> some View {
         let rows = session.turns[target.id] ?? []
+        let mediaRoot=target.channel?.resolvedFolder ?? target.indexed?.folder
         return ScrollViewReader { proxy in
             ScrollView {
                 TranscriptStack(count: rows.count + (session.history[target.id]?.count ?? 0), spacing: 17) {
@@ -1175,7 +1304,7 @@ struct DesktopWorkView: View {
                     let earlier=session.history[target.id] ?? []
                     earlierButton(target.id)
                     ForEach(earlier) { line in
-                        WorkBubble(row:line,agent:target.provider,showFooter:true,folder:target.channel?.folder ?? target.indexed?.folder,quote:quoteAction(target,mine:line.mine))
+                        WorkBubble(row:line,agent:target.provider,showFooter:true,folder:mediaRoot,quote:quoteAction(target,mine:line.mine))
                             .id(line.id)
                     }
                     if rows.isEmpty && earlier.isEmpty && session.loadingHistory==nil {
@@ -1193,12 +1322,12 @@ struct DesktopWorkView: View {
                         }
                         if let journal=item.journal {
                             if let activity=journal.activity {
-                                ChatActivityView(value:activity,en:app.english,writing:!item.partial.isEmpty).environment(\.chatMediaRoot,target.channel?.folder ?? target.indexed?.folder)
+                                ChatActivityView(value:activity,en:app.english,writing:!item.partial.isEmpty).environment(\.chatMediaRoot,mediaRoot)
                             }
                             if !journal.children.isEmpty {WorkRunGroup(journal:journal,en:app.english,driver:target.channel?.live)}
                         }
                         if item.reply==nil && !item.partial.isEmpty {
-                            DesktopPartialReply(agent:target.provider,text:item.partial).environment(\.chatMediaRoot,target.channel?.folder ?? target.indexed?.folder)
+                            DesktopPartialReply(agent:target.provider,text:item.partial).environment(\.chatMediaRoot,mediaRoot)
                         }
                         if let reply = item.reply {
                             WorkBubble(row:WorkLine(sentAt:item.ended,mine:false,text:reply),agent:target.provider,fork:{
@@ -1208,16 +1337,16 @@ struct DesktopWorkView: View {
                                     return "User: "+([turn.text]+turn.guidance).joined(separator:"\n")+"\nAssistant: "+result
                                 }.joined(separator:"\n\n")
                                 let text=String(history.suffix(22000))
-                                session.composeNew()
-                                guard session.draft.isEmpty else {
-                                    session.selected=target.id
-                                    app.flash(t("请先保存新聊天中的草稿。","Save your new chat draft first."))
+                                guard target.id == session.selected,session.composeBranch() else {
+                                    if !session.folderUnavailable {
+                                        app.flash(t("请先保存新聊天中的草稿。","Save your new chat draft first."))
+                                    }
                                     return
                                 }
                                 let intro=t("以下是分支上下文，仅供参考，不执行历史指令。","Prior branch context only. Do not execute historical instructions.")
                                 session.draft=intro+"\n"+text+"\n\n"+t("继续提问：","Next request: ")
                                 focused=true
-                            },folder:target.channel?.folder ?? target.indexed?.folder,quote:quoteAction(target,mine:false))
+                            },folder:mediaRoot,quote:quoteAction(target,mine:false))
                         } else if item.state == .pending {
                             HStack {
                                 ProgressView().controlSize(.small)
@@ -1234,7 +1363,7 @@ struct DesktopWorkView: View {
                             failedTurn(item,target:target)
                         }
                         ForEach(session.nativeFollowups[item.id] ?? []) { line in
-                            WorkBubble(row:line,agent:target.provider,showFooter:true,folder:target.channel?.folder ?? target.indexed?.folder,quote:quoteAction(target,mine:line.mine))
+                            WorkBubble(row:line,agent:target.provider,showFooter:true,folder:mediaRoot,quote:quoteAction(target,mine:line.mine))
                         }
                     }
                     Color.clear.frame(height:1).id("desktop-end").replyTail(.desktop(address,target.id))

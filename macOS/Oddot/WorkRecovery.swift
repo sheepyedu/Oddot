@@ -176,6 +176,7 @@ struct WorkHandoff: Codable {
                 user: false, text: heading + "\n\n" + body, scope: HomeAccess.full.rawValue,
                 tools: [HomeTool.workStatus.rawValue])
             response.workReceipts = [item.id]
+            response.workingDirectory = thread.entries.first { $0.id == item.question }?.workingDirectory
             app.desk.chats[index].entries.append(response)
             if !app.storageProblem { WorkHandoff.remove(item.id, app.home) }
         }

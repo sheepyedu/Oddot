@@ -22,6 +22,11 @@ extension WorkJournal {
 }
 
 extension OddotStore {
+    var homeCollaborationBusy: Bool {
+        guard let team = WorkTabs.shared.homeTeams[chatID ?? chatInput.address], team.memoryApp === self else { return false }
+        return team.active || team.handling != nil || !team.inbox.isEmpty
+    }
+
     func collaborationEndpoint(_ id: UUID) -> WorkSession {
         let tabs = WorkTabs.shared
         let chat = desk.chats.first { $0.id == id }
@@ -38,9 +43,11 @@ extension OddotStore {
             tabs.homeTeams[id] = team
         }
         if !team.active && team.inbox.isEmpty {
-            if team.folder == nil || chatID == id || chatInput.address == id {
-                team.folder = chatID == id || chatInput.address == id ? chatInput.folder ?? projectRoot : projectRoot
-            }
+            // Rejoin and background replies belong to this endpoint, never the visible editor.
+            let binding = chatDirectoryBinding(id)?.prepared(defaultRoot: defaultChatDirectory)
+            let folder = binding?.resolve()
+            if team.folder != folder { team.folder = folder }
+            team.inheritedHomeDirectory = binding
             team.bindConfiguration(chat?.boundConfiguration)
             if !team.configurationLocked { team.agent = chatInput.agent }
             if team.links.isEmpty, team.peerGroup != nil { team.rejoinLocalGroup() }
@@ -52,7 +59,13 @@ extension OddotStore {
         if let index = desk.chats.firstIndex(where: { $0.id == id }) {
             if desk.chats[index].peerGroup != group { desk.chats[index].peerGroup = group }
         } else if let group, chatID == nil && chatInput.address == id {
-            desk.chats.insert(ChatLog(id: id, peerGroup: group), at: 0)
+            guard let binding = chatDirectoryBinding(id)?.prepared(defaultRoot: defaultChatDirectory) else {
+                showDirectoryError()
+                return
+            }
+            var log = ChatLog(id: id, peerGroup: group)
+            log.workingDirectory = binding
+            desk.chats.insert(log, at: 0)
             chatID = id
         }
     }
@@ -61,13 +74,15 @@ extension OddotStore {
         guard let i = desk.chats.firstIndex(where: { $0.id == chat }),
             !desk.chats[i].entries.contains(where: { $0.id == mail.id })
         else { return }
-        let message = Entry(
+        var message = Entry(
             id: mail.id, user: false, text: mail.text, time: mail.date, scope: HomeAccess.full.rawValue,
             provider: mail.stamp.provider.rawValue, peer: mail.stamp)
-        let answer = Entry(
+        var answer = Entry(
             user: false, text: response ?? t("协作请求未完成。", "Collaboration request did not finish."),
             scope: HomeAccess.full.rawValue, provider: mail.provider.rawValue,
             activity: journal?.activity, team: journal?.homeActivity)
+        message.workingDirectory = mail.workingDirectory
+        answer.workingDirectory = mail.workingDirectory
         desk.chats[i].entries.append(contentsOf: [message, answer])
     }
 }
@@ -305,6 +320,8 @@ extension WorkChain {
                           !["orca","desktop","home"].contains(spec["kind"] as? String ?? "") else { throw OddotNode.Failure.service("invalid_member_or_capacity") }
                     let item = WorkSession(defaults:app.chatInput.defaults)
                     item.memoryApp = app; item.agent = provider
+                    guard ["server_id", "host", "directory"].allSatisfy({ spec[$0] == nil || spec[$0] is String })
+                    else { throw OddotNode.Failure.service("invalid_member_or_capacity") }
                     let host = spec["server_id"] as? String ?? spec["host"] as? String ?? "local"
                     if host != "local" {
                         let server = host.hasPrefix("remote:") ? String(host.dropFirst(7)) : host
@@ -315,21 +332,30 @@ extension WorkChain {
                               item.selectHost(ready,directory:spec["directory"] as? String) === item else { throw OddotNode.Failure.service("remote_unavailable") }
                     } else {
                         guard spec["kind"] as? String != "remote_ssh" else { throw OddotNode.Failure.service("server_required") }
-                        let path = spec["directory"] as? String ?? app.projectRoot.path
-                        var directory: ObjCBool = false
-                        guard path.hasPrefix("/"), FileManager.default.fileExists(atPath:path,isDirectory:&directory),directory.boolValue,
-                              ["work","off"].contains(spec["memory_scope"] as? String ?? "work") else { throw OddotNode.Failure.service("invalid_local_scope_or_path") }
-                        item.folder = URL(fileURLWithPath:path,isDirectory:true)
+                        guard ["work","off"].contains(spec["memory_scope"] as? String ?? "work")
+                        else { throw OddotNode.Failure.service("invalid_local_scope_or_path") }
+                        if let field = spec["directory"] {
+                            guard let path = field as? String, path.hasPrefix("/"), !path.utf8.contains(0),
+                                  let folder = ChatDirectory.local(URL(fileURLWithPath:path, isDirectory:true))?.resolve()
+                            else { throw OddotNode.Failure.service("invalid_local_scope_or_path") }
+                            item.folder = folder
+                        } else {
+                            guard let folder = defaultDirectory?.resolve()
+                            else { throw OddotNode.Failure.service("invalid_local_scope_or_path") }
+                            item.folder = folder
+                            item.inheritedHomeDirectory = defaultDirectory
+                        }
                         if spec["memory_scope"] as? String == "off" { item.changeMemory(.init(mode:.off)) }
                     }
                     item.address = id; item.displayName = spec["display_name"] as? String ?? provider.title
                     try await item.startSharing("")
                     fields = item.teamFields; child = item
                 }
-                guard accepts(app), !Task.isCancelled else { return blocked("inactive") }
+                guard accepts(app), !Task.isCancelled, child?.homeDirectoryValid != false else { return blocked("inactive") }
                 fields["team"] = teamID; fields["request_plan"] = plan
                 let added = try await owner.call("team.member.add",fields,request:addKey,host:true)
                 if let child, added["replayed"] as? Bool != true {
+                    guard accepts(app), !Task.isCancelled, child.homeDirectoryValid else { return blocked("inactive") }
                     child.peerGroup = group
                     tabs.other.append(child)
                     for peer in attached where peer.peerGroup?.runtimeID == teamID {

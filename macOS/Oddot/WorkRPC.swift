@@ -10,6 +10,9 @@ final class WorkRPC: @unchecked Sendable {
     let options: WorkOptions
     let access: WorkAccess
     let folder: URL
+    // Set before opening a local, directory-bound turn. Remote paths and
+    // independent Work sessions keep their existing protocol semantics.
+    var workingDirectory: ChatDirectory?
     let prompt: String
     let images: [URL]
     var displayTask: String {
@@ -415,6 +418,19 @@ final class WorkRPC: @unchecked Sendable {
             resumedAfterUpdate = afterUpdate
         }
     }
+    private func acceptsDirectory(_ reported: Any?...) -> Bool {
+        guard !isRemote, let binding = workingDirectory else { return true }
+        guard let current = binding.resolve(), current.path == folder.path else { return false }
+        // Providers can omit cwd. When present, neither a conflicting top-level
+        // value nor one nested under thread/session can silently redirect input.
+        for case let value? in reported where !(value is NSNull) {
+            guard let path = value as? String, path.hasPrefix("/"), !path.utf8.contains(0),
+                  let actual = ChatDirectory.local(URL(fileURLWithPath: path, isDirectory: true)),
+                  actual.url.path == current.path else { return false }
+        }
+        return true
+    }
+
     private func write(_ obj: Obj) {
         guard !closed else { return }
         var packet = obj
@@ -429,11 +445,23 @@ final class WorkRPC: @unchecked Sendable {
             return
         }
         guard let writer else { return }
+        // Recheck after the transport queue hop. A long initialization, tool
+        // dialog, or steering hook must not send text into a replaced project.
+        let sendsInput = packet["type"] as? String == "user" ||
+            ["thread/start", "thread/resume", "turn/start", "turn/steer", "thread/inject_items",
+             "thread/goal/set", "session/new", "session/resume", "session/load", "session/prompt"]
+                .contains(packet["method"] as? String ?? "")
+        let binding = sendsInput ? workingDirectory : nil
         guard let bytes = try? JSONSerialization.data(withJSONObject: packet) else {
             end(.failed)
             return
         }
-        transport.async { [weak self] in
+        transport.async { [weak self, folder] in
+            if let binding, binding.resolve()?.path != folder.path {
+                guard let self else { return }
+                self.lock.withLock { self.end(.authorization) }
+                return
+            }
             do { try writer.write(contentsOf: bytes + Data([10])) }
             catch {
                 guard let self else { return }
@@ -497,6 +525,8 @@ final class WorkRPC: @unchecked Sendable {
             updates += 1
             if agent == .claude {
                 let kind = obj["type"] as? String
+                if kind == "system", obj["subtype"] as? String == "init", !(obj["parent_tool_use_id"] is String),
+                   !acceptsDirectory(obj["cwd"]) { end(.authorization); return }
                 // Use the running CLI's own identity. Never guess a version from the alias family.
                 if kind == "system", obj["subtype"] as? String == "init", !(obj["parent_tool_use_id"] is String),
                    let id = obj["model"] as? String, WorkOptions.valid(id) {
@@ -752,6 +782,7 @@ final class WorkRPC: @unchecked Sendable {
                 end(.failed)
                 return
             }
+            guard acceptsDirectory(result["cwd"], thread["cwd"]) else { end(.authorization); return }
             if let mode = desktopMode {
                 guard UUID(uuidString:root) != nil, mode.native == nil || mode.native == root,
                       thread["ephemeral"] as? Bool == false,
@@ -1308,6 +1339,8 @@ final class WorkRPC: @unchecked Sendable {
                 end(.failed)
                 return
             }
+            guard acceptsDirectory(result["cwd"], (result["session"] as? Obj)?["cwd"])
+            else { end(.authorization); return }
             if let mode=desktopMode {
                 guard (agent == .dsh ? DSHRuntime.validSession(sid) : UUID(uuidString:sid) != nil),mode.native==nil || mode.native==sid else {end(.authorization);return}
                 desktopID=sid

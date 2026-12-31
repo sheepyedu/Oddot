@@ -12,10 +12,18 @@ struct DesktopBookmark:Codable,Equatable {
     var stable:String?
     var orcaHost:String?
     var windowMode:Bool
+    // Older bookmarks have only the provider ID. A new bookmark also pins
+    // the local directory so reopening cannot silently adopt another cwd.
+    var directory:ChatDirectory?
     var receipt:ReplyDestination { .desktop(owner,route) }
     @MainActor func matches(_ target:WorkDesktopSession.Target)->Bool {
-        if let stable {return (target.channel?.record ?? target.indexed)?.managedID==stable}
-        return target.id==route
+        if let stable {
+            guard (target.channel?.record ?? target.indexed)?.managedID==stable else{return false}
+        } else if target.id != route {return false}
+        if let directory {
+            guard let actual=target.channel?.resolvedFolder, directory.resolve()==actual else{return false}
+        }
+        return true
     }
 }
 
@@ -32,6 +40,7 @@ struct WorkRecent:Identifiable,Codable,Equatable {
     var groupIndexed: Bool?
     var customTitle:String?
     var fromOddot:Bool?
+    var inheritedHomeDirectory: Bool?
     var displayTitle:String { customTitle ?? title }
 }
 
@@ -175,7 +184,8 @@ struct WorkRecent:Identifiable,Codable,Equatable {
         let custom = old == nil && sent ? app.desk.dispatchTitles?[id] : old?.customTitle
         let meta=WorkRecent(id:id,title:String(work.tabTitle.prefix(80)),agent:work.agent,folder:work.folder,
                             cli:work.cli,time:time,archived:old?.archived,peerGroup:work.peerGroup,groupIndexed:true,
-                            customTitle:custom,fromOddot:sent ? true : nil)
+                            customTitle:custom,fromOddot:sent ? true : nil,
+                            inheritedHomeDirectory:work.inheritedHomeDirectory == nil ? nil : true)
         guard let data=try? work.updateSnapshot(includeTabs:false) else{return}
         writer.async {
             do {
@@ -194,7 +204,7 @@ struct WorkRecent:Identifiable,Codable,Equatable {
               let app=owner.memoryApp, directory==location(app.home) else{return}
         let stable=(target.channel?.record ?? target.indexed)?.managedID
         let route=DesktopBookmark(owner:owner.address,route:target.id,stable:stable,
-            orcaHost:target.orca?.environment,windowMode:target.desktop != nil)
+            orcaHost:target.orca?.environment,windowMode:target.desktop != nil,directory:target.channel?.directory)
         let old=rows.first { entry in
             guard let saved=entry.desktop else{return false}
             return (saved.owner==route.owner && saved.route==route.route) ||
@@ -299,7 +309,12 @@ struct WorkRecent:Identifiable,Codable,Equatable {
             desktop.windowMode=mark.windowMode
             let match=desktop.targets.first(where:mark.matches)
             if let match {desktop.select(match.id)}
-            else {desktop.selected=mark.route;desktop.recentRequest=mark}
+            else {
+                desktop.targets=[]
+                desktop.state = .loading
+                desktop.selected=mark.route
+                desktop.recentRequest=mark
+            }
             work.surface = .desktop
             tabs.selected=work === WorkSession.shared ? nil:work.tab
             app.section = .work

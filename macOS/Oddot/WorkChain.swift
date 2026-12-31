@@ -31,6 +31,8 @@ struct WorkLaunch: Identifiable, Codable {
     var remoteServerID: String?
     var remoteDirectory: String?
     var memberID: String?
+    // Kept on the Mac only. A default Home path is never part of a tool receipt.
+    var inheritedHomeDirectory: ChatDirectory?
     var agent: WorkAgent? { WorkAgent(rawValue: provider) }
 
     // Keep the user's original task for display and idempotency. Only the
@@ -70,7 +72,7 @@ struct WorkLaunch: Identifiable, Codable {
     }
     func page(offset: Int) -> [String: Any] {
         var out: [String: Any] = [
-            "id": id.uuidString, "agent": provider, "directory": directory.path, "access": level,
+            "id": id.uuidString, "agent": provider, "access": level,
             "sender": "oddot", "oddot_id": targetID ?? WorkRoute.native(id).session,
             "transport": targetID == nil ? "cli" : (pairedTarget == true ? "oddot" : "desktop"),
             "memory_scope": memoryScope?.mode.rawValue ?? "off",
@@ -82,6 +84,8 @@ struct WorkLaunch: Identifiable, Codable {
             out["directory"] = remoteDirectory ?? "~"
             out["transport"] = "ssh"
             if failure == "unconfirmed_after_restart" { out["status"] = "unverifiable"; out["liveness"] = "unverifiable" }
+        } else if inheritedHomeDirectory == nil && targetID == nil && memberID == nil {
+            out["directory"] = directory.path
         }
         if let memberID { out["target_id"] = memberID; out["oddot_id"] = memberID }
         if let targetID {
@@ -148,6 +152,7 @@ extension WorkSession {
                   member.folder == item.directory, member.remoteServerID == item.remoteServerID else { return false }
         } else {
             worker.update(agent: agent, directory: item.directory)
+            worker.inheritedHomeDirectory = item.inheritedHomeDirectory
             worker.memoryApp = memoryApp
             if let server = item.remoteServerID {
                 guard let profile = RemoteHostStore.shared.profile(server),
@@ -250,7 +255,7 @@ extension WorkSession {
     let question: UUID
     let defaultAgent: WorkAgent
     let home: URL
-    private let defaultDirectory: URL?
+    let defaultDirectory: ChatDirectory?
     private let session: WorkSession
     private let policy: UUID
     private let events = AsyncStream<UUID>.makeStream()
@@ -302,7 +307,9 @@ extension WorkSession {
         }
         guard attemptedCreation.insert(key).inserted else { return blocked("creation_unconfirmed_check_desktop") }
         if provider == .codex || provider.usesACP {
-            let binding=DesktopChannel(provider,folder:app.projectRoot)
+            guard let folder = defaultDirectory?.resolve() else { return blocked("invalid_directory") }
+            let binding = DesktopChannel(provider, folder: folder)
+            guard binding.directory == defaultDirectory, binding.available else { return blocked("invalid_directory") }
             NativeDestinations.shared.bind(binding)
             createdDesktop[key]=binding.id
             return ["status":"ready","target":binding.entry.info,"message_sent":false,
@@ -336,7 +343,9 @@ extension WorkSession {
         home = app.home
         self.session = session
         session.memoryApp = app
-        self.defaultDirectory = session.folder?.standardizedFileURL
+        // Pin the origin before the first suspension. The visible Home and Work tabs
+        // can both change while this request or its follow-up is in flight.
+        self.defaultDirectory = app.chatDirectoryBinding(chat)?.prepared(defaultRoot: app.defaultChatDirectory)
         self.policy = session.policyRevision
     }
 
@@ -346,7 +355,8 @@ extension WorkSession {
         let spokenCallback = app.voice.workCallbacks.owns(self)
         guard policyValid, app.home == home, app.isChatPending(chat) || spokenCallback, app.homeAccess == .full,
             (!OddotEdition.isDeepSeek || (app.homeProviderReady && homeRoute?.stillSelected == true)), !app.storageProblem,
-            let thread = app.desk.chats.first(where: { $0.id == chat })
+            let thread = app.desk.chats.first(where: { $0.id == chat }),
+            let directory = defaultDirectory?.resolve(), app.directoryForChat(chat) == directory
         else { return false }
         if spokenCallback {
             return app.effectiveHomeAccess == .full && thread.entries.contains { $0.user && $0.id == question }
@@ -435,8 +445,15 @@ extension WorkSession {
             directory = WorkSession.remoteMarker(server,chosen)
         } else {
             if let path, !path.hasPrefix("/") || !valid(path, limit:4096) { return blocked("invalid_directory") }
-            directory = member?.folder ?? (path.map { URL(fileURLWithPath:$0,isDirectory:true).standardizedFileURL }
-                ?? defaultDirectory ?? app.projectRoot).resolvingSymlinksInPath()
+            if let member {
+                guard let folder = member.folder, member.homeDirectoryValid else { return blocked("invalid_directory") }
+                directory = folder
+            } else if let path {
+                directory = URL(fileURLWithPath:path,isDirectory:true).standardizedFileURL.resolvingSymlinksInPath()
+            } else {
+                guard let folder = defaultDirectory?.resolve() else { return blocked("invalid_directory") }
+                directory = folder
+            }
             var folder: ObjCBool = false
             guard directory.isFileURL, FileManager.default.fileExists(atPath:directory.path,isDirectory:&folder),folder.boolValue
             else { return blocked("invalid_directory") }
@@ -493,7 +510,12 @@ extension WorkSession {
             level: (member?.access ?? session.dispatchAccess(agent)).rawValue, text: text, memoryScope: memory, targetID: target,
             attachmentIDs: refs, pairedTarget: binding?.paired != nil)
         launch.remoteServerID = remote?.id; launch.remoteDirectory = remotePath; launch.memberID = member?.node.actorID
-        if member != nil { launch.targetID = nil }
+        if let member {
+            launch.targetID = nil
+            launch.inheritedHomeDirectory = member.inheritedHomeDirectory
+        } else if remote == nil && path == nil {
+            launch.inheritedHomeDirectory = defaultDirectory
+        }
         guard session.dispatch(launch, english: app.english, member:member, settled: { [weak self] id in self?.settled(id) }) else {
             return blocked("work_unavailable")
         }

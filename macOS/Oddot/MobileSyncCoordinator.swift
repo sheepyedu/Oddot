@@ -1034,10 +1034,14 @@ struct MobileSyncDelta {
             let message = try text(body, "text")
             let question = log.entries.last { $0.user && $0.guidance != true }
             let full = question?.scope == "full"
+            let directory = question?.workingDirectory ?? app?.chatDirectoryBinding(id)
             guard !full || (device.maxAccess == .full && unlocked) else { throw MobileError.invalid_access }
             try validateHomePolicy(body)
             let valid: @MainActor @Sendable () -> Bool = { [weak self] in
                 guard let self, self.chatTurn(id) == turn, self.authorizePeer?(device, sid) != false else { return false }
+                if full, let app = self.app {
+                    guard let current = directory?.resolve(), app.directoryForChat(id) == current else { return false }
+                }
                 guard !(self.app?.hasPrivateTodoReference(message)
                     ?? PrivateReminderScope(records: self.records, desk: self.desk).contains(message)) else { return false }
                 return !full || (self.leases[device.id + "/" + sid] ?? .distantPast) > Date()
@@ -1052,8 +1056,9 @@ struct MobileSyncDelta {
             result["turn_id"] = turn.uuidString
             if full { result["requires_private"] = true; result["required_access"] = MobileAccess.full.rank }
             if result.mobileBool("accepted") == true {
-                let entry = Entry(user: true, text: message, scope: question?.scope, provider: question?.provider,
+                var entry = Entry(user: true, text: message, scope: question?.scope, provider: question?.provider,
                                   model: question?.model, providerDestination: question?.providerDestination, guidance: true)
+                entry.workingDirectory = directory
                 if let app, let i = app.desk.chats.firstIndex(where: { $0.id == id }), let question,
                    let index = app.desk.chats[i].entries.lastIndex(where: { $0.id == question.id }) {
                     // A reply can arrive after the turn ended. Keep it next to
@@ -1084,18 +1089,16 @@ struct MobileSyncDelta {
                 guard !app.isChatPending(id), !app.voice.active, !app.storageProblem,
                       app.chatInput.pendingTransfers == 0, selected || app.effectiveHomeAccess.rawValue == scope
                 else { throw MobileError.busy }
-                // Do not discard local files, memories, draft text or sidebar selection.
-                let old = (app.chatID, app.chatInput.address, app.draft, app.chosen, app.chatInput.files, app.chatInput.error)
-                defer {
-                    app.chatID = old.0
-                    app.chatInput.address = old.1
-                    (app.draft, app.chosen, app.chatInput.files, app.chatInput.error) = (old.2, old.3, old.4, old.5)
+                // Never accept a phone-supplied cwd or borrow the Mac's unsent draft directory.
+                let old = (app.draft, app.chosen, app.chatInput.files, app.chatInput.error)
+                defer { (app.draft, app.chosen, app.chatInput.files, app.chatInput.error) = old }
+                try app.withTemporaryChat(original?.id) {
+                    app.chatInput.address = id
+                    if scope == "full", app.directoryForChat(original?.id) == nil { throw MobileError.unavailable }
+                    (app.draft, app.chosen, app.chatInput.files) = (message, ids, [])
+                    app.send(records: records.filter { !$0.isPrivate }, singleAction: selected)
+                    guard app.homeRequest(for: id) != nil else { throw MobileError.unavailable }
                 }
-                app.chatID = original?.id
-                app.chatInput.address = id
-                (app.draft, app.chosen, app.chatInput.files) = (message, ids, [])
-                app.send(records: records.filter { !$0.isPrivate }, singleAction: selected)
-                guard app.homeRequest(for: id) != nil else { throw MobileError.unavailable }
             } else if let test {
                 log.entries.append(Entry(user: true, text: message, scope: scope))
                 test.desk.chats.removeAll { $0.id == id }
@@ -1174,7 +1177,8 @@ struct MobileSyncDelta {
             gates += (self.gates[item.address] ?? []).map(\.packet)
             var row: MobileJSON = ["id": item.address.uuidString, "session_id": item.address.uuidString,
                 "agent": item.agent.rawValue, "title": String(item.tabTitle.prefix(128)), "model": item.options.model,
-                "cwd": item.remoteDirectory ?? item.folder?.path ?? "", "is_remote": item.remoteServerID != nil,
+                "cwd": item.remoteDirectory ?? (item.inheritedHomeDirectory == nil ? item.folder?.path ?? "" : ""),
+                "is_remote": item.remoteServerID != nil,
                 "access": MobileAccess(rawValue: item.access.rawValue)?.wire ?? "readOnly", "live": item.active,
                 "status": gates.isEmpty ? (item.active ? "running" : item.error == nil ? "idle" : "failed") : "waiting",
                 "gates": gates, "last_seq": item.lines.count, "host_name": item.hostLabel]
@@ -1186,7 +1190,8 @@ struct MobileSyncDelta {
         }
         for row in WorkHistory.shared.rows.filter({ !ids.contains($0.id) && $0.desktop == nil }).prefix(200) {
             var summary: MobileJSON = ["id": row.id.uuidString, "session_id": row.id.uuidString, "agent": row.agent.rawValue,
-                "title": row.displayTitle, "cwd": row.folder?.path ?? "", "status": "idle", "live": false,
+                "title": row.displayTitle, "cwd": row.inheritedHomeDirectory == true ? "" : row.folder?.path ?? "",
+                "status": "idle", "live": false,
                 "updated": row.time.formatted(.iso8601), "archived": row.archived == true]
             summary["started_at"] = desk.dispatchReceipts?.first(where: { $0.id == row.id })?.started.formatted(.iso8601)
             result.append(summary)
