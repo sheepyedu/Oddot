@@ -24,30 +24,33 @@ extension MemoryTools {
             return source == "feishu-workspace" ? [id, strippingIndex(id, ":part:")] : [id]
         }
         return try withCache(root: root, file: file) { db in
+            let revision = media.contains(where: { $0.revision != nil }) ? "m.updated" : "NULL"
             let sql = im ? """
-                SELECT m.id,c.id,m.ts \(visibleFeishu)
+                SELECT m.id,c.id,m.ts,\(revision) \(visibleFeishu)
                   AND m.kind IN ('image','audio','media','video','file','post')
                   AND m.id IN (SELECT value FROM json_each(?))
-                """ : "SELECT id,'',ts FROM events WHERE id IN (SELECT value FROM json_each(?))"
+                """ : "SELECT id,'',ts,NULL FROM events WHERE id IN (SELECT value FROM json_each(?))"
             var statement: OpaquePointer?
             defer { sqlite3_finalize(statement) }
             let keys = String(decoding: try JSONEncoder().encode(parents.flatMap { $0 }), as: UTF8.self)
             guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement,
                   sqlite3_bind_text(statement, 1, keys, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK
             else { throw Issue.unavailable }
-            var visible = [String: (chat: String, time: Int64)]()
+            var visible = [String: (chat: String, time: Int64, revision: Int64)]()
             while true {
                 try Task.checkCancellation()
                 switch sqlite3_step(statement) {
                 case SQLITE_ROW:
                     if let id = sqlite3_column_text(statement, 0), let chat = sqlite3_column_text(statement, 1) {
-                        visible[String(cString: id)] = (String(cString: chat), sqlite3_column_int64(statement, 2))
+                        visible[String(cString: id)] = (String(cString: chat), sqlite3_column_int64(statement, 2),
+                                                         sqlite3_column_int64(statement, 3))
                     }
                 case SQLITE_DONE:
                     return zip(media, parents).compactMap { item, ids in
                         let time = Int64((item.messageDate.timeIntervalSince1970 * 1000).rounded())
                         return ids.contains { id in
-                            guard let parent = visible[id], parent.time == time else { return false }
+                            guard let parent = visible[id], parent.time == time,
+                                  item.revision == nil || item.revision == parent.revision else { return false }
                             return !im || item.scopeKey.isEmpty || item.scopeKey == parent.chat
                         } ? item : nil
                     }

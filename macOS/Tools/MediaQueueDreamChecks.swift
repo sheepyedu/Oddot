@@ -195,6 +195,20 @@ import SQLite3
         let boundary = try MediaQueueStore.committedResults(root: root, source: "feishu", start: then,
                                                            end: Date(timeIntervalSince1970: 1_700_000_001.123))
         precondition(boundary.map(\.sourceRef) == ["m"])
+        try config(root, #"{"version":1,"sources":{"feishu":true},"limitedPacks":{"feishu":["ocr"]}}"#)
+        let limited = try read()
+        precondition(limited.contains { $0.ref == ref } && !limited.contains { $0.text == "orchard 2" })
+        precondition(search(root, "feishu", "orchard 2").isEmpty)
+        try config(root, on)
+        try sql(original, "ALTER TABLE messages ADD COLUMN updated INTEGER; UPDATE messages SET updated=ts")
+        try sql(queue(root), #"UPDATE jobs SET locator_json='{"revision":1700000000123}' WHERE job_id='1'"#)
+        precondition(search(root, "feishu", "orchard 1").count == 1)
+        try sql(original, "UPDATE messages SET updated=updated+1 WHERE id='m'")
+        precondition(search(root, "feishu", "orchard 1").isEmpty)
+        let edited = try read()
+        precondition(!edited.contains { $0.ref == ref })
+        try sql(original, "UPDATE messages SET updated=ts")
+        print("PASS limited-pack access and edited attachment revisions in Dreaming and search")
         try sql(queue(root), """
             INSERT INTO staged_results SELECT source,source_ref,pack,media_kind,message_time_ms,chat_title,sender,mine,
                 direct_key,scope_key,'new',printf('%02000d',0)||'watermelon',1800000000001 FROM jobs WHERE job_id='1';
@@ -253,6 +267,8 @@ import SQLite3
         print("PASS 90-second quiet window, 50-item/30-second cap, active lease and source clear notification")
 
         let fixtures = Bundle.main.executableURL!.deletingLastPathComponent()
+        try await resumedBatchChecks(root: root.appendingPathComponent("backlog"))
+        try await usageChecks(root: root.appendingPathComponent("usage"))
         try await lifecycle(root: root.appendingPathComponent("lifecycle"))
         try await accountChecks(root: root.appendingPathComponent("account"), original: original)
         try extraChecks(root: root, catalog: fixtures.appendingPathComponent("catalog"))
@@ -275,6 +291,86 @@ import SQLite3
         precondition(MediaQueueStore.committedWatermark(root: other, source: "wechat-export") == nil)
         precondition(MediaQueueStore.committedWatermark(root: root, source: "wechat-export") != nil)
         print("PASS redirected store rejected")
+    }
+
+    @MainActor static func resumedBatchChecks(root: URL) async throws {
+        _ = try MediaQueueStore.commitStagedBatch(root: root)
+        try config(root, #"{"version":1,"sources":{"feishu":true}}"#)
+        try sql(queue(root), """
+            WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<43)
+            INSERT INTO staged_results(source,source_ref,pack,media_kind,message_time_ms,content_hash,extracted_text,created_at)
+            SELECT 'feishu','old'||x,'ocr','image',1700000000123+x,'h','test',
+                   CASE WHEN x=1 THEN 1799999910000 ELSE 1800000000000 END FROM n;
+            INSERT INTO meta(key,value) VALUES('last_result_at','1800000000000');
+            INSERT INTO jobs(job_id,source,source_ref,pack,media_kind,locator_json,message_time_ms,enqueued_at,retry_at)
+            VALUES ('wait','feishu','pending','ocr','image','{}',1700000000123,1,1800000300);
+            """)
+        let state = try MediaQueueStore.state(root: root)
+        precondition(state.staged == 43 && state.pending == 1)
+        precondition(state.delay(at: now.addingTimeInterval(-1)) == 1 && state.delay(at: now) == 0)
+        let activity = DreamActivityProbe()
+        let runtime = MediaQueueRuntime(clock: { now }, busy: { activity.isBusy() },
+                                        runner: { _ in preconditionFailure("premature retry") })
+        defer { runtime.stop() }
+        runtime.start(root: root)
+        try await eventually { activity.checks > 0 }
+        let held = try MediaQueueStore.state(root: root)
+        precondition(held.staged == 43)
+        activity.busy = false
+        // No app activation or manual kick. The busy retry must wake on its own.
+        for _ in 0..<160 {
+            if MediaQueueStore.committedWatermark(root: root, source: "feishu") == "1" { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let published = try MediaQueueStore.state(root: root)
+        precondition(published.staged == 0 && published.pending == 1 && published.lastBatch == now.timeIntervalSince1970)
+        print("PASS 43 restored drafts: oldest-result deadline, busy hold and automatic wake")
+    }
+
+    @MainActor static func usageChecks(root: URL) async throws {
+        _ = try MediaQueueStore.commitStagedBatch(root: root)
+        try config(root, #"{"version":1,"sources":{"feishu":true}}"#)
+        try ConnectorTiming.save(["feishu": ConnectorTiming(enabled: false)], root: root)
+        try sql(queue(root), """
+            INSERT INTO jobs(job_id,source,source_ref,pack,media_kind,locator_json,message_time_ms,enqueued_at)
+            VALUES ('1','feishu','m','ocr','image','{}',1700000000123,1799999999000);
+            INSERT INTO staged_results(source,source_ref,pack,media_kind,message_time_ms,content_hash,extracted_text,created_at)
+            VALUES ('feishu','old','ocr','image',1700000000123,'h','discarded',1800000000000);
+            """)
+        let discarded = try MediaQueueStore.commitStagedBatch(root: root)
+        let state = try MediaQueueStore.state(root: root)
+        precondition(discarded.count == 0 && state.staged == 0)
+        let decoder = Decoder()
+        let runtime = MediaQueueRuntime(clock: { now }, busy: { false }, runner: { try await decoder.run($0) })
+        defer { runtime.stop() }
+        runtime.start(root: root)
+        try await Task.sleep(for: .milliseconds(150))
+        let calls = await decoder.calls
+        precondition(calls == 0 && MediaQueueStore.committedWatermark(root: root, source: "feishu") == nil)
+        try ConnectorTiming.save(["feishu": ConnectorTiming(enabled: true)], root: root)
+        NotificationCenter.default.post(name: .init("oddot.mediaQueue.usageChanged"), object: nil,
+                                        userInfo: ["source": "feishu", "enabled": true])
+        try await eventually { MediaQueueStore.committedWatermark(root: root, source: "feishu") == "1" }
+        let resumed = await decoder.calls
+        precondition(resumed == 1)
+        runtime.stop()
+        let next = root.appendingPathComponent("retry")
+        _ = try MediaQueueStore.commitStagedBatch(root: next)
+        try config(next, #"{"version":1,"sources":{"feishu":true,"feishu-workspace":true}}"#)
+        try ConnectorTiming.save(["feishu-workspace": ConnectorTiming(enabled: false)], root: next)
+        try sql(queue(next), """
+            INSERT INTO jobs(job_id,source,source_ref,pack,media_kind,locator_json,message_time_ms,enqueued_at,retry_at)
+            VALUES ('blocked','feishu-workspace','x','ocr','image','{}',1700000000123,1,0),
+                   ('1','feishu','m','ocr','image','{}',1700000000123,2,\(Int(Date().timeIntervalSince1970)+1));
+            """)
+        let retryDecoder = Decoder()
+        let retrier = MediaQueueRuntime(busy: { false }, runner: { try await retryDecoder.run($0) })
+        defer { retrier.stop() }
+        retrier.start(root: next)
+        try await eventually { MediaQueueStore.queueCounts(root: next)["ocr"]?.done == 1 }
+        let retries = await retryDecoder.calls
+        precondition(retries == 1 && MediaQueueStore.queueCounts(root: next)["ocr"]?.pending == 1)
+        print("PASS Feishu usage switch fences disabled drafts, resumes on consent and preserves other retries")
     }
 
     @MainActor static func accountChecks(root: URL, original: URL) async throws {

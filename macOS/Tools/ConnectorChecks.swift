@@ -75,6 +75,22 @@ import SQLite3
         let database = folder.appendingPathComponent("media-queue-v1.sqlite3")
         let slot = "account-feishu-2"
         let legacy = "feishu@2"
+        let partial = root.appendingPathComponent("partial")
+        let partialPacks = partial.appendingPathComponent("oddot/media-v1")
+        try fm.createDirectory(at: partialPacks, withIntermediateDirectories: true)
+        try fm.copyItem(at: URL(fileURLWithPath: "../connectors/open-platform/media/ocr.json"), to: partialPacks.appendingPathComponent("ocr.json"))
+        precondition((try? MultimodalConfigStore.enableReady([], for: slot, root: partial)) == nil)
+        precondition((try? MultimodalConfigStore.enableReady([.document], for: slot, root: partial)) == nil)
+        precondition((try? MultimodalConfigStore.enableReady([.ocr], for: "wechat", root: partial)) == nil)
+        precondition(!MultimodalConfigStore.isEnabled(slot, root: partial))
+        try MultimodalConfigStore.enableReady([.ocr], for: legacy, root: partial)
+        try fm.copyItem(at: URL(fileURLWithPath: "../connectors/open-platform/media/document.json"), to: partialPacks.appendingPathComponent("document.json"))
+        precondition(MultimodalConfigStore.approvedPacks(slot, root: partial) == [.ocr])
+        precondition(MultimodalConfigStore.approvedPacks("feishu", root: partial).isEmpty)
+        try MultimodalConfigStore.setEnabled(false, for: legacy, root: partial)
+        precondition(MultimodalConfigStore.approvedPacks(slot, root: partial).isEmpty)
+        print("PASS explicit partial Feishu consent, no inherited or newly installed packs")
+
         let center = NotificationCenter.default
         var tokens = Set<AnyCancellable>()
         defer { tokens.removeAll() }
@@ -178,7 +194,7 @@ import SQLite3
         let queue = MediaQueueObserver(root: root)
         queue.refresh(root: root)
         try await waitUntil { queue.totalPending == 3 }
-        precondition(queue.stats[.ocr] == PackQueueStats(pending: 2, processing: 1))
+        precondition(queue.stats[.ocr] == PackQueueStats(pending: 2, processing: 1, denied: 1, skipped: 1))
         precondition(queue.stats[.frames]?.done == 1 && queue.stats[.document]?.failed == 1)
         precondition(sqlite3_exec(db, "UPDATE jobs SET status='done' WHERE pack='ocr'", nil, nil, nil) == SQLITE_OK)
         center.post(name: Notification.Name("oddot.mediaQueue.updated"), object: nil)
@@ -599,7 +615,19 @@ import SQLite3
             precondition(source.installed(imported) && !source.item(imported).connected)
             for english in [false, true] {
                 let guide = source.guide(imported, en: english)
-                precondition(!guide.isEmpty && guide == ExtraSource.catalogGuide(entry.guide, agent: entry.agent, english: english))
+                let original = ExtraSource.catalogGuide(entry.guide, agent: entry.agent, english: english)
+                var expected = original
+                if source.id == "feishu-workspace" {
+                    // Previously signed catalogs described docs as also fetching full text.
+                    // Only that sentence may differ from the distributed package.
+                    let outdated = english ? "Drive listings include readable Docx text." : "其中 `docs` 读取云盘列表及可访问的 Docx 正文。"
+                    let corrected = english
+                        ? "Use docs for file listings, docs,bodies for text, or docs,bodies,images for text and images."
+                        : "其中 `docs` 只读取文件列表。需要正文请加 `,bodies`，同时需要配图请选 `docs,bodies,images`。"
+                    expected = original.replacingOccurrences(of: outdated, with: corrected)
+                    precondition(guide.contains("docs,bodies,images") && !guide.contains(outdated))
+                }
+                precondition(!guide.isEmpty && guide == expected, "Unexpected catalog guide for " + source.id)
             }
         }
         print("PASS offline catalog pins, bilingual import, tampered package rejection and no implicit connection")

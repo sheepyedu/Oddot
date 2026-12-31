@@ -18,6 +18,7 @@ struct SetupReply: Decodable, Sendable {
     var observed: Int?
     var new: Int?
     var skipped: Int?
+    var unavailableCount: Int?
 }
 struct SetupRequest: Encodable, Sendable {
     var source: String
@@ -29,21 +30,29 @@ struct SetupRequest: Encodable, Sendable {
     var path = ""
     var days = 7
     var chat = false
+    var purpose: String?
+    var profile: String?
+    var stamp: String?
+    var newProfile: Bool?
 
     func wireRequest() -> Self {
         if operation == "feishu_reauthorize" {
             return Self(source: ConnectorAccount.provider(source), operation: operation)
+        }
+        if operation.hasPrefix("feishu_cli_") {
+            // No typed OAuth credentials, token, chat IDs or old profile proof
+            // may follow a user into a fresh CLI authorization.
+            let fresh = newProfile == true && operation == "feishu_cli_connect"
+            return Self(source: ConnectorAccount.provider(source), operation: operation, purpose: "chat",
+                        profile: fresh ? nil : profile, stamp: fresh ? nil : stamp, newProfile: fresh ? true : nil)
         }
         var payload = self
         payload.source = ConnectorAccount.provider(source)
         return payload
     }
 
-    func run(root: URL = OddotEdition.appSupportURL) -> SetupReply {
-        let failed = SetupReply(ok: false, error: "runtime")
-        guard let url = Bundle.main.executableURL, ConnectorRuntime.installed,
-            let bytes = try? JSONEncoder().encode(wireRequest()), bytes.count <= 2_097_152
-        else { return failed }
+    func setupProcess(root: URL) -> (Process, FileHandle, FileHandle)? {
+        guard let url = Bundle.main.executableURL, ConnectorRuntime.installed else { return nil }
         let p = Process()
         let input = Pipe()
         let output = Pipe()
@@ -57,6 +66,13 @@ struct SetupRequest: Encodable, Sendable {
         p.standardError = FileHandle.nullDevice
         let writer = input.fileHandleForWriting
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        return (p, writer, output.fileHandleForReading)
+    }
+
+    func run(root: URL = OddotEdition.appSupportURL) -> SetupReply {
+        let failed = SetupReply(ok: false, error: "runtime")
+        guard let bytes = try? JSONEncoder().encode(wireRequest()), bytes.count <= 2_097_152,
+              let (p, writer, reader) = setupProcess(root: root) else { return failed }
         do {
             try p.run()
             let stop = DispatchWorkItem { if p.isRunning { p.terminate() } }
@@ -64,7 +80,7 @@ struct SetupRequest: Encodable, Sendable {
             defer { stop.cancel() }
             try writer.write(contentsOf: bytes)
             try writer.close()
-            let data = try output.fileHandleForReading.readToEnd() ?? Data()
+            let data = try reader.readToEnd() ?? Data()
             p.waitUntilExit()
             let reply = try JSONDecoder().decode(SetupReply.self, from: data)
             return p.terminationStatus == 0 || !reply.ok ? reply : failed
@@ -79,13 +95,12 @@ enum ConnectorSetupDefaults {
     // Check configuration presence only. The provider validates the actual
     // identity on an explicit request to list supported repositories or chats.
     static func preferCLI(_ id: String, home: URL, root: URL? = nil) -> Bool {
-        guard ["github","feishu"].contains(id) else {return false}
+        guard ["github","feishu"].contains(ConnectorAccount.provider(id)) else {return false}
         let fm = FileManager.default
-        let location = (root ?? OddotEdition.appSupportURL(in: home)).appendingPathComponent(id)
+        let location = (root ?? OddotEdition.appSupportURL(in: home)).appendingPathComponent(ConnectorAccount.folder(id))
         if fm.fileExists(atPath: location.appendingPathComponent("use-token").path) {return false}
-        if id == "feishu" {
-            return fm.isExecutableFile(atPath:location.appendingPathComponent("lark-cli").path)
-        }
+        if ConnectorAccount.provider(id) == "feishu" { return true }
+        guard id == "github" else { return false }
         return fm.isReadableFile(atPath:home.appendingPathComponent(".config/gh/hosts.yml").path)
             && ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"].contains(where:fm.isExecutableFile(atPath:))
     }
@@ -115,11 +130,27 @@ struct ConnectorSetup: View {
     @State var pending = ""
     @State var imap = false
     @State var mode = 0
+    @State private var cliRunning = false
     @State private var connectedThisVisit = false
     @State private var processingSlowly = false
     @State private var activeRequest: UUID?
     @State private var attemptedDefaults = false
     @ObservedObject var editingHub = ConnectorHub.shared
+    private var feishuCLI: Bool { id == "feishu" && mode == 2 }
+    private var usesFeishuToken: Bool {
+        id == "feishu" && !ConnectorSetupDefaults.preferCLI(item.id, home: FileManager.default.homeDirectoryForCurrentUser, root: editingHub.root)
+    }
+    private var showChoices: Bool {
+        choices && (id != "feishu" || result != nil || (!feishuCLI && usesFeishuToken))
+    }
+    private func resetFeishuChoices() {
+        result = nil
+        selected = []
+        original = []
+        query = ""
+        feedback = ""
+        failed = false
+    }
     func t(_ zh: String, _ en: String) -> String { app.t(zh, en) }
     func label(_ r: SetupRow) -> String {
         if id == "oddot" {
@@ -148,8 +179,9 @@ struct ConnectorSetup: View {
         if p.runModal() == .OK, let url = p.url { path = url.path }
     }
     func problem(_ code: String) -> String {
-        if ConnectorReadFailure.isMail(id) || code.hasPrefix("feishu_") || ["reader_signature_invalid", "ReaderSignatureError"].contains(code),
+        if ConnectorReadFailure.isMail(id) || code.hasPrefix("feishu_") || feishuCLI || ["reader_signature_invalid", "ReaderSignatureError"].contains(code),
            let problem = ConnectorReadFailure.classify(code, for: id) {
+            if id == "feishu", problem == .binding { return t("请选择原飞书账号和应用，其他账号请新建连接。", "Select the original Feishu account and app. Add a separate connection for another account.") }
             return problem.hint(item.title(app.english), english: app.english)
         }
         switch code {
@@ -189,6 +221,7 @@ struct ConnectorSetup: View {
             return id=="github" ? t("请切换到「访问令牌」页直接连接。","Switch to the Access token tab to connect directly.")
                 : t("请使用「浏览器授权」或「临时令牌」连接。","Use Browser OAuth or a temporary user token to connect.")
         case "login_required","not_configured","unauthorized","not_authorized","http_401","RefreshError","invalid_token","invalid_app","scope_or_refresh_token":
+            if feishuCLI { return t("请重新检测飞书 CLI，并用原账号登录。", "Check Feishu CLI again and sign in with the original account.") }
             if id=="feishu" { return t("请在浏览器重新授权，或在「临时令牌」页填写 App ID 和用户访问令牌。","Authorize again in your browser, or enter your App ID and user access token.") }
             return t("请重新登录，或换用有效的授权令牌。","Sign in again or use a valid access token.")
         case "http_403","access_denied","forbidden","invalid_scope":
@@ -224,7 +257,7 @@ struct ConnectorSetup: View {
         }
     }
     func perform(_ op: String) {
-        guard !busy else { return }
+        guard !busy, !cliRunning else { return }
         if editingHub.busyID != nil && !["inventory","check"].contains(op) {
             feedback = t("请等当前同步完成后再保存。", "Wait for the current sync to finish before saving.")
             failed = true
@@ -241,7 +274,7 @@ struct ConnectorSetup: View {
         feedback = ""
         permissionURL = nil
         let req = SetupRequest(
-            source: item.id, operation: op, account: account, secret: ["token", "gmail_app", "feishu_oauth"].contains(op) ? secret : "", selected: selected.sorted(),
+            source: item.id, operation: op, account: feishuCLI ? "" : account, secret: ["token", "gmail_app", "feishu_oauth"].contains(op) ? secret : "", selected: selected.sorted(),
             revision: result?.revision ?? "", path: path, days: days, chat: chat)
         if ["token", "gmail_app", "feishu_oauth"].contains(op) {secret = ""}
         let root = editingHub.root
@@ -308,7 +341,8 @@ struct ConnectorSetup: View {
                 } else if id=="calendar" && ["calendar_denied","calendar_write_only"].contains(code) {
                     permissionURL = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
                 }
-                if code.hasPrefix("browser_bound_") || ["bound_pending","stale","missing_scope","account_changed","source_changed","wrong_profile"].contains(code) { result=nil }
+                if code.hasPrefix("browser_bound_") || (id == "feishu" && op == "inventory")
+                    || ["bound_pending","stale","missing_scope","account_changed","source_changed","wrong_profile"].contains(code) { result=nil }
             }
             if !["inventory", "check"].contains(op) { editingHub.refresh() }
         }
@@ -328,16 +362,19 @@ struct ConnectorSetup: View {
         }
         if pending == "apply" {
             let a = selected.subtracting(original).count
-            let b = original.subtracting(selected).count
+            let unavailable = id == "feishu" ? max(result?.unavailableCount ?? 0, 0) : 0
+            let b = original.subtracting(selected).count + unavailable
             let detail =
                 id == "oddot"
                 ? t("将替换退出后仍运行的来源清单。各来源单独设置的按需或定时间隔保持不变。", "Changes which sources can run after quitting. Individual preferences are preserved.")
                 : t(
                     "只保留此次选择。范围外的缓存可能被移除，原始数据不受影响。",
                     "Only this selection is kept. Excluded cache may be removed. Originals stay intact.")
+            let dropped = unavailable == 0 ? "" : t("其中 \(unavailable) 个原会话已不可用，将从同步范围移除。",
+                                                       "This removes \(unavailable) previously selected chats that are no longer available. ")
             return t(
                 "共选 \(selected.count) 项，新增 \(a) 项，移除 \(b) 项。",
-                "\(selected.count) selected, \(a) added, \(b) removed. ") + detail
+                "\(selected.count) selected, \(a) added, \(b) removed. ") + dropped + detail
         }
         return t(
             "按当前设置读取所选资料并更新本地快照，可能替换旧缓存。",
@@ -347,10 +384,14 @@ struct ConnectorSetup: View {
         if social || id == "notion" {
             if id == "feishu" {
                 Picker("", selection: $mode) {
-                    Text(t("浏览器授权（推荐）", "Browser OAuth")).tag(0)
+                    Text(t("飞书 CLI（推荐）", "Feishu CLI (recommended)")).tag(2)
+                    Text(t("浏览器授权", "Browser OAuth")).tag(0)
                     Text(t("临时令牌", "Temp token")).tag(1)
-                    Text(t("已有 CLI", "Existing CLI")).tag(2)
-                }.labelsHidden().pickerStyle(.segmented)
+                }.labelsHidden().pickerStyle(.segmented).disabled(cliRunning)
+                    .onChange(of: mode) { _, _ in
+                        secret = ""
+                        resetFeishuChoices()
+                    }
             } else if id == "github" {
                 Picker("", selection: $mode) {
                     Text(t("访问令牌", "Access token")).tag(0)
@@ -360,7 +401,7 @@ struct ConnectorSetup: View {
             if id == "feishu" && mode == 0 {
                 // Older releases only recorded feishu_token_error. Offer the
                 // same opt-in recovery without treating it as a permanent refusal.
-                if item.connected && !connectedThisVisit && (item.readFailure == .feishuToken ||
+                if item.connected && usesFeishuToken && !connectedThisVisit && (item.readFailure == .feishuToken ||
                     (item.readFailure?.requiresFeishuAuthorization == true && item.readFailure != .feishuClient)) {
                     Button(t("用已保存的飞书应用重新授权", "Reauthorize with saved Feishu app")) {
                         perform("feishu_reauthorize")
@@ -400,8 +441,8 @@ struct ConnectorSetup: View {
                         ? t("先把目标页面共享给集成。", "Share pages with your integration first.")
                         : id == "feishu"
                             ? t(
-                                "使用临时用户令牌（约 2 小时过期）。推荐改用「浏览器授权」自动续期。",
-                                "Temporary user token (~2h expiry). Prefer Browser OAuth for auto-renewal.")
+                                "临时用户令牌约 2 小时过期。长期同步建议使用「飞书 CLI」或「浏览器授权」。",
+                                "Temporary user tokens expire in about 2 hours. Use Feishu CLI or Browser OAuth for ongoing sync.")
                             : t("只选目标仓库及所需读取权限。", "Restrict to the intended repositories and read permissions.")
                 ).foregroundStyle(Aizuri.secondary)
                 HStack {
@@ -413,15 +454,27 @@ struct ConnectorSetup: View {
                         : id == "notion" ? "https://app.notion.com/developers/connections" : "https://open.feishu.cn/app"
                     Link(t("前往服务商", "Open provider"), destination: URL(string: link)!)
                 }
+            } else if feishuCLI {
+                FeishuCLISetup(instance: item.id, root: editingHub.root, usesToken: usesFeishuToken,
+                               configured: item.connected, hasChoices: result != nil, syncing: editingHub.busyID != nil,
+                               running: $cliRunning, resetSelection: resetFeishuChoices,
+                               loadLegacy: { perform("inventory") }, showOAuth: { mode = 0 }) {
+                    editingHub.feishuAuthorized(item.id)
+                    editingHub.refresh()
+                    perform("inventory")
+                } disconnected: {
+                    connectedThisVisit = false
+                    editingHub.mediaSourceDisconnected(item.id)
+                    editingHub.refresh()
+                }
             } else {
                 if let slot = ConnectorAccount(item.id) {
-                    let config = id == "feishu" ? "--profile " + OddotEdition.feishuProfile + "-" + slot.id
-                        : "GH_CONFIG_DIR=\"$HOME/Library/Application Support/\(OddotEdition.appSupportDirectoryName)/\(slot.relative)/github/gh\""
+                    let config = "GH_CONFIG_DIR=\"$HOME/Library/Application Support/\(OddotEdition.appSupportDirectoryName)/\(slot.relative)/github/gh\""
                     Text(t("请使用已单独登录的 CLI 配置。也可以切换到上方的授权方式。", "Use a separately signed-in CLI profile, or choose another sign-in method above."))
                     Text(verbatim: config).font(.caption.monospaced()).textSelection(.enabled)
                 } else {
-                    Text(t("使用本机已登录的 gh 或飞书 \(OddotEdition.feishuProfile) 配置。切换前确认当前账号。",
-                           "Use signed-in gh or Feishu’s \(OddotEdition.feishuProfile) profile. Confirm the active identity."))
+                    Text(t("使用本机已登录的 gh 配置。切换前确认当前账号。",
+                           "Use your signed-in gh profile. Confirm the active identity."))
                 }
                 if FileManager.default.fileExists(atPath: ConnectorBridge.home.appendingPathComponent(ConnectorAccount.folder(item.id)+"/use-token").path) {
                     Button(t("切换到 CLI", "Use CLI")) { ask("cli") }
@@ -496,7 +549,7 @@ struct ConnectorSetup: View {
                     .disabled(!item.connected && !connectedThisVisit && item.lastSync == nil)
             }
         }
-        if (social || cloud) && (item.connected || connectedThisVisit) && !(id == "feishu" ? mode == 2 : social && mode == 1) {
+        if (social || cloud) && (id == "feishu" ? usesFeishuToken && !feishuCLI : (item.connected || connectedThisVisit) && !(social && mode == 1)) {
             Button(t("移除本机凭据", "Remove saved credential"), role: .destructive) { ask("disconnect") }.buttonStyle(
                 .link)
         }
@@ -526,6 +579,12 @@ struct ConnectorSetup: View {
         }
         if let result {
             if social, let who=result.account { Label(who,systemImage:"person.crop.circle").font(.headline) }
+            if id == "feishu", let count = result.unavailableCount, count > 0 {
+                Label(t("\(count) 个原会话已不可用，保存后将从同步范围移除。",
+                        "\(count) previously selected chats are unavailable and will be removed from sync when you save."),
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(Aizuri.warning).fixedSize(horizontal: false, vertical: true)
+            }
             if result.dynamic == true {
                 Text(t("原范围包含未来新增项。保存后会改成下方固定清单。", "Saving replaces the dynamic selection with a fixed list."))
                     .foregroundStyle(Aizuri.warning)
@@ -563,16 +622,16 @@ struct ConnectorSetup: View {
                     Text(t("设置仅保存在这台 Mac", "Settings stay on this Mac")).foregroundStyle(Aizuri.secondary)
                 }
                 Spacer()
-                if choices {
+                if showChoices {
                     Button(result == nil ? t("读取范围", "Load choices") : t("重新读取", "Reload")) { perform("inventory") }
-                        .disabled(busy)
+                        .disabled(busy || cliRunning)
                 }
             }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     authFields
-                    if choices {
+                    if showChoices {
                         if social { Divider() }
                         if result == nil {
                             Text(
@@ -607,9 +666,9 @@ struct ConnectorSetup: View {
             }
             Divider()
             HStack {
-                Button(t("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(feishuCLI && result == nil ? t("关闭", "Close") : t("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if choices {
+                if showChoices {
                     Button(
                         id == "oddot"
                             ? t("保存计划", "Save schedule")
@@ -617,21 +676,21 @@ struct ConnectorSetup: View {
                     ) { ask("apply") }
                     .buttonStyle(.borderedProminent)
                     .disabled(
-                        editingHub.busyID != nil || result == nil || (selected.isEmpty && id != "oddot")
+                        editingHub.busyID != nil || cliRunning || result == nil || (selected.isEmpty && id != "oddot")
                             || (id == "x" && (account.isEmpty || path.isEmpty)))
                 }
             }.disabled(busy)
-        }.padding(24).sheetBounds(width: 580, height: 500).sheetTint(Aizuri.jade).controlSize(.regular)
+        }.padding(24).sheetBounds(width: 580, height: feishuCLI && result == nil ? (feedback.isEmpty ? 340 : 410) : 500).sheetTint(Aizuri.jade).controlSize(.regular)
             .interactiveDismissDisabled(busy)
             .onAppear {
                 guard !attemptedDefaults else { return }
                 attemptedDefaults = true
-                if item.awaitingSelection {
+                if item.awaitingSelection && (id != "feishu" || usesFeishuToken) {
                     connectedThisVisit = true
                     feedback = t("已保存授权。请读取范围，勾选项目后保存并同步。",
                                  "Access saved. Load choices, select items, then save and sync.")
                 }
-                if id == "feishu", let failure = item.readFailure, failure.requiresFeishuAuthorization {
+                if usesFeishuToken, let failure = item.readFailure, failure.requiresFeishuAuthorization {
                     mode = 0
                     failed = true
                     feedback = failure.hint(item.title(app.english), english: app.english)

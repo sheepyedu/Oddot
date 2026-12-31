@@ -141,11 +141,12 @@ enum MediaPack: String, CaseIterable, Identifiable, Sendable {
 enum MultimodalConfigStore {
     private static let name = "multimodal.json"
     private static let sources = ["feishu", "feishu-workspace", "wechat", "wechat-export"]
-    private static let limit = 1 << 20
+    private static let limit = 65536
 
     private struct Config: Codable {
         var version = 1
         var sources = Dictionary(uniqueKeysWithValues: MultimodalConfigStore.sources.map { ($0, false) })
+        var limitedPacks: [String: [String]]?
     }
 
     static func canonicalID(_ sourceID: String) -> String? {
@@ -170,6 +171,24 @@ enum MultimodalConfigStore {
         return config.sources[id] ?? legacyID(id).flatMap { config.sources[$0] } ?? false
     }
 
+    static func approvedPacks(_ sourceID: String, root: URL) -> Set<MediaPack> {
+        guard let id = canonicalID(sourceID), let dir = try? MediaStorage.directory(root) else { return [] }
+        defer { close(dir) }
+        guard let config = try? load(dir),
+              config.sources[id] ?? legacyID(id).flatMap({ config.sources[$0] }) ?? false else { return [] }
+        if let names = config.limitedPacks?[id] { return Set(names.compactMap(MediaPack.init(rawValue:))) }
+        return Set(MediaPack.allCases)
+    }
+
+    static func enableReady(_ packs: Set<MediaPack>, for sourceID: String, root: URL) throws {
+        guard let id = canonicalID(sourceID), ["feishu", "feishu-workspace"].contains(ConnectorAccount.provider(id)),
+              !packs.isEmpty, packs.allSatisfy({ $0.installed(root: root) }) else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        try update(true, id: id, root: root, disconnect: false, limited: packs)
+        notify(id, enabled: true)
+    }
+
     static func setEnabled(_ enabled: Bool, for sourceID: String, root: URL = OddotEdition.appSupportURL) throws {
         guard let id = canonicalID(sourceID) else { throw CocoaError(.fileWriteInvalidFileName) }
         try update(enabled, id: id, root: root, disconnect: false)
@@ -191,11 +210,14 @@ enum MultimodalConfigStore {
     private static func load(_ dir: Int32) throws -> Config {
         guard let bytes = try MediaStorage.read(name, in: dir, limit: limit, privateFile: true) else { return Config() }
         let config = try JSONDecoder().decode(Config.self, from: bytes)
-        guard config.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
+        guard config.version == 1, config.limitedPacks?.values.allSatisfy({ names in
+            !names.isEmpty && names.allSatisfy { MediaPack(rawValue: $0) != nil }
+        }) != false else { throw CocoaError(.fileReadCorruptFile) }
         return config
     }
 
-    private static func update(_ enabled: Bool, id: String, root: URL, disconnect: Bool) throws {
+    private static func update(_ enabled: Bool, id: String, root: URL, disconnect: Bool,
+                               limited: Set<MediaPack>? = nil) throws {
         let dir = try MediaStorage.directory(root, create: true)
         defer { close(dir) }
         guard flock(dir, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileWriteNoPermission) }
@@ -207,6 +229,9 @@ enum MultimodalConfigStore {
         } else {
             config.sources[id] = enabled
         }
+        var restrictions = config.limitedPacks ?? [:]
+        restrictions[id] = limited?.map(\.rawValue).sorted()
+        config.limitedPacks = restrictions.isEmpty ? nil : restrictions
         let bytes = try JSONEncoder().encode(config)
         guard bytes.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
         try MediaStorage.write(bytes, name: name, in: dir)
@@ -218,6 +243,8 @@ struct PackQueueStats: Equatable, Sendable {
     var processing = 0
     var done = 0
     var failed = 0
+    var denied = 0
+    var skipped = 0
 }
 
 @MainActor final class MediaQueueObserver: ObservableObject {
@@ -280,6 +307,8 @@ struct PackQueueStats: Equatable, Sendable {
             case "processing": result[pack]?.processing = count
             case "done": result[pack]?.done = count
             case "failed": result[pack]?.failed = count
+            case "denied": result[pack]?.denied = count
+            case "skipped": result[pack]?.skipped = count
             default: continue
             }
         }
@@ -438,8 +467,29 @@ struct MultimodalToggleCard: View {
     @State private var missing: [MediaPack] = []
     @State private var saveFailed = false
 
+    private var feishu: Bool {
+        ["feishu", "feishu-workspace"].contains(ConnectorAccount.provider(sourceID))
+    }
+
+    private func names(_ packs: [MediaPack]) -> String {
+        packs.map { app.t($0.name.0, $0.name.1) }.joined(separator: app.english ? ", " : "、")
+    }
+
+    private func enableReady(_ packs: [MediaPack]) {
+        saveFailed = false
+        do {
+            try MultimodalConfigStore.enableReady(Set(packs), for: sourceID, root: bridge.root)
+            enabled = true
+            missing = []
+            bridge.cancelEnable(sourceID)
+        } catch {
+            saveFailed = true
+        }
+    }
+
     private func toggle() {
         saveFailed = false
+        bridge.reload()
         missing = enabled ? [] : MediaPack.allCases.filter { !$0.installed(root: bridge.root) }
         guard missing.isEmpty else { return }
         do {
@@ -454,6 +504,16 @@ struct MultimodalToggleCard: View {
 
     private var status: String {
         if enabled {
+            if feishu {
+                let approved = MultimodalConfigStore.approvedPacks(sourceID, root: bridge.root)
+                let ready = MediaPack.allCases.filter { approved.contains($0) && bridge.ready.contains($0) }
+                let omitted = MediaPack.allCases.filter { !ready.contains($0) }
+                if !omitted.isEmpty {
+                    let active = ready.isEmpty ? app.t("暂无", "None") : names(ready)
+                    return app.t("已可用：\(active)。未启用或未就绪：\(names(omitted))。下次同步时补查已授权的媒体。",
+                                 "Available: \(active). Off or unavailable: \(names(omitted)). Authorized media will be checked on the next sync.")
+                }
+            }
             return app.t("图片、视频、语音和文档会在本机排队转为文字。默认不保存原文件。",
                          "Images, video, speech and documents are queued for local text extraction. Originals are not saved by default.")
         }
@@ -474,12 +534,29 @@ struct MultimodalToggleCard: View {
                     .accessibilityIdentifier("multimodal.toggle." + sourceID)
             }
             Text(status).font(.callout).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+            if enabled && feishu {
+                let available = MediaPack.allCases.filter { bridge.ready.contains($0) }
+                let approved = MultimodalConfigStore.approvedPacks(sourceID, root: bridge.root)
+                if !Set(available).isSubset(of: approved) {
+                    Button(app.t("启用全部已就绪能力", "Enable all ready packs")) { enableReady(available) }
+                        .buttonStyle(QuietPill(compact: true)).disabled(bridge.busy != nil)
+                }
+            }
             if !missing.isEmpty {
                 Divider()
-                let names = missing.map { app.t($0.name.0, $0.name.1) }.joined(separator: app.english ? ", " : "、")
-                Text(app.t("尚未下载：\(names)", "Missing packs: \(names)"))
+                let absent = names(missing)
+                Text(app.t("尚未下载：\(absent)", "Missing packs: \(absent)"))
                     .font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                Text(app.t("全部就绪后将自动为此来源开启多模态。", "Multimodal will turn on for this source when all packs are ready."))
+                let ready = MediaPack.allCases.filter { !missing.contains($0) }
+                if feishu && !ready.isEmpty {
+                    Text(app.t("仅授权当前已就绪的\(names(ready))。以后安装的其他能力需另行启用。",
+                               "Only \(names(ready)) will be enabled. Other packs will need separate approval."))
+                        .font(.callout).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(app.t("仅使用已就绪能力", "Use ready packs only")) { enableReady(ready) }
+                        .buttonStyle(QuietPill(compact: true)).disabled(bridge.busy != nil)
+                        .accessibilityIdentifier("multimodal.readyOnly." + sourceID)
+                }
+                Text(app.t("选择「开始下载」后，全部就绪时自动为此来源开启多模态。", "Start download to enable this source automatically once all packs are ready."))
                     .font(.callout).foregroundStyle(Aizuri.secondary)
                 HStack {
                     Button(app.t("开始下载", "Start download")) {
@@ -499,6 +576,7 @@ struct MultimodalToggleCard: View {
         }
         .padding(14).printSurface(Aizuri.field, radius: app.visualStyle == .flow ? 16 : 7)
         .onChange(of: sourceID, initial: true) { _, id in
+            bridge.reload()
             enabled = MultimodalConfigStore.isEnabled(id, root: bridge.root)
             missing = []
             saveFailed = false
@@ -618,6 +696,8 @@ struct MediaProcessingTabView: View {
         if stats.processing > 0 { parts.append(app.t("处理中 \(stats.processing)", "\(stats.processing) running")) }
         if stats.done > 0 { parts.append(app.t("已完成 \(stats.done)", "\(stats.done) completed")) }
         if stats.failed > 0 { parts.append(app.t("失败 \(stats.failed)", "\(stats.failed) failed")) }
+        if stats.denied > 0 { parts.append(app.t("无权读取 \(stats.denied)", "\(stats.denied) denied")) }
+        if stats.skipped > 0 { parts.append(app.t("已跳过 \(stats.skipped)", "\(stats.skipped) skipped")) }
         return Label(parts.joined(separator: " · "), systemImage: stats.processing > 0 ? "play.circle.fill" : "list.bullet")
             .font(.caption.monospacedDigit()).foregroundStyle(stats.processing > 0 ? app.accent : Aizuri.secondary)
             .accessibilityIdentifier("media.queue." + pack.rawValue)
