@@ -133,11 +133,14 @@ struct TranscriptBlocks: View {
     var streaming = false
     var spacing: CGFloat = 11
 
-    private struct Run: Identifiable {
+    @Environment(\.transcriptTurn) private var turn
+    @State private var localID = UUID()
+
+    struct Run: Identifiable {
         let id: Int
         let content: [WorkMarkdown.Block]
     }
-    private var runs: [Run] {
+    nonisolated static func group(_ blocks: [WorkMarkdown.Block]) -> [Run] {
         var result = [Run]()
         var start = 0
         while start < blocks.count {
@@ -151,17 +154,19 @@ struct TranscriptBlocks: View {
         return result
     }
     var body: some View {
-        let groups = runs
+        let groups = Self.group(blocks)
         return TranscriptStack(count: streaming ? 0 : groups.count, spacing: spacing) {
             ForEach(groups) { run in
                 if run.content[0].continuous {
                     SelectableMarkdownTextView(blocks: run.content, english: english, spacing: spacing)
+                        .environment(\.transcriptBlock, run.id)
                 } else {
                     WorkParagraph(block: run.content[0], english: english, preview: preview == run.id,
                                   streaming: streaming).equatable()
+                        .environment(\.transcriptBlock, run.id)
                 }
             }
-        }
+        }.environment(\.transcriptTurn, turn ?? .local(localID))
     }
 }
 
@@ -280,12 +285,21 @@ private struct WorkInlineText: View {
     var body: some View {
         if value.runs.contains(where: { $0[ChatImageSource.self] != nil || $0[ChatFileSource.self] != nil }) {
             ChatRichParagraph(value: styled, english: english)
+                .overlay { projection }
         } else if InlineMath.contains(value) {
             FormulaParagraph(value: value, size: level.map { $0 > 0 ? 18 : 14 } ?? 13)
+                .overlay { projection }
         } else {
             SelectableMarkdownTextView(blocks: [.init(id: 0, nest: .init(), content: .prose(value, level: 0))],
                 english: english, cell: alignment, header: header)
         }
+    }
+
+    // Leave links, media and KaTeX in charge of their own hit targets. The
+    // projection contributes alt text and the original formula delimiters.
+    private var projection: some View {
+        SelectablePlainTextView(text: TranscriptTurn.plain(value), english: english, projection: true)
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -364,6 +378,7 @@ private struct WorkTable: View {
                             WorkInlineText(value: table.rows[row][col], english: english,
                                            alignment: a == .center ? .center : (a == .trailing ? .right : .left),
                                            header: row == 0)
+                            .environment(\.transcriptCell, .init(row: row, column: col))
                             .font(.system(size: 13, weight: row == 0 ? .semibold : .regular))
                             .monospacedDigit().lineSpacing(3).textSelection(.enabled)
                             .multilineTextAlignment(a)

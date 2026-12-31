@@ -250,11 +250,14 @@ struct StreamText: View, Equatable {
     var compact = false
     var english = false
     @StateObject private var document = LiveDocument()
+    @Environment(\.transcriptTurn) private var turn
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.text == rhs.text && lhs.compact == rhs.compact && lhs.english == rhs.english
     }
     var body: some View {
         TranscriptBlocks(blocks: document.current(text), english: english, streaming: true, spacing: compact ? 7 : 11)
+        // Compact activity previews are separate documents, even inside a live turn.
+        .environment(\.transcriptTurn, compact ? nil : turn)
         .foregroundStyle(Aizuri.ink)
         .lineLimit(nil).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(TranscriptLinks(english: english))

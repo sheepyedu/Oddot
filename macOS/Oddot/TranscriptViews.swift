@@ -30,7 +30,10 @@ struct TranscriptUserText: View {
                                         lineLimit: expanded ? 0 : 2)
                     .padding(.leading,9)
                     .overlay(alignment:.leading) { Rectangle().fill(Aizuri.accent).frame(width:2) }
-                if !reply.rest.isEmpty { SelectablePlainTextView(text: reply.rest, english: english, size: size) }
+                if !reply.rest.isEmpty {
+                    SelectablePlainTextView(text: reply.rest, english: english, size: size)
+                        .environment(\.transcriptBlock, 1)
+                }
             }
         } else {
             SelectablePlainTextView(text: text, english: english, size: size)
