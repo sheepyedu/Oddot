@@ -376,9 +376,6 @@ private struct MemoryPage: View {
                     ScrollViewReader { reader in
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 14) {
-                                if category == nil && !preview {
-                                    MemoryChat().padding(.horizontal, 4)
-                                }
                                 if matches.isEmpty && term.isEmpty && !showPrivate && !preview && stateFilter == nil
                                     && !refinement.active
                                 {
@@ -503,7 +500,7 @@ private struct MemoryPage: View {
         case .tasks: app.t("搜索任务", "Search tasks")
         case .knowledge: app.t("搜索知识", "Search knowledge")
         case .life: app.t("搜索生活记录", "Search life entries")
-        case nil: app.t("搜索记忆", "Search memories")
+        case nil: app.t("搜索记忆", "Search")
         }
     }
 
@@ -525,9 +522,11 @@ private struct MemoryPage: View {
                     .system(size: 17, weight: .semibold))
                 Text(String(results.count)).foregroundStyle(Aizuri.secondary).monospacedDigit()
                 if category == nil, let days = DreamRuntime.shared.history.baselineDays {
-                    MemoryChip(
-                        title: app.t("时间线 \(days) 天", "\(days)-day timeline"), color: Aizuri.accent,
-                        icon: "clock.arrow.circlepath")
+                    let timeline = app.t("时间线 \(days) 天", "\(days)-day timeline")
+                    ViewThatFits(in: .horizontal) {
+                        MemoryChip(title: timeline, color: Aizuri.accent, icon: "clock.arrow.circlepath")
+                        Image(systemName: "clock.arrow.circlepath").help(timeline).accessibilityLabel(timeline)
+                    }
                 }
                 if category != nil {
                     Button {
@@ -573,6 +572,9 @@ private struct MemoryPage: View {
             .buttonStyle(.plain).help(app.t("切换视图", "Switch view"))
             .accessibilityLabel(toList ? app.t("列表视图", "List view") : app.t("分类视图", "Category view"))
             if !preview {
+                if category == nil && app.section == .memory {
+                    MemoryChatButton(preview: $preview, session: app.memoryChat)
+                }
                 if board == .projects || board == .tasks { AutoArchiveButton() }
                 Button(action: newMemory) { Label(app.t("新建", "New"), systemImage: "plus") }.disabled(app.memoryReadOnly)
                     .buttonStyle(QuietPill(compact: true))
@@ -863,7 +865,7 @@ private struct OverviewTile: View {
                         .foregroundStyle(color).frame(width: english ? 25 : 31, height: 33)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.system(size: english ? 12.5 : 14, weight: .semibold)).lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.74)
                         Text(String(count)).font(.system(size: 11.5, weight: .medium, design: .monospaced))
                             .monospacedDigit().foregroundStyle(Aizuri.secondary)
                     }

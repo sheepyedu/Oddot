@@ -242,15 +242,19 @@ extension MemoryTools {
         #else
             let disabled = Set(UserDefaults.standard.stringArray(forKey: "oddot.connector.disabled.v1") ?? [])
         #endif
-        return sources.subtracting(disabled).filter { source in
+        let main = canReadPrivateTasks
+        guard !mainChat || main else { return [] }
+        let current = main ? synced.allowed(sources, root:root) : sources
+        lazy var rules = try? ConnectorTiming.load(root)
+        return current.subtracting(disabled).filter { source in
+            if main && (rules == nil || rules?[source]?.enabled == false) { return false }
             if source == "wecom", FileManager.default.fileExists(atPath: root.appendingPathComponent("wecom/failure").path) {
                 return false
             }
             if ExtraSource.ids.contains(source) {
                 guard includePrivate, !memoryOnly, let feed = ExtraSource.info(source), feed.installed(root),
                     feed.receipt(root) != nil,
-                    let timingRules = try? ConnectorTiming.load(root),
-                    timingRules[source]?.enabled != false
+                    let rules, rules[source]?.enabled != false
                 else { return false }
             }
             if let slug = OpenConnector.slug(fromRuntimeID: source) {
@@ -261,8 +265,7 @@ extension MemoryTools {
                       (try? openDir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
                       let connector = OpenConnector.load(slug: slug, root: root),
                       connector.receipt != nil,
-                      let timingRules = try? ConnectorTiming.load(root),
-                      timingRules[source]?.enabled != false
+                      let rules, rules[source]?.enabled != false
                 else { return false }
             }
             if source == "wechat" { return includePrivate && !memoryOnly && WeChatSnapshot.permitted(root) }
@@ -288,8 +291,11 @@ extension MemoryTools {
         pattern:
             #"验证码|校验码|授权码|密码|口令|密钥|敏感内容已隐藏|verification code|\botp\b|pass(word|code|phrase)|bearer\s+\S|private key|(?:token|secret|authorization|api.?key)\s*[:=]|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{8,}"#,
         options: [.caseInsensitive])
+    // Only test the start of each candidate. Retrying the local part of an
+    // email at every character is quadratic on unbroken paragraphs. \G
+    // preserves adjacent matches (e.g. a@b.c+d@e.f).
     private static let identifier = try! NSRegularExpression(
-        pattern: #"(?:https?://|www\.|file:|mailto:)\S+|[\w+.-]+@[\w.-]+\.\w+|\b[a-z0-9_-]{32,}\b"#,
+        pattern: #"(?:https?://|www\.|file:|mailto:)\S+|(?:\G|(?<![\w+.-]))[\w+.-]+@[\w.-]+\.\w+|\b[a-z0-9_-]{32,}\b"#,
         options: [.caseInsensitive])
 
     static func excerpt(_ text: String) -> String {

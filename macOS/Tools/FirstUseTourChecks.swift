@@ -285,6 +285,17 @@ private struct StyleSwitchCheck: View {
                     try image.representation(using:.png,properties:[:])!.write(to:out.appendingPathComponent(label+"-"+step.rawValue+".png"))
                     flow.advance(from:step,in:app,navigate:{_ in})
                 }
+                if space == .memory {
+                    // Both steps must point to the same compact toolbar button,
+                    // including when a user resumes on the second step.
+                    if let button = frames[.memoryChat]?.0, button == frames[.memoryEdit]?.0,
+                       button.height <= 40, button.width < 180, window.attachedSheet == nil {
+                        log("PASS Ask Memory toolbar anchor")
+                    } else {
+                        errors += 1
+                        log("FAIL Ask Memory toolbar anchor")
+                    }
+                }
                 if !flow.ended(space) || flow.step != nil {errors += 1;log("FAIL completion "+space.rawValue)}
                 window.contentView=nil
                 sheet.contentView=nil

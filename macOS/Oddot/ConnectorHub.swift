@@ -657,6 +657,9 @@ final class ConnectorHub: ObservableObject {
     private let packageKey = "oddot.connector.wechat.package.v1"
     private var showsWeChat: Bool { WeChatPackage.approved(defaults.string(forKey: packageKey)) }
     private var packageRevision = 0
+    #if ODDOT_MEMORY_TEST
+    var homeRefreshFixture: ((String) async throws -> String?)?
+    #endif
 
     func importWeChat(_ package: WeChatPackage) throws {
         guard OddotEdition.current.supportsWeChatImport else { throw LocalConnector.Problem.invalid }
@@ -823,8 +826,8 @@ final class ConnectorHub: ObservableObject {
             return true
         } catch {noticeID=id; notice=OddotLanguage.text("无法保存同步设置", "Could not save sync preferences");return false}
     }
-    func markManual(_ id:String) {
-        mediaSyncFinished(id)
+    func markManual(_ id:String, alreadyPublished: Bool = false) {
+        if !alreadyPublished { mediaSyncFinished(id) }
         guard let item=items.first(where:{$0.id==id}),item.selected else{return}
         var rule=item.timing
         rule.manualAt=Int(Date().timeIntervalSince1970)
@@ -1350,6 +1353,30 @@ enum ConnectorAction: Sendable {
 }
 
 extension ConnectorHub {
+    // Share the existing manual slot without overwriting UI notices. Nil means success.
+    func withHomeRefresh(_ id: String, run: () async -> String?) async -> String? {
+        guard busyID == nil, !AdditionalRefresh.shared.active, !DreamSync.shared.active else { return "busy" }
+        busyID = id
+        defer { busyID = nil }
+        return await run()
+    }
+
+    func runConfigured(_ action: ConnectorAction, id: String, project: URL) async throws -> (Bool, ConnectorReadFailure?) {
+        if id == "wechat" {
+            guard OddotEdition.current.supportsWeChatImport, showsWeChat,
+                  items.contains(where: { $0.id == id && $0.selected }) else { return (false, .access) }
+        }
+        if id == "wechat", case .refresh(let args) = action, args == ["wechat", "sync"], WeChatRefresh.installed {
+            try await WeChatRefresh.sync()
+            return (true, nil)
+        }
+        return await Task.detached(priority: .userInitiated) {
+            var error: ConnectorReadFailure?
+            let ok = action.run(project: project, diagnose: id) { error = $0 }
+            return (ok, error)
+        }.value
+    }
+
     func perform(_ action: ConnectorAction, id: String, project: URL, english: Bool) {
         guard busyID == nil else { return }
         if id == "wechat" {
@@ -1362,23 +1389,8 @@ extension ConnectorHub {
         noticeID = id
         lastReadFailure = nil
         Task {
-            let ok: Bool
-            if id == "wechat", case .refresh(let args) = action, args == ["wechat", "sync"], WeChatRefresh.installed {
-                do {
-                    try await WeChatRefresh.sync()
-                    ok = true
-                } catch {
-                    ok = false
-                }
-            } else {
-                let result = await Task.detached(priority: .userInitiated) { () -> (Bool, ConnectorReadFailure?) in
-                    var error: ConnectorReadFailure?
-                    let success = action.run(project: project, diagnose:id) { error = $0 }
-                    return (success, error)
-                }.value
-                ok = result.0
-                lastReadFailure = result.1
-            }
+            let (ok, failure) = (try? await runConfigured(action, id: id, project: project)) ?? (false, nil)
+            lastReadFailure = failure
             // Both single-server and bulk commands must publish the new SQLite snapshot before completion.
             if id == "codex-remote" { await refreshAndWait() }
             if ok {
@@ -1442,6 +1454,35 @@ extension ConnectorHub {
             busyRemoteServerID = nil
             busyID = nil
             if id != "codex-remote" { refresh() }
+        }
+    }
+}
+
+// Home and the connector panel must resolve exactly the same stored options.
+extension ConnectorInfo {
+    var manualSyncArguments: [String]? {
+        let item = self, id = provider
+        if id != "oddot" && item.paused { return nil }
+        switch id {
+        case "wechat": return ["wechat", "sync"]
+        case "gmail", "imap", "notion": return item.connected ? ["sync", id] : nil
+        case "oddot": return ConnectorInfo.helperInstalled ? ["oddot", "migrate"] : nil
+        case "feishu", "github": return item.connected ? [id, "sync"] : nil
+        case "browser", "messages", "whatsapp", "usage":
+            guard item.connected || id == "usage" else { return nil }
+            return ConnectorInfo.helperInstalled ? ["oddot", id, "sync"] : nil
+        case "orca", "antigravity", "claude": return [id, "sync"]
+        case "codex", "calendar": return [id, "sync"]
+        case "codex-remote": return ["codex-remote", "sync-all"]
+        case "zoom":
+            if item.zoomDays==nil,let location=item.recordingLocation {return item.localZoomArguments(location.url.path)}
+            guard let days = item.zoomDays else { return nil }
+            return ["zoom", "sync", "--days", String(days)] + (item.zoomChat ? ["--chat"] : [])
+        case "tencent-meeting":
+            guard let location=item.recordingLocation else{return nil}
+            return [id, "sync","--folder",location.url.path] + (item.tencentCalendar ? ["--calendar"] : [])
+                + (item.tencentActivity ? ["--usage"] : [])
+        default: return nil
         }
     }
 }

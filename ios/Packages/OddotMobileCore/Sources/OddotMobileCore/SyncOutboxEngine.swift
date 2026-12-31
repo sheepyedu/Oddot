@@ -160,13 +160,7 @@ public final class SyncOutboxEngine {
         // Validate typed edits before mutating the queue.
         var preview = snapshot
         try preview.project(item)
-        pending.append(item)
-        do { try update() } catch {
-            pending.removeAll { $0.opId == opId }
-            conflicts.removeAll { $0.opId == opId }
-            try rebuild()
-            throw error
-        }
+        try editQueue { pending.append(item) }
         return opId
     }
 
@@ -174,21 +168,20 @@ public final class SyncOutboxEngine {
         guard let index = pending.firstIndex(where: { $0.id == id && $0.status == .needsConfirmation }) else {
             throw SyncError.unknownItem
         }
-        if pending[index].targetsTurn {
-            let item = pending[index]
-            guard canConfirm(item) else { throw SyncError.invalidMutation }
+        let item = pending[index]
+        guard canConfirm(item) else { throw SyncError.invalidMutation }
+        try editQueue {
             // A definitive negative receipt belongs to the original operation.
             // A deliberate retry is new intent, still bound to this same turn.
-            if item.holdReason != nil {
+            if item.targetsTurn && item.holdReason != nil {
                 pending[index].opId = UUID().uuidString
                 pending[index].attempts = 0
             }
+            pending[index].holdReason = nil
+            pending[index].status = .queued
+            pending[index].queuedAt = now
+            pending[index].confirmed = true
         }
-        pending[index].holdReason = nil
-        pending[index].status = .queued
-        pending[index].queuedAt = now
-        pending[index].confirmed = true
-        try update()
     }
 
     public func dependentCount(id: String) -> Int {
@@ -202,12 +195,9 @@ public final class SyncOutboxEngine {
         guard (includingDependents || ids.count == 1), !ids.contains(where: { $0 == inFlight }) else {
             throw SyncError.invalidMutation
         }
-        let previous = (pending, conflicts, snapshot)
-        pending.removeAll { ids.contains($0.id) }
-        conflicts.removeAll { ids.contains($0.opId) }
-        do { try update() } catch {
-            (pending, conflicts, snapshot) = previous
-            throw error
+        try editQueue {
+            pending.removeAll { ids.contains($0.id) }
+            conflicts.removeAll { ids.contains($0.opId) }
         }
     }
 
@@ -217,21 +207,32 @@ public final class SyncOutboxEngine {
         guard let conflict = conflicts.first(where: { $0.id == id }),
             let index = pending.firstIndex(where: { $0.id == conflict.opId })
         else { throw SyncError.unknownItem }
-        var item = pending.remove(at: index)
-        conflicts.removeAll { $0.id == id }
-        var patch = conflict.clientPatch
-        if choice == .useMac { for key in conflict.conflictingFields { patch[key] = nil } }
-        if choice == .keepMobile || (!patch.isEmpty && item.op != "todo.delete") {
-            item.opId = UUID().uuidString
-            item.baseRev = conflict.serverVersion["rev"]?.int
-            item.status = .queued
-            item.attempts = 0
-            if item.op != "todo.delete" {
-                item.body = [conflict.entity + "_id": .string(conflict.entityID), "patch": .object(patch)]
+        try editQueue {
+            var item = pending.remove(at: index)
+            conflicts.removeAll { $0.id == id }
+            var patch = conflict.clientPatch
+            if choice == .useMac { for key in conflict.conflictingFields { patch[key] = nil } }
+            if choice == .keepMobile || (!patch.isEmpty && item.op != "todo.delete") {
+                item.opId = UUID().uuidString
+                item.baseRev = conflict.serverVersion["rev"]?.int
+                item.status = .queued
+                item.attempts = 0
+                if item.op != "todo.delete" {
+                    item.body = [conflict.entity + "_id": .string(conflict.entityID), "patch": .object(patch)]
+                }
+                pending.insert(item, at: index)
             }
-            pending.insert(item, at: index)
         }
-        try update()
+    }
+
+    // Local edits can roll back together. Never rewind a received server change.
+    private func editQueue(_ edit: () -> Void) throws {
+        let previous = (pending, conflicts, snapshot)
+        edit()
+        do { try update() } catch {
+            (pending, conflicts, snapshot) = previous
+            throw error
+        }
     }
 
     public func install(_ value: SyncSnapshot) throws {
@@ -471,7 +472,12 @@ public final class SyncOutboxEngine {
             pending[index].attempts += 1
             // A crash between dispatch and receipt leaves an uncertain operation.
             // Retry that exact ID before classifying its own delta as a conflict.
-            if pending[index].attempts == 1 { try persist() }
+            if pending[index].attempts == 1 {
+                do { try persist() } catch {
+                    pending[index].attempts = 0
+                    throw error
+                }
+            }
             let item = pending[index]
             inFlight = item.id
             let request = item.envelope
@@ -641,11 +647,18 @@ public final class SyncOutboxEngine {
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
+        // Complete all fallible permission changes before publishing. A failed
+        // save must leave the previous queue on disk as well as in memory.
+        let staged = fileURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        defer { _ = unlink(staged.path) } // Also clean up partial writes on a full disk.
         #if os(iOS)
-            try bytes.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            try bytes.write(to: staged, options: [.withoutOverwriting, .completeFileProtection])
         #else
-            try bytes.write(to: fileURL, options: .atomic)
+            try bytes.write(to: staged, options: .withoutOverwriting)
         #endif
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
+        guard rename(staged.path, fileURL.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 }

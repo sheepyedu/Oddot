@@ -418,6 +418,7 @@ enum OddotModel {
         try state.save(file)
         let home = app.home
         var history = try DreamHistory.read(home)
+        if history.baselineLongNotes(inputs.rows) { try history.save(home) }
         let previous = history.seen
         _ = try await Task.detached(priority: .utility) {
             try DreamManifest.sync(home: home, at: end, rows: inputs.rows, seen: previous)
@@ -1100,12 +1101,19 @@ extension DreamingEngine {
         for row in batch.rows
         where (localDisplay || !history.held(row)) && (ref == nil || row.ref == ref)
             && (query.isEmpty || row.title.localizedCaseInsensitiveContains(query)
-                || row.text.localizedCaseInsensitiveContains(query))
+                || row.readableText.localizedCaseInsensitiveContains(query))
         {
             var item: Object = [
                 "ref": row.ref, "source": row.source, "date": row.date.formatted(.iso8601),
                 "title": row.title, "text": row.text,
             ]
+            if row.noteReadback != nil {
+                if !query.isEmpty, row.readGap == nil {
+                    item["text"] = MemoryTools.snippet(row.readableText, query: query, size: 1600) + " [节选]"
+                }
+                item["read_gap"] = row.readGap
+                if history.seen[row.ref] != nil { item["changed_since_review"] = history.isNew(row) }
+            }
             if let mine = row.mine { item["mine"] = mine }
             result.append(item)
             if result.count > offset + 6 { break }

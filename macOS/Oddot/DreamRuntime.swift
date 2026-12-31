@@ -889,6 +889,7 @@ struct DreamImports: Sendable {
         try check(app, sources)
         history = try DreamHistory.read(app.home)
         guard history.cursor == prior else { throw RuntimeError.failed("cursor_changed") }
+        if history.baselineLongNotes(batch.rows) { try history.save(app.home) }
         try await syncManifest(batch.rows, phase: "start")
         history.pendingRecordings = recordingWork
         if history.attentionCursor == nil { history.attentionCursor = history.entries.last?.id ?? UUID() }
@@ -923,6 +924,22 @@ struct DreamImports: Sendable {
                 archive.rows.removeAll()
             } else {
                 ordinary.rows.removeAll { refs.contains($0.ref) }
+            }
+        }
+        // Automatic recovery uses only the current authorized scan. On a
+        // manual pass also resolve older refs, never cached source text.
+        if usesDelta, manual, let pending = history.pendingCorrections {
+            let refs = history.correctionRefs(manual: true)
+                .subtracting(ordinary.rows.map(\.ref)).subtracting(archive.rows.map(\.ref))
+            if !refs.isEmpty {
+                let times = refs.compactMap { history.seen[$0]?.at }
+                let scope = sources.intersection(pending.values.filter { refs.contains($0.ref) }.map(\.source))
+                let recovered = try await Task.detached(priority: .utility) {
+                    try DreamInputs.fetchByRefs(root: root, sources: scope, refs: refs, earliestHint: times.min(),
+                        end: min(now, (times.max() ?? now).addingTimeInterval(1)), project: project, sessionRoot: sessionRoot)
+                }.value
+                try check(app, sources)
+                ordinary.rows += recovered
             }
         }
         var endRows = ordinary.rows
@@ -1161,8 +1178,10 @@ struct DreamImports: Sendable {
         var increment = [DreamEvidence]()
         var arrivals = [Date: [DreamEvidence]]()
         var historicalCount = 0
-        for row in batch.rows where row.date < cutoff && history.isNew(row) && refs.insert(row.ref).inserted {
-            let importedRow = imported.contains(row.ref)
+        let retry = history.correctionRefs(manual: manual)
+        let priorityRefs = imported.union(retry)
+        for row in batch.rows where row.date < cutoff && (history.isNew(row) || retry.contains(row.ref)) && refs.insert(row.ref).inserted {
+            let importedRow = priorityRefs.contains(row.ref)
             if row.date >= start && !importedRow {
                 increment.append(row)
                 continue
@@ -1179,9 +1198,9 @@ struct DreamImports: Sendable {
         for day in arrivals.keys.sorted() {
             guard let events = arrivals[day] else { continue }
             if day < today && (queued.contains(day) || bulk) {
-                let deferred = events.filter { !imported.contains($0.ref) }
+                let deferred = events.filter { !priorityRefs.contains($0.ref) }
                 if !deferred.isEmpty { enqueue(day, kind: .bulkLate, events: deferred, now: now) }
-                late += events.filter { imported.contains($0.ref) }
+                late += events.filter { priorityRefs.contains($0.ref) }
             } else { late += events }
         }
         // Persist the handoff before committing the cursor, even on an interrupted wake.

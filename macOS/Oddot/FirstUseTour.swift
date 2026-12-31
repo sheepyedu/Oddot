@@ -121,11 +121,11 @@ enum TourStep: String, CaseIterable {
             ("slider.horizontal.3", en ? "Choose when to organize" : "设置自动整理时间",
              en ? "Open Schedule & notifications to change the automatic interval, pause Dreaming or manage notifications." : "点「整理与通知」，设置自动整理间隔，查看下次运行时间，也可以暂停整理或调整通知。")
         case .memoryChat:
-            ("sparkles", en ? "Ask about memory" : "和奇异点一起检查记忆",
-             en ? "Use the conversation above your cards to find related memories. Try “Which projects might be duplicates?”" : "在记忆卡片上方的对话区，试着问「哪些项目可能重复？」奇异点可以帮你找出有关联的记录。")
+            ("sparkles", en ? "Ask Memory" : "询问记忆",
+             en ? "Click Ask Memory in the toolbar. Try “Which projects might be duplicates?” Reopen the panel to continue your conversation." : "点击工具栏的「询问记忆」，试着问「哪些项目可能重复？」关闭面板后，再次打开就能接着聊。")
         case .memoryEdit:
             ("square.and.pencil", en ? "Refine your memories" : "让记忆更准确",
-             en ? "Describe a correction or ask for a merge. Include a person or project so Oddot can check the right records." : "说清人物或项目，再补充更正内容。例如「把展览项目的交付日期改到周五」。也可以让奇异点帮你整理重复记录。")
+             en ? "With Full access, open the panel’s options menu to choose Read only or allow direct edits for one request. Include the person or project in your instructions." : "在「完全访问」下，点击面板右上角的「…」，可以切换到只读检索，或仅本次允许直接编辑。更正时请写清人物或项目。")
         case .workChat:
             ("bubble.left", en ? "Work in chat" : "在 Work 里对话",
              en ? "Choose Chat to send requests, attach files or follow progress. Each tab keeps its own conversation." : "选择「聊天」，在输入框发送任务、引用文件或查看执行过程。每个标签页保留自己的会话。")
@@ -301,7 +301,6 @@ struct TourPlacement {
         case .scope, .board: extra = 78
         case .team: extra = 104
         case .available: extra = size.width < 880 ? 40 : 0
-        case .memoryChat: extra = 50
         default: extra = 0
         }
         let gap: CGFloat = 18 + extra

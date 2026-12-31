@@ -13,6 +13,13 @@ import Foundation
         precondition(!NSDictionary(dictionary:initialWindow).isEqual(to:view(900,["B"])))
         precondition(!NSDictionary(dictionary:initialWindow).isEqual(to:view(900,["A"],true)))
         print("PASS rolling window is stable, exclusion and custom range changes remain distinct")
+        let candidates = ["feishu", "account-feishu-2", "wechat", "wechat-export", "feishu-workspace", "open-demo", "local-demo"]
+        let offered = candidates.filter { id in
+            var item = ConnectorInfo(id, id, id, "", "")
+            item.connected = true
+            return WorkMemoryGrant.canSelect(item)
+        }
+        precondition(offered == ["feishu", "account-feishu-2"]) // No native WeChat grant in this fixture.
         let base = root.appendingPathComponent("grants")
         let app = OddotStore(dataFolder: base.appendingPathComponent("desktop"))
         let library = MemoryStore(folder: base.appendingPathComponent("memory"))

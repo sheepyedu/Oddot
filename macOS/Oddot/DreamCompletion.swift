@@ -192,6 +192,13 @@ struct DreamCompletion {
                               "items": ["type": "array", "items": ["type": "string"]] as Object]
                     as Object,
             ]
+        if c.deltaMode == true && c.kind == .organize {
+            fields["correctionReview"] = list([
+                "id": string, "event": string,
+                "result": ["type":"string","enum":["consistent","retained","pending"]] as Object,
+                "reason": ["type":"string","enum":DreamCorrectionReview.reasons] as Object
+            ], ["event","id","result","reason"], "For unpatched correction targets, identify the event and project. Use pending when uncertain.")
+        }
         if let plan=c.plan {
             fields=["summary":summary,"moments":moments,"relations":fields["relations"]!,"patches":patches]
             if plan.review {
@@ -225,7 +232,7 @@ struct DreamCompletion {
         }
         guard
             Set(args.keys).isSubset(of: [
-                "summary", "moments", "edits", "patches", "relations", "message", "merges", "deletions", "todoPlan", "identityReview",
+                "summary", "moments", "edits", "patches", "relations", "message", "merges", "deletions", "todoPlan", "identityReview", "correctionReview",
             ]),
             let edits = args["edits"] as? [Object]
         else { throw invalid }
@@ -277,6 +284,14 @@ struct DreamCompletion {
                 if let other = plan["sameAs"] as? String,other != "" && (id == other || !tasks.contains(other)) { throw invalid }
             }
         }
+        if let raw = args["correctionReview"] {
+            guard let rows = raw as? [Object], rows.allSatisfy({ row in
+                Set(row.keys) == ["id", "event", "result", "reason"] &&
+                    ids.contains(row["id"] as? String ?? "") && events.contains(row["event"] as? String ?? "") &&
+                    ["consistent", "retained", "pending"].contains(row["result"] as? String ?? "") &&
+                    DreamCorrectionReview.reasons.contains(row["reason"] as? String ?? "")
+            }) else { throw invalid }
+        }
         if let raw = args["identityReview"] {
             guard let reviews = raw as? [Object] else { throw invalid }
             for review in reviews {
@@ -297,6 +312,7 @@ struct DreamCompletion {
     {
         guard let args = parameters["arguments"] as? Object else { throw Problem.invalid_receipt }
         if contract.kind == .organize {
+            if contract.deltaMode != true && args["correctionReview"] != nil { throw Problem.invalid_receipt }
             try OddotMCP.explainInvalidFields(args, stage:contract.stage, corpus:corpus)
         }
         try validate(args, kind: contract.kind, corpus: corpus)

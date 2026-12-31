@@ -1085,30 +1085,7 @@ struct ConnectorPanel: View {
         return app.t("当前安装缺少此文档。", "The guide is missing from this installation.")
     }
 
-    private var operation: [String]? {
-        if id != "oddot" && item.paused { return nil }
-        switch id {
-        case "wechat": return ["wechat", "sync"]
-        case "gmail", "imap", "notion": return item.connected ? ["sync", id] : nil
-        case "oddot": return ConnectorInfo.helperInstalled ? ["oddot", "migrate"] : nil
-        case "feishu", "github": return item.connected ? [id, "sync"] : nil
-        case "browser", "messages", "whatsapp", "usage":
-            guard item.connected || id == "usage" else { return nil }
-            return ConnectorInfo.helperInstalled ? ["oddot", id, "sync"] : nil
-        case "orca", "antigravity", "claude": return [id, "sync"]
-        case "codex", "calendar": return [id, "sync"]
-        case "codex-remote": return ["codex-remote", "sync-all"]
-        case "zoom":
-            if item.zoomDays==nil,let location=item.recordingLocation {return item.localZoomArguments(location.url.path)}
-            guard let days = item.zoomDays else { return nil }
-            return ["zoom", "sync", "--days", String(days)] + (item.zoomChat ? ["--chat"] : [])
-        case "tencent-meeting":
-            guard let location=item.recordingLocation else{return nil}
-            return [id, "sync","--folder",location.url.path] + (item.tencentCalendar ? ["--calendar"] : [])
-                + (item.tencentActivity ? ["--usage"] : [])
-        default: return nil
-        }
-    }
+    private var operation: [String]? { item.manualSyncArguments }
     private var detail: String {
         let brief: String
         switch id {

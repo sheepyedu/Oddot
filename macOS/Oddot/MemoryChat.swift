@@ -23,7 +23,7 @@ extension OddotStore {
 }
 
 /// Owned by the desktop store, so switching panes doesn't cancel a turn or
-/// replace the Home composer. Neither tracking nor Dreaming reads this journal.
+/// replace the Home composer. Dreaming reads this journal as a separate thread.
 @MainActor final class MemoryChatSession: ObservableObject {
     private let file: URL
     private var previous: Data?
@@ -34,7 +34,6 @@ extension OddotStore {
     @Published private(set) var tool: HomeTool?
     @Published private(set) var issue: Issue?
     @Published private(set) var readOnly = false
-    @Published var expanded = false
     private var job: Task<Void, Never>?
 
     enum Issue: Equatable { case invalid, unsaved, failed, stopped, unavailable, localTodo }
@@ -65,7 +64,6 @@ extension OddotStore {
     func setReadOnly(_ value: Bool) {
         guard !busy else { return }
         readOnly = value
-        expanded = false
         if !blocked { issue = nil }
     }
     func entries(_ access: HomeAccess) -> [Entry] { history[access.rawValue] ?? [] }
@@ -142,7 +140,6 @@ extension OddotStore {
             history = next
             if edits[access.rawValue]?.isEmpty == true { edits[access.rawValue] = nil }
             issue = nil
-            expanded = false
         } catch { issue = .invalid }
     }
     func cancel() {
@@ -157,7 +154,7 @@ extension OddotStore {
     }
     /// Manual editing is granted to the confirmed question only, never to a
     /// session, a previous message, or a particular spelling of the default.
-    func send(app: OddotStore, memory: MemoryStore, confirmedEdit: String? = nil) {
+    func send(app: OddotStore, memory: MemoryStore, confirmedEdit: String? = nil, requestSetup: (() -> Void)? = nil) {
         let access = scope(app.dreamSafeAccess)
         let text = draft(access, english: app.english).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !busy, !blocked, !text.isEmpty, access != .selected else { return }
@@ -171,7 +168,7 @@ extension OddotStore {
             else { return }
         }
         guard app.homeProviderReady else {
-            app.openHomeProviderSetup()
+            if let requestSetup { requestSetup() } else { app.openHomeProviderSetup() }
             return
         }
         guard app.assistantLibrary === memory, !memory.error, !app.storageProblem else {
@@ -193,7 +190,6 @@ extension OddotStore {
         question = turn
         issue = nil
         tool = nil
-        expanded = true
         job = Task { [weak self, weak app] in
             guard let self, let app, self.question?.id == turn.id, !Task.isCancelled else { return }
             @MainActor func active() -> Bool {
@@ -262,10 +258,54 @@ extension OddotStore {
     }
 }
 
+/// The sheet owns presentation only. Closing it (including during a turn)
+/// leaves the scoped drafts, history and active job in the desktop store.
+struct MemoryChatButton: View {
+    @EnvironmentObject private var app: OddotStore
+    @Binding var preview: Bool
+    @ObservedObject var session: MemoryChatSession
+    @State private var presented = false
+    @State private var needsSetup = false
+
+    private var available: Bool {
+        !preview && app.section == .memory && app.memoryCategory == nil
+    }
+
+    var body: some View {
+        Button {
+            guard available else { return }
+            presented = true
+        } label: {
+            Label(app.t("询问记忆", "Ask Memory"), systemImage: session.busy ? "ellipsis.bubble" : "sparkles")
+        }
+        .buttonStyle(QuietPill(compact: true)).fixedSize()
+        .accessibilityIdentifier("memory.ask")
+        .tourTarget(.memoryChat, .memoryEdit)
+        .sheet(isPresented: $presented, onDismiss: {
+            // The login and provider settings are presented by the root window.
+            guard needsSetup else { return }
+            needsSetup = false
+            if available { app.openHomeProviderSetup() }
+        }) {
+            if available {
+                MemoryChat(available: { available && presented }, requestSetup: {
+                    needsSetup = true
+                    presented = false
+                })
+                .frame(minWidth: 620, idealWidth: 810, minHeight: 420, idealHeight: 565)
+                .sheetTint(app.accent)
+                .environment(\.oddotStyle, app.visualStyle)
+            }
+        }
+    }
+}
+
 struct MemoryChat: View {
     @EnvironmentObject private var app: OddotStore
+    var available: () -> Bool = { true }
+    var requestSetup: (() -> Void)?
     var body: some View {
-        MemoryChatPanel(session: app.memoryChat, enlarged: false)
+        MemoryChatPanel(session: app.memoryChat, available: available, requestSetup: requestSetup)
     }
 }
 
@@ -274,8 +314,8 @@ private struct MemoryChatPanel: View {
     @EnvironmentObject private var memory: MemoryStore
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var session: MemoryChatSession
-    let enlarged: Bool
-    @State private var large = false
+    let available: () -> Bool
+    let requestSetup: (() -> Void)?
     @State private var clear = false
     @State private var confirmingEdit = false
     @State private var pendingEdit = ""
@@ -291,22 +331,29 @@ private struct MemoryChatPanel: View {
     private func t(_ zh: String, _ en: String) -> String { app.t(zh, en) }
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            header.tourTarget(.memoryChat, when:!enlarged)
-            if enlarged || session.expanded && (!rows.isEmpty || session.busy) {
-                transcript
-                    .frame(height: enlarged ? nil : 218)
-                    .frame(maxHeight: enlarged ? .infinity : nil)
+            header
+            if access != .selected {
+                if rows.isEmpty && !session.busy {
+                    VStack(spacing: 10) {
+                        Image(systemName: "text.bubble").font(.largeTitle)
+                        Text(t("想从记忆中找到什么？", "What would you like to find?")).font(.headline)
+                        Text(t("试着问「最近哪些项目有新进展？」", "Try asking “Which projects have made progress recently?”"))
+                            .font(.callout).multilineTextAlignment(.center)
+                    }
+                    .foregroundStyle(Aizuri.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    transcript.frame(maxHeight: .infinity)
+                }
             }
             status
-            if access != .selected { composer.id(access).tourTarget(.memoryEdit, when:!enlarged) }
+            if access != .selected { composer.id(access) }
         }
-        .onAppear {if !enlarged {session.refreshSuggestion()}}
-        .padding(.horizontal, enlarged ? 22 : 15).padding(.vertical, enlarged ? 20 : 13)
+        .onAppear { session.refreshSuggestion() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 22).padding(.vertical, 20)
         .assistantPanel(accent: app.accent, focused: focus)
-        .sheet(isPresented: $large) {
-            MemoryChatPanel(session: session, enlarged: true).frame(
-                minWidth: 620, idealWidth: 810, minHeight: 420, idealHeight: 565).sheetTint(app.accent)
-        }
+        .accessibilityIdentifier("memory.chat.panel")
         .alert(t("清空本模式的记忆对话？", "Clear this memory chat?"), isPresented: $clear) {
             Button(t("取消", "Cancel"), role: .cancel) {}
             Button(t("清空对话", "Clear chat"), role: .destructive) { session.clear(access) }
@@ -319,7 +366,7 @@ private struct MemoryChatPanel: View {
         .alert(t("本次允许直接编辑记忆？", "Allow direct edits for this request?"), isPresented: $confirmingEdit) {
             Button(t("取消", "Cancel"), role: .cancel) { pendingEdit = "" }
             Button(t("仅本次允许并发送", "Allow once and send"), role: .destructive) {
-                session.send(app: app, memory: memory, confirmedEdit: pendingEdit)
+                submit(confirmedEdit: pendingEdit)
                 pendingEdit = ""
             }
         } message: {
@@ -341,7 +388,7 @@ private struct MemoryChatPanel: View {
                 .system(size: 16, weight: .semibold)
             )
             .foregroundStyle(app.accent)
-            Text(t("与奇异点对话", "Ask Oddot")).font(.system(size: 14, weight: .semibold)).foregroundStyle(
+            Text(t("询问记忆", "Ask Memory")).font(.system(size: 14, weight: .semibold)).foregroundStyle(
                 Color.primary)
             if access != .selected {
                 Text(
@@ -352,16 +399,6 @@ private struct MemoryChatPanel: View {
                 .font(.caption).foregroundStyle(Aizuri.secondary)
             }
             Spacer(minLength: 4)
-            if !enlarged, !rows.isEmpty || session.busy {
-                Button {
-                    session.expanded.toggle()
-                } label: {
-                    Label(
-                        session.expanded ? t("收起", "Collapse") : t("对话记录", "History"),
-                        systemImage: session.expanded ? "chevron.up" : "clock.arrow.circlepath")
-                }
-                .buttonStyle(.plain).font(.callout)
-            }
             if app.homeAccess == .full || !rows.isEmpty {
                 Menu {
                     if app.homeAccess == .full {
@@ -401,16 +438,8 @@ private struct MemoryChatPanel: View {
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(t("对话选项", "Chat options"))
             }
-            if enlarged {
-                Button(t("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
-            } else if access != .selected {
-                Button {
-                    large = true
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                }
-                .buttonStyle(.plain).help(t("放大对话", "Expand chat"))
-            }
+            Button(t("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("memory.chat.done")
         }.foregroundStyle(Aizuri.secondary)
     }
     private var composer: some View {
@@ -418,6 +447,7 @@ private struct MemoryChatPanel: View {
             TextField(t("搜索记忆，或告诉奇异点如何整理…", "Search or organize your memories…"), text: draft, axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...5)
                 .focused($focus).disabled(session.busy || session.blocked)
+                .accessibilityIdentifier("memory.chat.input")
                 .padding(.vertical, 7)
                 .chatReturn(enabled:!session.busy && !session.blocked && !instruction.isEmpty) {submit()}
             if session.busy {
@@ -428,7 +458,7 @@ private struct MemoryChatPanel: View {
                 }.buttonStyle(.plain).background {
                             if app.visualStyle == .flow { Circle().fill(.quaternary) }
                             else { RoundedRectangle(cornerRadius: 6).fill(Aizuri.selected) }
-                        }.help(t("停止", "Stop"))
+                        }.help(t("停止", "Stop")).accessibilityIdentifier("memory.chat.stop")
             } else {
                 if !draft.wrappedValue.isEmpty {
                     Button {
@@ -451,7 +481,7 @@ private struct MemoryChatPanel: View {
                 }.buttonStyle(.plain).disabled(
                     session.blocked || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
-                .help(t("发送给奇异点", "Ask Oddot"))
+                .help(t("发送给奇异点", "Ask Oddot")).accessibilityIdentifier("memory.chat.send")
             }
         }
         .padding(.leading, 13).padding(.trailing, 6).padding(.vertical, 5)
@@ -460,8 +490,9 @@ private struct MemoryChatPanel: View {
             else { RoundedRectangle(cornerRadius: 7).fill(Aizuri.surface) }
         }
     }
-    private func submit() {
-        session.send(app: app, memory: memory)
+    private func submit(confirmedEdit: String? = nil) {
+        guard available() else { return }
+        session.send(app: app, memory: memory, confirmedEdit: confirmedEdit, requestSetup: requestSetup)
     }
     @ViewBuilder private var status: some View {
         if access == .selected {

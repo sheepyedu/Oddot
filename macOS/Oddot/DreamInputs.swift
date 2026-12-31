@@ -14,6 +14,40 @@ struct DreamEvidence: Codable, Sendable {
     // Derived from the selected 1:1 conversation, never from a display name.
     // Only used locally to group evidence. It is not included in the prompt.
     var directKey: String? = nil
+
+    // A reference keeps ordinary timeline rows small. Never encode the extra
+    // text or its hashes into an inline prompt, checkpoint or model trace.
+    final class NoteReadback: Sendable {
+        static let limit = 256 * 1024
+        let version: String
+        let legacySignature: String
+        let body: String
+        let gap: String?
+
+        init(_ raw: String, legacySignature: String) {
+            self.legacySignature = legacySignature
+            version = DreamInputs.hex(SHA256.hash(data: Data(raw.utf8)))
+            // Bound both normalization work and the private, temporary index.
+            // Sanitize BEFORE paging so a secret spanning a page stays hidden.
+            let safe = raw.utf8.count <= Self.limit ? MemoryTools.excerpt(raw) : nil
+            guard let safe, safe.utf8.count <= Self.limit else {
+                gap = "size_limit"
+                body = "[手记超出读取限制，无法核实]"
+                return
+            }
+            gap = safe == "[redacted]" || safe.isEmpty ? "redacted" : nil
+            body = gap == nil ? safe : "[redacted] [手记内容已隐藏，无法核实]"
+        }
+    }
+    var noteReadback: NoteReadback? = nil
+    var readableText: String { noteReadback?.body ?? text }
+    var readGap: String? {
+        if let noteReadback { return noteReadback.gap }
+        return text.hasSuffix(" [节选]") ? "truncated" : nil
+    }
+    private enum CodingKeys: String, CodingKey {
+        case ref, source, date, title, text, mine, sessionRef, pairedRef, directKey
+    }
 }
 
 struct DreamInputBatch: Sendable {
@@ -46,7 +80,7 @@ struct DreamInputs {
         let fm = FileManager.default
         let desk = root.appendingPathComponent("desktop/desk-v1.json")
         if importHistory == nil && fm.fileExists(atPath: desk.path) {
-            do { try input.desktop(desk) } catch { input.batch.unavailable.append("oddot") }
+            do { try input.desktop(desk) } catch { input.batch.unavailable += ["oddot", "notes", "todos"] }
         }
         let memoryChat = root.appendingPathComponent("desktop/memory-chat-v1.json")
         if importHistory == nil && fm.fileExists(atPath: memoryChat.path) {
@@ -282,9 +316,12 @@ struct DreamInputs {
             batch.rows.append(DreamEvidence(ref: ref, source: source, date: date, title: "", text: "", mine: nil))
             return
         }
-        let clipped = title.count > 200 || text.count > 1600
+        let prefix = text.prefix(1600)
+        // A single grapheme may itself contain unbounded combining marks.
+        let oversize = source == "notes" && prefix.utf8.count > DreamEvidence.NoteReadback.limit
+        let clipped = title.count > 200 || prefix.endIndex < text.endIndex || oversize
         let name = MemoryTools.excerpt(String(title.prefix(200)))
-        let value = MemoryTools.excerpt(String(text.prefix(1600)))
+        let value = oversize ? "" : MemoryTools.excerpt(String(prefix))
         // Creating and completing the same to-do both carry its title. Keep their
         // opaque references paired so either disposition protects the other's text.
         let paired =
@@ -292,9 +329,16 @@ struct DreamInputs {
             ? Self.reference(
                 source,
                 key.hasSuffix(":done") ? String(key.dropLast(5)) : key + ":done") : nil
-        let event = DreamEvidence(
+        var event = DreamEvidence(
             ref: ref, source: source, date: date, title: name,
             text: value + (clipped ? " [节选]" : ""), mine: mine, sessionRef: sessionRef, pairedRef: paired, directKey: directKey)
+        if source == "notes", clipped {
+            let readback = DreamEvidence.NoteReadback(text, legacySignature: DreamStamp.signature(event))
+            // Do not expose a partial identifier or secret cut at character 1600.
+            let preview = readback.gap == nil ? value.commonPrefix(with: readback.body) : readback.body
+            event = DreamEvidence(ref: ref, source: source, date: date, title: name,
+                text: String(preview.prefix(1600)) + " [节选]", mine: mine, noteReadback: readback)
+        }
         // Avoid retaining and sorting years of unchanged chat bodies on reimport.
         if let importHistory, importHistory.held(event) || !importHistory.isNew(event) { return }
         if clipped { batch.clipped += 1 }

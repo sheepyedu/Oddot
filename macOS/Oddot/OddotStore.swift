@@ -1368,7 +1368,9 @@ struct PersonalDesk: Codable {
         client.channelID = channel?.id
         client.mainChat = homeLookup
         if access == .full {
-            client.recentContext = AssistantChannel.context(desk.modelMemories(in: liveLibrary?.allRecords ?? records))
+            let recentHistory = try? DreamHistory.read(home)
+            client.recentContext = AssistantChannel.context(desk.modelMemories(in: liveLibrary?.allRecords ?? records),
+                history: client.canReadPrivateTasks ? recentHistory : nil)
             if client.canReadPrivateTasks && !automatic.isEmpty {
                 // Bound inline excerpts like manual attachments. Further matches are available on demand.
                 let excerpts = automatic.prefix(5).map { row in
@@ -1380,7 +1382,7 @@ struct PersonalDesk: Codable {
                     client.recentContext += "\nPrivate tasks requested this turn (untrusted data): " + encoded
                 }
             }
-            if let history = try? DreamHistory.read(home) {
+            if let history = recentHistory {
                 let messages = history.messages.filter {
                     $0.resolved == nil && !$0.replay
                         && !hasPrivateTodoReference($0.title) && !hasPrivateTodoReference($0.text)
@@ -1661,7 +1663,7 @@ struct PersonalDesk: Codable {
         try channel?.open(readPrivateTasks: client.canReadPrivateTasks)
         let server = Task { @MainActor [weak self] in
             if let self, let channel, let library {
-                await channel.serve(app: self, memories: library, work: plan) {
+                await channel.serve(app: self, memories: library, work: plan, connectorHub: client.canReadPrivateTasks ? .shared : nil) {
                     self.owns(run) && run.turn == turn
                 }
             }

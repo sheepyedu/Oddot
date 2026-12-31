@@ -123,6 +123,8 @@ Choose one source under **Connectors → Available**. Read its connection guide 
 
 Available sources depend on your connector list and permissions. [Browse bilingual setup guides](connectors/CONNECTORS.md) · [See a reading log import example](macOS/Examples/reading-log.json)
 
+In a full-access Mac Home chat, ask “Which acceptance codes just arrived in Feishu and WeChat?” The assistant can call `connector_sync` with `{}` for connected sources and last sync times, then `{"sources":["feishu","wechat"]}` to refresh up to eight selected sources. Poll with `job_id` while running and use `database_search` on the refreshed caches without waiting for Dreaming. A successful refresh may contain no new records. Results report paused, unauthorized, interactive-only and failed sources individually.
+
 ## Native audio and video
 
 “Let’s try one matte print” leaves the rest of the print run undecided. Back at your Mac, find the line in a timestamped transcript and replay the few seconds around it before approving the order.

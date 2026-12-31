@@ -23,6 +23,10 @@ struct DreamRow: Codable, Sendable {
     var bodyLength: Int? = nil
     var evidenceCount: Int? = nil
     var linkCount: Int? = nil
+    // Original project content for consistency checks. Display text also contains metadata.
+    var projectBody: String? = nil
+    var projectFields: [String: String]? = nil
+    var latestEvidence: Date? = nil
 }
 
 struct DreamTrace: Codable, Sendable {
@@ -271,10 +275,16 @@ enum DreamHarness {
                   let stored=try? JSONSerialization.jsonObject(with:bytes) as? [String:Object] else{exit(65)}
             decisions.rows=stored
         }
+        var corrections = DreamCorrectionReview()
+        if delta, !(contract?.deltaRefs ?? []).isEmpty {
+            let file = path.resolvingSymlinksInPath().appendingPathComponent(DreamDeltaIndex.filename)
+            guard let events = try? DreamDeltaReader.correctionEvents(file: file) else { exit(65) }
+            corrections = DreamCorrectionReview(events: events, corpus: corpus)
+        }
         let required=Set(plan?.review==true ? plan!.written:[])
         var inspector = DreamInspector(stage: contract?.stage, corpus: corpus, reviewIDs: required,
             deltaMode: delta, deltaRefs: Set(contract?.deltaRefs ?? []),
-            verifiedCardVersions: contract?.verifiedCardVersions ?? [:])
+            verifiedCardVersions: contract?.verifiedCardVersions ?? [:], corrections: corrections)
         let stagedURL = path.appendingPathComponent(stagedName)
         var nudgedCoverage = false
         var nudgedMoments = false
@@ -653,6 +663,10 @@ enum DreamHarness {
                             if delta && DreamDeltaReader.toolNames.contains(method) {
                                 let file = path.resolvingSymlinksInPath().appendingPathComponent(DreamDeltaIndex.filename)
                                 value = try DreamDeltaReader.query(file: file, method: method, args: args)
+                                if method == "timeline_overview", !corrections.events.isEmpty {
+                                    value["correction_events"] = corrections.events.map(\.id)
+                                    value["correction_projects"] = corrections.hints
+                                }
                                 if method == "timeline_overview" && DeepSeekHarness.isActive {
                                     let allMems = corpus.filter { $0.collection == "memory" }
                                     let memOffsets = stride(from: 0, to: allMems.count, by: 48).map { $0 }

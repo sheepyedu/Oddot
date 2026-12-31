@@ -307,6 +307,66 @@ final class SyncTests: XCTestCase {
         } catch { XCTAssertEqual(error as? MobileTransportError, .offline) }
         XCTAssertEqual(engine.pending.count, 1)
     }
+    // A directory in the target slot rejects replacement even for a privileged test runner.
+    private func blockWrites(_ file: URL) throws {
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    }
+
+    func testFailedFirstAttemptMustPersistBeforeRetry() async throws {
+        let url = file()
+        let link = LoopbackTransport()
+        try await link.connect()
+        let engine = try SyncOutboxEngine(fileURL: url, snapshot: initial, transport: link)
+        try patch(engine)
+        let pending = engine.pending
+        try blockWrites(url)
+        for _ in 0..<2 {
+            do {
+                try await engine.drain()
+                XCTFail("Missing durable attempt marker")
+            } catch { XCTAssertEqual(engine.pending, pending) }
+        }
+        let sent = await link.requests
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path), [url.lastPathComponent])
+        try FileManager.default.removeItem(at: url)
+        try await engine.drain()
+        let retried = await link.requests
+        XCTAssertEqual(retried.compactMap(\.opId), pending.map(\.opId))
+        XCTAssertTrue(engine.pending.isEmpty)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    func testFailedConfirmationPreservesHold() async throws {
+        let url = file()
+        let engine = try SyncOutboxEngine(fileURL: url, snapshot: initial, transport: LoopbackTransport())
+        let id = try engine.enqueue(op: "work.launch", body: [:], now: now)
+        let later = now.addingTimeInterval(800)
+        try await engine.drain(now: later)
+        let pending = engine.pending
+        XCTAssertEqual(pending.first?.status, .needsConfirmation)
+        try blockWrites(url)
+        XCTAssertThrowsError(try engine.confirm(id: id, now: later))
+        XCTAssertEqual(engine.pending, pending)
+    }
+
+    func testFailedResolutionPreservesConflictAndProjection() throws {
+        let url = file()
+        let engine = try SyncOutboxEngine(fileURL: url, snapshot: initial)
+        try patch(engine)
+        try engine.apply(change(text: "Mac"))
+        let id = try XCTUnwrap(engine.conflicts.first?.id)
+        let previous = (engine.pending, engine.conflicts, engine.snapshot)
+        try blockWrites(url)
+        for choice in [ConflictChoice.useMac, .keepMobile] {
+            XCTAssertThrowsError(try engine.resolveConflict(id: id, choice: choice))
+            XCTAssertEqual(engine.pending, previous.0)
+            XCTAssertEqual(engine.conflicts, previous.1)
+            XCTAssertEqual(engine.snapshot, previous.2)
+        }
+    }
+
     func testDiskReloadPreservesIdentityAndOptimism() throws {
         let url = file()
         let first = try SyncOutboxEngine(fileURL: url, snapshot: initial)

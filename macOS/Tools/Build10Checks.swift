@@ -22,6 +22,7 @@ import SQLite3
             try timeline()
             if CommandLine.arguments.contains("--timeline-only") { return }
             try lookups()
+            try await Build10LongNoteChecks.run(home.appendingPathComponent("long-notes"))
             try await Build10ProjectChecks.run(home.appendingPathComponent("projects"))
             try await Build10HistoryChecks.run(home.appendingPathComponent("history"))
             try await Build10AttachmentChecks.run(home.appendingPathComponent("attachments"))

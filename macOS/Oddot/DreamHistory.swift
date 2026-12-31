@@ -56,6 +56,7 @@ struct DreamEntry: Identifiable, Codable {
     var beforeSize: DreamSize?
     var afterSize: DreamSize?
     var decisions: [DreamDecision]?
+    var corrections: [DreamCorrectionReceipt]?
     var identityReviews: [IdentityReview]? = nil
     var id = UUID()
     var stage: DreamStage
@@ -107,8 +108,16 @@ struct DreamStamp: Codable {
     // Absent for the first version and checkpoints written before revision tracking.
     var revision: Int?
     static func signature(_ r: DreamEvidence) -> String {
-        let content = "\(r.date.timeIntervalSince1970)\u{0}\(r.title)\u{0}\(r.text)\u{0}\(String(describing:r.mine))"
+        let body = r.noteReadback.map { "note-v2:" + $0.version } ?? r.text
+        let content = "\(r.date.timeIntervalSince1970)\u{0}\(r.title)\u{0}\(body)\u{0}\(String(describing:r.mine))"
         return DreamInputs.hex(SHA256.hash(data:Data(content.utf8)).prefix(10))
+    }
+
+    func matchesLegacyExcerpt(_ row: DreamEvidence) -> Bool {
+        // A possible correction behind the old cut deserves its own review.
+        row.source == "notes" && (source == nil || source == row.source)
+            && at == row.date && signature == row.noteReadback?.legacySignature
+            && !DreamCorrectionReview.Event.marked(row.readableText)
     }
 }
 struct DreamHistory: Codable {
@@ -124,6 +133,7 @@ struct DreamHistory: Codable {
     var intervalMinutes: Int?
     var softDeadlineMinutes: Int?
     var verifiedCards: [String: String]?
+    var pendingCorrections: [String: DreamCorrectionReceipt]?
 
     // A native reminder and its memory mirror (or a private projection) can
     // share a UUID. The two documents have independent, full-row revisions.
@@ -320,8 +330,23 @@ struct DreamHistory: Codable {
         let signature = DreamStamp.signature(row)
         let previous = seen[row.ref]
         var revision = previous?.revision
-        if let previous, previous.signature != signature { revision = (revision ?? 0) + 1 }
+        if let previous, previous.signature != signature, !previous.matchesLegacyExcerpt(row) {
+            revision = (revision ?? 0) + 1
+        }
         return DreamStamp(at: row.date, signature: signature, source: row.source, revision: revision)
+    }
+
+    // Bind an old excerpt to its first authorized full snapshot, only as
+    // ordinary windows revisit it. This cannot prove the old tail was read.
+    @discardableResult
+    mutating func baselineLongNotes(_ rows: [DreamEvidence]) -> Bool {
+        var changed = false
+        for row in rows where row.noteReadback != nil && !held(row) {
+            guard seen[row.ref]?.matchesLegacyExcerpt(row) == true else { continue }
+            seen[row.ref] = stamp(for: row)
+            changed = true
+        }
+        return changed
     }
     mutating func log(_ receipt: DreamEntry, rows: [DreamEvidence]) {
         entries.append(receipt)
@@ -331,7 +356,8 @@ struct DreamHistory: Codable {
         lastError = nil
     }
     func isNew(_ row: DreamEvidence) -> Bool {
-        seen[row.ref]?.signature != DreamStamp.signature(row)
+        guard let prior = seen[row.ref] else { return true }
+        return prior.signature != DreamStamp.signature(row) && !prior.matchesLegacyExcerpt(row)
     }
     func has(_ stage: DreamStage, day: Date) -> Bool {
         guard
