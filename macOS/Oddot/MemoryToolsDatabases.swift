@@ -8,6 +8,42 @@ extension MemoryTools {
         WHERE c.active=1 AND COALESCE(c.error,'')='' AND m.deleted=0 AND m.sender NOT IN ('','unknown')
         """
 
+    // A retained queue row cannot resurrect a removed message or an inactive
+    // chat. Post images use the parent's message ID followed by ":img:N".
+    static func visibleFeishuMedia(_ media: [MediaCommittedResult], source: String, root: URL) throws -> [MediaCommittedResult] {
+        guard !media.isEmpty, ConnectorAccount.provider(source) == "feishu",
+              let file = projection(source)?.file else { return media }
+        let ids = media.map { $0.sourceRef.components(separatedBy: ":img:")[0] }
+        return try withCache(root: root, file: file) { db in
+            let sql = """
+                SELECT m.id,c.id \(visibleFeishu)
+                  AND m.kind IN \(feishuKinds) AND m.id IN (SELECT value FROM json_each(?))
+                """
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            let keys = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement,
+                  sqlite3_bind_text(statement, 1, keys, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK
+            else { throw Issue.unavailable }
+            var visible = [String: String]()
+            while true {
+                try Task.checkCancellation()
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    if let id = sqlite3_column_text(statement, 0), let chat = sqlite3_column_text(statement, 1) {
+                        visible[String(cString: id)] = String(cString: chat)
+                    }
+                case SQLITE_DONE:
+                    return zip(media, ids).compactMap { item, id in
+                        guard let chat = visible[id], item.scopeKey.isEmpty || item.scopeKey == chat else { return nil }
+                        return item
+                    }
+                default: throw Issue.unavailable
+                }
+            }
+        }
+    }
+
     /// Each fixed projection returns a stable key, epoch milliseconds, direction, title and body.
     /// Query input is always bound, even when it contains SQL punctuation or LIKE metacharacters.
     // Local meeting snapshots may contain projections from a separately revocable source.
@@ -335,8 +371,26 @@ extension MemoryTools {
     {
         guard let source = args.values["source"] as? String else { throw Issue.invalidArguments }
         let indexOnly = projection.file.hasSuffix("/refs")
+        var projectionSQL = Self.timelineSQL(source, projection.sql, db)
+        var bindings = try Self.scopeValues(source, root: root)
+        let media = try MediaQueueStore.visibleResults(root: root, source: source, start: args.day?.start ?? .distantPast,
+                                                      end: args.day?.end ?? .distantFuture, matching: args.query)
+        if !media.isEmpty {
+            // Union before LIMIT/OFFSET so native and extracted hits share a
+            // single chronological page and the same opaque Dreaming refs.
+            let rows = media.map { item -> [Any] in
+                return [item.key, Int64((item.messageDate.timeIntervalSince1970 * 1000).rounded()),
+                        item.mine.map { $0 ? 1 : 0 } as Any? ?? NSNull(), item.title, item.extractedText]
+            }
+            projectionSQL += """
+
+                UNION ALL SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
+                                 json_extract(value,'$[3]'),json_extract(value,'$[4]') FROM json_each(?\(6 + bindings.count))
+                """
+            bindings.append(String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self))
+        }
         let sql = """
-            WITH data(key,ms,mine,title,body) AS (\(Self.timelineSQL(source,projection.sql,db)))
+            WITH data(key,ms,mine,title,body) AS (\(projectionSQL))
             SELECT key,ms,mine,substr(title,1,140),
                    substr(body,max(1,instr(lower(body),lower(?1))-48),280)
             FROM data
@@ -353,7 +407,7 @@ extension MemoryTools {
             sqlite3_bind_int64(stmt, 4, Int64(args.limit + 1)) == SQLITE_OK,
             sqlite3_bind_int64(stmt, 5, Int64(args.offset)) == SQLITE_OK
         else { throw Issue.unavailable }
-        for (i, value) in try Self.scopeValues(source, root: root).enumerated() {
+        for (i, value) in bindings.enumerated() {
             guard
                 sqlite3_bind_text(stmt, 6 + Int32(i), value, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
                     == SQLITE_OK

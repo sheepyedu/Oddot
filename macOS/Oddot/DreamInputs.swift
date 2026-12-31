@@ -71,13 +71,14 @@ struct DreamInputs {
                     let first = input.batch.rows.count
                     do {
                         try WeChatSnapshot.read(root: root, start: start, end: end, changedTables: changedWeChatTables,
-                                                referencesOnly: referencesOnly) { message in
+                                                referencesOnly: referencesOnly, includeCachedText: false) { message in
                             input.append(
                                 "wechat", key: message.key, date: message.date, title: message.title,
                                 text: message.body, mine: message.mine,
                                 directKey: message.title.hasPrefix("单聊 · ")
                                     ? Self.reference("wechat-peer", String(message.key.prefix { $0 != ":" })) : nil)
                         }
+                        try input.media(id)
                     } catch {
                         input.batch.rows.removeSubrange(first...)
                         throw error
@@ -99,6 +100,7 @@ struct DreamInputs {
                     let meetings = input.meetingCopies
                     do {
                         try input.database(id, allowed: sources)
+                        try input.media(id)
                     } catch {
                         // A failed step can follow successful rows. Never publish that prefix
                         // or let it suppress mirrors from another, healthy connector.
@@ -118,6 +120,17 @@ struct DreamInputs {
         }
         if !referencesOnly { input.batch.rows.sort { $0.date == $1.date ? $0.ref < $1.ref : $0.date < $1.date } }
         return input.batch
+    }
+
+    // This projection is independent of changedWeChatTables. A historical
+    // attachment may finish long after its original message was indexed.
+    private mutating func media(_ source: String) throws {
+        guard !lookupOnly.contains(source) else { return }
+        for item in try MediaQueueStore.visibleResults(root: root, source: source, start: start, end: end) {
+            try Task.checkCancellation()
+            append(source, key: item.key, date: item.messageDate, title: item.title, text: item.extractedText,
+                   mine: item.mine, directKey: item.directKey)
+        }
     }
 
     private static func hasPriorRecordings(root: URL, source: String = "just-press-record") throws -> Bool {
