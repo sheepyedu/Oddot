@@ -1,0 +1,14 @@
+[
+  {"id": "feishu", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": true},
+  {"id": "feishu", "connected": true, "selected": true, "paused": false, "issue": true, "enabled": true, "home": false, "dreaming": true},
+  {"id": "feishu", "connected": true, "selected": true, "paused": true, "issue": false, "enabled": false, "home": false, "dreaming": false},
+  {"id": "account-feishu-2", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": true},
+  {"id": "account-feishu-2", "connected": true, "selected": false, "paused": false, "issue": true, "enabled": false, "home": false, "dreaming": false},
+  {"id": "github", "connected": false, "selected": true, "paused": false, "issue": false, "enabled": false, "home": false, "dreaming": false},
+  {"id": "gmail", "connected": true, "selected": false, "paused": false, "issue": false, "enabled": false, "home": false, "dreaming": false},
+  {"id": "gmail", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": true},
+  {"id": "notion", "connected": true, "selected": true, "paused": true, "issue": true, "enabled": false, "home": false, "dreaming": false},
+  {"id": "notion", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": true},
+  {"id": "codex", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": true},
+  {"id": "codex", "connected": false, "selected": false, "paused": false, "issue": true, "enabled": false, "home": false, "dreaming": false}
+]

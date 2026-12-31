@@ -30,6 +30,7 @@ import {
   Copy,
   Crosshair,
   Clock3,
+  Ellipsis,
   ExternalLink,
   FolderKanban,
   Flag,
@@ -416,8 +417,8 @@ export default function Life({ page, lang, initial, active = true }: Props) {
       window.clearTimeout(pending.current)
     }
   }, [page, refresh])
-  // Keep list components stable on clean route changes. Only an open
-  // import modal needs a synchronous visibility update.
+  // Portal dialogs on the memory page must close synchronously when its
+  // cached route becomes inactive.
   return useMemo(
     () => (
       <Context.Provider value={state}>
@@ -432,7 +433,7 @@ export default function Life({ page, lang, initial, active = true }: Props) {
             </div>
           )}
           {page === 'memory' ? (
-            <Memories initial={initial} importing={showImport} setImporting={setImporting} />
+            <Memories initial={initial} active={active} importing={showImport} setImporting={setImporting} />
           ) : page === 'todos' ? (
             <Todos initial={initial} />
           ) : page === 'review' ? (
@@ -443,7 +444,7 @@ export default function Life({ page, lang, initial, active = true }: Props) {
         </div>
       </Context.Provider>
     ),
-    [page, initial, state, failure, refresh, showImport],
+    [page, initial, state, failure, refresh, showImport, page === 'memory' && active],
   )
 }
 function Btn({ label, icon: Icon, children, ...p }: any) {
@@ -917,38 +918,98 @@ function AutoArchiveButton({ todos, memories, inspectTodo }: any) {
     </>
   )
 }
-function Assistant({ page, tools }: any) {
+function MemoryChatPanel({
+  title,
+  close,
+  children,
+}: React.PropsWithChildren<{ title: string; close: () => void }>) {
+  const ref = usePresentDialog()
+  return createPortal(
+    <dialog
+      ref={ref}
+      className="lf lf-modal mp-chat"
+      data-testid="life-memory-chat"
+      aria-label={title}
+      onCancel={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      }}
+    >
+      {children}
+    </dialog>,
+    document.body,
+  )
+}
+
+function Assistant({
+  page,
+  tools,
+  available = true,
+}: { page: 'memory' | 'todos'; tools?: React.ReactNode; available?: boolean }) {
   const { t, en } = useLife()
   const homeScope = useHomeScope()
   const [open, setOpen] = useState(false),
     [large, setLarge] = useState(false),
-    [id, setId] = useState(''),
-    [q, setQ] = useState(''),
+    [sessions, setSessions] = useState<Record<string, string>>({}),
+    [drafts, setDrafts] = useState<Record<string, string>>({}),
     [busy, setBusy] = useState(false),
     [history, show] = useState(false),
     [readOnly, setRead] = useState(false),
     [allowManualOnce, setAllowManualOnce] = useState(false),
-    [confirmManual, setConfirmManual] = useState(false),
+    [confirmManual, setConfirmManual] = useState<string | null>(null),
     [live, setLive] = useState(''),
     [remove, drop] = useState<any>()
+  // The session stays mounted while the sheet is closed. Scope changes must
+  // switch drafts and threads before displaying or sending any previous text.
+  const memory = page === 'memory'
+  const scope = homeScope === 'all' && readOnly ? 'combined' : homeScope
+  const key = memory ? scope : page
+  const id = sessions[key] || ''
+  const setId = (value: string) => setSessions((old) => ({ ...old, [key]: value }))
+  const draftKey = memory ? scope + '/' + id : page
+  const q = drafts[draftKey] || ''
+  const setQ = (value: string) => setDrafts((old) => ({ ...old, [draftKey]: value }))
   const send = useSend(),
-    threads = useData(id || history ? 'chat.list' : null, { page }) || []
+    threads = useData(id || history ? 'chat.list' : null, memory ? { page, scope } : { page }) || []
   const current = threads.find((r: any) => r.id === id)
   const [proposed, offer] = useState<any>()
   const tail = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
   const follow = useRef(true)
-  const effectiveReadOnly = (current?.readOnly ?? readOnly) || homeScope !== 'all'
-  const effectiveScope =
-    homeScope === 'none'
-      ? 'none'
-      : effectiveReadOnly && homeScope === 'all'
-        ? 'combined'
-        : homeScope
+  const effectiveReadOnly = (memory ? readOnly : current?.readOnly ?? readOnly) || homeScope !== 'all'
+  const effectiveScope = effectiveReadOnly && homeScope === 'all' ? 'combined' : homeScope
   const canAllowManualOnce = !effectiveReadOnly && effectiveScope === 'all'
-  useEffect(() => {
+  const running = busy || !!current?.running
+  const blocked = running || !!(memory && id && !current)
+  const last = useRef({ scope, id, running: false })
+  const close = () => {
+    setOpen(false)
+    show(false)
+    drop(null)
+    setConfirmManual(null)
+  }
+  useLayoutEffect(() => {
+    if (memory && !available) close()
+  }, [available, memory])
+  useLayoutEffect(() => {
+    const previous = last.current
+    if (memory && previous.scope !== scope && previous.id && previous.running)
+      void send('chat.stop', { id: previous.id })
+    last.current = { scope, id, running }
+  }, [scope, id, running])
+  useLayoutEffect(() => {
     setAllowManualOnce(false)
-    setConfirmManual(false)
+    setConfirmManual(null)
+    if (memory) {
+      show(false)
+      drop(null)
+    }
   }, [effectiveReadOnly, effectiveScope, id])
+  useLayoutEffect(() => {
+    if (memory && open && !history && confirmManual === null)
+      input.current?.focus({ preventScroll: true })
+  }, [open, history, confirmManual, effectiveScope, id])
   useLayoutEffect(() => {
     follow.current = true
   }, [open, id])
@@ -967,9 +1028,10 @@ function Assistant({ page, tools }: any) {
     })
     return () => cancelAnimationFrame(frame)
   }, [open, id, current?.entries.length, live])
-  const sendText = async (overrideManualOnce = false) => {
-    if (!q.trim() || busy || current?.running || effectiveScope === 'none') return
-    const once = (overrideManualOnce || allowManualOnce) && canAllowManualOnce
+  const sendText = async (confirmed?: string) => {
+    if (!q.trim() || blocked || effectiveScope === 'none' || (memory && (!open || !available))) return
+    if (confirmed !== undefined && (!canAllowManualOnce || confirmed !== q)) return
+    const once = (confirmed !== undefined || (!memory && allowManualOnce)) && canAllowManualOnce
     setAllowManualOnce(false)
     follow.current = true
     setBusy(true)
@@ -986,9 +1048,13 @@ function Assistant({ page, tools }: any) {
         ...(once ? { allowManualOnce: true } : {}),
       },
       (thread) => {
+        if (memory && last.current.scope !== scope) {
+          void send('chat.stop', { id: thread.id })
+          return
+        }
         setId(thread.id)
         setQ('')
-        setOpen(true)
+        if (!memory) setOpen(true)
       },
     )
     setBusy(false)
@@ -1003,60 +1069,90 @@ function Assistant({ page, tools }: any) {
         : allowManualOnce
           ? t('含私密记忆 · 本次允许直接编辑手动记忆', 'Includes private · Manual edits allowed once')
           : t('含私密记忆 · 默认保护手动记录', 'Includes private · Protects manual records by default')
-  return (
-    <section className={'lf-agent' + (large ? ' lf-full' : '')} data-expanded={open}>
+  const title = memory ? t('询问记忆', 'Ask Memory') : t('主动追踪', 'Active tracking')
+  const manual = canAllowManualOnce && open && (
+    <Btn
+      icon={LockOpen}
+      className="lf-manual-once"
+      data-testid="life-allow-manual-once"
+      aria-pressed={memory ? undefined : allowManualOnce}
+      disabled={blocked || (memory && !q.trim())}
+      onClick={() => (allowManualOnce ? setAllowManualOnce(false) : setConfirmManual(q))}
+    >
+      {t('本次允许直接编辑手动记忆', 'Allow manual edits once')}
+    </Btn>
+  )
+  const panel = (
+    <>
       <div className="lf-row lf-wrap">
         <Sparkles size={18} className="lf-blue" />
-        <strong>
-          {page === 'memory' ? t('与奇异点对话', 'Chat with Oddot') : t('主动追踪', 'Active tracking')}
-        </strong>
+        <strong>{title}</strong>
         <small className="lf-grow">{subtitle}</small>
-        {canAllowManualOnce && (page === 'memory' || open) && (
-          <Btn
-            icon={LockOpen}
-            className="lf-manual-once"
-            data-testid="life-allow-manual-once"
-            aria-pressed={allowManualOnce}
-            disabled={busy || current?.running}
-            label={t('本次允许直接编辑手动记忆', 'Allow direct edits to manual memories once')}
-            onClick={() =>
-              allowManualOnce ? setAllowManualOnce(false) : setConfirmManual(true)
-            }
-          >
-            {open && <span>{t('本次允许直接编辑手动记忆', 'Allow manual edits once')}</span>}
-          </Btn>
-        )}
-        {open && (
+        {!memory && manual}
+        {open && effectiveScope !== 'none' && (
           <Btn
             icon={Plus}
             label={t('新对话', 'New chat')}
+            disabled={memory && running}
             onClick={() => {
               setId('')
-              setQ('')
+              if (!memory) setQ('')
               setAllowManualOnce(false)
+              input.current?.focus()
             }}
           />
         )}
         {tools}
-        <Btn icon={History} label={t('历史记录', 'History')} onClick={() => show(true)}>
-          {page === 'todos' && !open && <span>{t('历史记录', 'History')}</span>}
-        </Btn>
-        <Btn
-          icon={open ? ChevronUp : ChevronDown}
-          label={open ? t('收起', 'Collapse') : t('展开', 'Expand')}
-          onClick={() => {
-            setOpen(!open)
-            setLarge(false)
-          }}
-        />
-        <Btn
-          icon={large ? Minimize2 : Maximize2}
-          label={large ? t('缩小', 'Restore') : t('放大', 'Maximize')}
-          onClick={() => {
-            setOpen(true)
-            setLarge(!large)
-          }}
-        />
+        {(!memory || effectiveScope !== 'none') && (
+          <Btn icon={History} label={t('历史记录', 'History')} disabled={memory && running} onClick={() => show(true)}>
+            {page === 'todos' && !open && <span>{t('历史记录', 'History')}</span>}
+          </Btn>
+        )}
+        {memory && homeScope === 'all' && (
+          <>
+            <Btn icon={Ellipsis} label={t('对话选项', 'Chat options')} popoverTarget="memory-options" />
+            <div
+              id="memory-options"
+              popover="auto"
+              className="mp-chat-options"
+              onClick={(e) => {
+                if ((e.target as Element).closest('button')) e.currentTarget.hidePopover()
+              }}
+            >
+              <Btn icon={Sparkles} aria-pressed={!readOnly} disabled={running} onClick={() => setRead(false)}>
+                {t('搜索与整理', 'Search & organize')}
+              </Btn>
+              <Btn icon={Search} aria-pressed={readOnly} disabled={running} onClick={() => setRead(true)}>
+                {t('只读检索', 'Read only')}
+              </Btn>
+              {manual}
+            </div>
+          </>
+        )}
+        {memory ? (
+          <Btn data-testid="life-memory-done" onClick={close}>
+            {t('完成', 'Done')}
+          </Btn>
+        ) : (
+          <>
+            <Btn
+              icon={open ? ChevronUp : ChevronDown}
+              label={open ? t('收起', 'Collapse') : t('展开', 'Expand')}
+              onClick={() => {
+                setOpen(!open)
+                setLarge(false)
+              }}
+            />
+            <Btn
+              icon={large ? Minimize2 : Maximize2}
+              label={large ? t('缩小', 'Restore') : t('放大', 'Maximize')}
+              onClick={() => {
+                setOpen(true)
+                setLarge(!large)
+              }}
+            />
+          </>
+        )}
       </div>
       {open && (
         <div
@@ -1075,18 +1171,23 @@ function Assistant({ page, tools }: any) {
               )}
             </small>
           )}
-          {!id && effectiveScope !== 'none' && (
+          {memory && !id && effectiveScope !== 'none' && (
+            <div className="mp-chat-empty">
+              <MessageCircle size={32} />
+              <strong>{t('想从记忆中找到什么？', 'What would you like to find?')}</strong>
+              <span>{t('试着问「最近哪些项目有新进展？」', 'Try asking “Which projects have made progress recently?”')}</span>
+            </div>
+          )}
+          {!memory && !id && effectiveScope !== 'none' && (
             <div className="lf-stack">
               <strong>
                 <img alt="" width={24} src={icon('jarvis')} /> Oddot
               </strong>
               <small>
-                {page === 'memory'
-                  ? t('找找重复的记忆，告诉我哪些适合合并。', 'Find duplicate memories and suggest merges.')
-                  : t(
-                      '帮我梳理今天的待办，提醒我需要跟进的人。',
-                      'Review today’s tasks and who I need to follow up with.',
-                    )}
+                {t(
+                  '帮我梳理今天的待办，提醒我需要跟进的人。',
+                  'Review today’s tasks and who I need to follow up with.',
+                )}
               </small>
               {homeScope === 'all' && (
                 <label>
@@ -1124,11 +1225,14 @@ function Assistant({ page, tools }: any) {
             <span className="desk-prism" aria-hidden="true" style={{ width: 25, height: 25 }} />
           )}
           <textarea
-            aria-label={t('与奇异点对话', 'Chat with Oddot')}
+            ref={input}
+            data-initial-focus={memory ? '' : undefined}
+            aria-label={memory ? title : t('与奇异点对话', 'Chat with Oddot')}
+            readOnly={memory && blocked}
             rows={q.includes('\n') ? 3 : 1}
             placeholder={
-              page === 'memory'
-                ? t('找找重复的记忆，告诉我哪些适合合并。', 'Find duplicate memories and suggest merges.')
+              memory
+                ? t('搜索记忆，或告诉奇异点如何整理…', 'Search or organize your memories…')
                 : t('和奇异点整理待办，或设置定时任务…', 'Ask Oddot to organize tasks or set a schedule…')
             }
             value={q}
@@ -1144,25 +1248,37 @@ function Assistant({ page, tools }: any) {
               }
             }}
           />
+          {memory && q && !blocked && (
+            <Btn
+              icon={X}
+              label={t('清空输入', 'Clear input')}
+              className="lf-round"
+              onClick={() => {
+                setQ('')
+                input.current?.focus()
+              }}
+            />
+          )}
           <Btn
             icon={current?.running ? Square : ArrowUp}
             label={current?.running ? t('停止', 'Stop') : t('发送', 'Send')}
             className="lf-primary lf-round"
-            disabled={busy || (!q.trim() && !current?.running)}
+            disabled={!current?.running && (blocked || !q.trim())}
             onClick={() => (current?.running ? send('chat.stop', { id }) : sendText())}
           />
         </div>
       )}
-      {confirmManual && (
+      {confirmManual !== null && canAllowManualOnce && (
         <Modal
           title={t('本次允许直接编辑手动记忆？', 'Allow direct edits to manual memories for this turn?')}
-          close={() => setConfirmManual(false)}
-          save={q.trim() ? t('仅本次允许并发送', 'Allow once and send') : t('仅本次允许', 'Allow once')}
+          close={() => setConfirmManual(null)}
+          disabled={blocked || confirmManual !== q}
+          save={confirmManual.trim() ? t('仅本次允许并发送', 'Allow once and send') : t('仅本次允许', 'Allow once')}
           submit={async () => {
-            setConfirmManual(false)
-            if (q.trim()) {
-              await sendText(true)
-            } else {
+            setConfirmManual(null)
+            if (confirmManual.trim()) {
+              await sendText(confirmManual)
+            } else if (!memory) {
               setAllowManualOnce(true)
             }
           }}
@@ -1173,10 +1289,10 @@ function Assistant({ page, tools }: any) {
               'This allows changing or merging manual and pinned memories for this turn only. Changes save directly and protection resumes on the next turn.',
             )}
           </p>
-          {q.trim() && (
+          {confirmManual.trim() && (
             <p className="lf-pre">
-              {q.trim().slice(0, 350)}
-              {q.trim().length > 350 ? '…' : ''}
+              {confirmManual.trim().slice(0, 350)}
+              {confirmManual.trim().length > 350 ? '…' : ''}
             </p>
           )}
         </Modal>
@@ -1192,7 +1308,7 @@ function Assistant({ page, tools }: any) {
                 onClick={() => {
                   setOpen(true)
                   setId(h.id)
-                  setQ('')
+                  if (!memory) setQ('')
                   show(false)
                 }}
               >
@@ -1216,7 +1332,29 @@ function Assistant({ page, tools }: any) {
           }
         />
       )}
-    </section>
+    </>
+  )
+  if (!memory)
+    return (
+      <section className={'lf-agent' + (large ? ' lf-full' : '')} data-expanded={open}>
+        {panel}
+      </section>
+    )
+  if (!available) return null
+  return (
+    <>
+      <Btn
+        icon={running ? MessageCircle : Sparkles}
+        data-tour="memoryChat"
+        data-testid="life-memory-ask"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        {title}
+      </Btn>
+      {open && <MemoryChatPanel title={title} close={close}>{panel}</MemoryChatPanel>}
+    </>
   )
 }
 
@@ -3727,8 +3865,7 @@ function writeHidePeopleSample(value: boolean) {
   } catch {}
 }
 
-function Memories({ initial, importing, setImporting }: any) {
-  const [showChat, setChat] = useState(false)
+function Memories({ initial, active, importing, setImporting }: any) {
   const [preview, previewLibrary] = useState(false)
   const life = useLife()
   const { t, en, version, refresh } = life,
@@ -4215,19 +4352,12 @@ function Memories({ initial, importing, setImporting }: any) {
           label={layout === 'list' ? t('网格', 'Grid') : t('列表', 'List')}
           onClick={() => change(layout === 'list' ? 'grid' : 'list')}
         />
+        <Assistant page="memory" available={active && !preview && !cat && !item && !detailID} />
         {!preview && (
           <>
             {(cat === 'projects' || cat === 'tasks') && <AutoArchiveButton memories={items} />}
             {!welcome && !!allCards && (
               <Btn icon={Play} label={t('查看示例', 'Explore sample')} onClick={sample} />
-            )}
-            {!!cat && (
-              <Btn
-                icon={MessageCircle}
-                label={t('与奇异点对话', 'Chat with Oddot')}
-                aria-pressed={showChat}
-                onClick={() => setChat(!showChat)}
-              />
             )}
             <Btn icon={Plus} data-testid="life-memory-add" onClick={() => add(cat)}>
               {t('新建', 'New')}
@@ -4290,9 +4420,6 @@ function Memories({ initial, importing, setImporting }: any) {
           </Btn>
         </div>
       )}
-      <div hidden={preview || (!!cat && !showChat)} className="mp-agent">
-        <Assistant page="memory" />
-      </div>
       {welcome ? null : layout === 'history' && dates.length > 0 ? (
         <section className="lf-card mp-chronicle">
           <div className="lf-row lf-wrap">

@@ -69,7 +69,9 @@ for edition in ("codex", "deepseek"):
     manifest = json.loads((mac.parent / "editions" / f"{edition}.json").read_text())
     shipping.update(manifest["builtInConnectorIDs"])
 assert known == shipping, (known - shipping, shipping - known)
-assert "managedSources = Set(catalog.map(" in hub
+# Include sources hidden by the current edition as well as its visible catalog.
+assert re.search(r"static let managedSources\s*=\s*Set\(allCatalog\.map\(\\\.id\)\)\s*$", hub, re.M), \
+    "managedSources must cover the full connector registry"
 assert set(SOURCES) <= known
 assert re.search(r'static let syncSettings\s*=\s*ConnectorInfo\(\s*"oddot"', hub)
 descriptor = run(argparse.Namespace(op="describe"))

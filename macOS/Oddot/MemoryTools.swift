@@ -15,6 +15,16 @@ struct MemoryTools {
     // A repaired source is usable immediately in this one turn. The reader
     // still checks current grants and connector-specific scope on every query.
     let synced = HomeSyncedSources()
+    let launchBindings: [String: String]
+
+    init(root: URL, includePrivate: Bool, sources: Set<String>, memoryOnly: Bool = false) {
+        self.root = root
+        self.includePrivate = includePrivate
+        self.sources = sources
+        self.memoryOnly = memoryOnly
+        launchBindings = WorkSourceScope.bindings(sources, root: root)
+    }
+
     var canReadPrivateTasks: Bool {
         mainChat && includePrivate && !memoryOnly && !callbackOnly && !statusOnly && channel?.permitsPrivateTaskRead == true
     }

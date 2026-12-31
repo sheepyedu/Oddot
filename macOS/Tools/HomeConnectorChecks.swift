@@ -20,6 +20,152 @@ import Foundation
         } catch { print("FAIL",error); exit(1) }
     }
 
+    static func capabilities(_ root: URL, items: [ConnectorInfo]) throws {
+        struct Case: Decodable {
+            let id: String
+            let connected, selected, paused, issue, enabled, home, dreaming: Bool
+        }
+        guard let project = ProcessInfo.processInfo.environment["ODDOT_PROJECT_ROOT"] else {
+            throw Failure(label: "missing fixture project")
+        }
+        let file = URL(fileURLWithPath: project).appendingPathComponent("connector-cases.json")
+        let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: file))
+        try check(!cases.isEmpty, "empty connector contract")
+        func connected(_ id: String) -> ConnectorInfo {
+            var row = ConnectorInfo(id, id, id, "", "")
+            row.connected = true
+            return row
+        }
+        for fixture in cases {
+            var row = connected(fixture.id)
+            row.connected = fixture.connected
+            row.selected = fixture.selected
+            row.paused = fixture.paused
+            row.issue = fixture.issue
+            let c = row.capabilities
+            try check(c.enabled == fixture.enabled && c.home == fixture.home && c.dreaming == fixture.dreaming,
+                      "shared capability contract " + row.id)
+        }
+        let allIDs = Set(ConnectorInfo.allCatalog.map(\.id))
+        let previous = Set(ConnectorInfo.catalog.map(\.id)).union(ConnectorInfo.legacyCatalog.map(\.id))
+        try check(ConnectorInfo.managedSources == allIDs && allIDs == previous, "all existing source IDs retained")
+        for id in allIDs {
+            let c = connected(id).capabilities
+            try check(c.cache == .managed && MemoryTools.projection(id) != nil, "missing managed cache " + id)
+        }
+        for id in ["oddot", "local-example", "unknown", "account-feishu-02", "account-zoom-2", "open-../x"] {
+            let c = connected(id).capabilities
+            try check(c.cache == .none && !c.home && !c.work && !c.dreaming && c.homeSync == .manualImport,
+                      "unsupported source " + id)
+        }
+        let slot = connected("account-feishu-2")
+        try check(slot.capabilities.work && slot.capabilities.homeSync == .onDemand &&
+                  slot.capabilities.mediaID == slot.id && connected("account-gmail-2").capabilities.mediaID == nil,
+                  "additional account capability and media isolation")
+        var broken = slot
+        broken.issue = true
+        try check(!broken.capabilities.home && broken.capabilities.homeSync == .onDemand &&
+                  broken.capabilities.work && broken.capabilities.dreaming, "partial cache can be repaired")
+        broken.timing.enabled = false
+        try check(!broken.enabled && broken.capabilities.homeSync == .disabled, "revoked timing")
+        var archive = connected("wechat-export")
+        try check(archive.capabilities.cache == .extra && archive.capabilities.mediaID == archive.id &&
+                  !archive.capabilities.work && archive.capabilities.homeSync == .onDemand, "installed extra")
+        archive.readOnlyArchive = true
+        try check(!archive.enabled && archive.capabilities.homeSync == .manualImport, "cross-catalog archive")
+        try check(connected("x").capabilities.homeSync == .manualImport &&
+                  connected("eml").capabilities.homeSync == .setupRequired &&
+                  !connected("orca").enabled, "manual import and required setup")
+        for id in RecordingSync.allIDs {
+            try check(connected(id).capabilities.homeSync == .interactiveOnly, "recordings require interaction")
+        }
+        let manifest = OpenConnectorManifest(id: "example", nameZh: "", nameEn: "", scopeZh: "", scopeEn: "",
+                                             runtime: .init(type: .declarative, kind: "clipboard"))
+        var clipboard = connected("open-example")
+        clipboard.openConnector = OpenConnector(slug: "example", manifest: manifest, trust: .localDeveloper,
+                                                config: .init(), receipt: nil, failureCode: nil, root: root)
+        try check(clipboard.capabilities.homeSync == .interactiveOnly && !clipboard.capabilities.work,
+                  "clipboard requires interaction")
+        guard var wx = items.first(where: { $0.id == "wechat" }) else { throw Failure(label: "missing WeChat fixture") }
+        try check(wx.capabilities.work && wx.capabilities.home && wx.capabilities.dreaming, "authorized snapshot")
+        wx.issue = true
+        try check(!wx.capabilities.work && !wx.capabilities.home && !wx.capabilities.dreaming &&
+                  wx.capabilities.homeSync == .onDemand, "snapshot recovery only")
+        wx.wechatDreaming = false
+        try check(!wx.capabilities.homeAuthorized && wx.capabilities.homeSync == .wechatAccessRequired,
+                  "revoked snapshot")
+        let ids = [slot.id, "gmail", "wechat", "wechat-export", "open-example", "oddot", "local-example"]
+        for access in [HomeAccess.memory, .full] {
+            var chat = HomeChat(access: access, sources: ids, directory: root)
+            chat.fixture = root
+            let allowed = access == .full ? ids.prefix(5) : ids.prefix(2)
+            try check(try chat.memoryArguments().contains("--sources=" + allowed.sorted().joined(separator: ",")),
+                      "private scope filter")
+        }
+        print("PASS", cases.count, "shared cases and macOS cache, sync, media, account and access checks")
+    }
+
+    static func rebinding(_ root: URL) throws {
+        let fm = FileManager.default
+        let ids: Set<String> = ["feishu", "account-feishu-2"]
+        for id in ids {
+            let folder = root.appendingPathComponent(ConnectorAccount.folder(id))
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: folder.appendingPathComponent("settings.json"))
+            try Data().write(to: folder.appendingPathComponent("messages.sqlite3"))
+        }
+        let legacy = MemoryTools(root: root, includePrivate: true, sources: ids)
+        try check(legacy.allowedDatabases == ids, "old Feishu cache")
+        for id in ids {
+            let folder = root.appendingPathComponent(ConnectorAccount.folder(id))
+            let file = folder.appendingPathComponent("global-cli.json")
+            let revoked = folder.appendingPathComponent("cli-disconnected")
+            let rest = ids.subtracting([id])
+            func home() -> String? { HomeConnectorSync.scope(id, root: root) }
+            func work() -> WorkSourceScope? { WorkSourceScope.snapshot([id], root: root)[id] }
+            let original = home()
+            try Data(#"{"profile":"sample","app":"fixture","user":"one"}"#.utf8).write(to: file)
+            let pinned = MemoryTools(root: root, includePrivate: true, sources: ids)
+            let a = home(), b = work()
+            try check(original != nil && a != nil && original != a && b != nil &&
+                      legacy.allowedDatabases == rest && pinned.allowedDatabases == ids, "CLI migration " + id)
+            try Data(#"{"user":"one","app":"fixture","profile":"sample"}"#.utf8).write(to: file)
+            try check(a == home() && b == work(), "stable CLI marker")
+            try Data(#"{"profile":"sample","app":"fixture","user":"two"}"#.utf8).write(to: file)
+            try check(a != home() && b != work() && pinned.allowedDatabases == rest, "CLI rebind " + id)
+            let renewed = MemoryTools(root: root, includePrivate: true, sources: ids)
+            try Data().write(to: revoked)
+            try check(home() == nil && work() == nil && renewed.allowedDatabases == rest &&
+                      MemoryTools.readableProjection(id, root: root) == nil, "CLI disconnect " + id)
+            try fm.removeItem(at: revoked)
+            for invalid in ["{}", #"{"profile":"-flag","app":"fixture","user":"one"}"#,
+                            #"{"profile":"bad\nname","app":"fixture","user":"one"}"#] {
+                try Data(invalid.utf8).write(to: file)
+                try check(home() == nil && work() == nil, "invalid CLI marker")
+            }
+            let ref = folder.deletingLastPathComponent().appendingPathComponent("connectors/connections/feishu:default.ref")
+            let token = folder.appendingPathComponent("use-token")
+            try fm.createDirectory(at: ref.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 97, count: 32).write(to: ref)
+            try Data().write(to: token)
+            let tokenReader = MemoryTools(root: root, includePrivate: true, sources: ids)
+            let tokenScope = work(), firstToken = home()
+            try check(home() != nil && tokenScope != nil && tokenReader.allowedDatabases == ids,
+                      "valid token ignores obsolete CLI marker")
+            try Data(repeating: 98, count: 32).write(to: ref, options: .atomic)
+            try check(tokenReader.allowedDatabases == rest && work() == tokenScope && firstToken != home(),
+                      "OAuth rotation revokes unsynced reads without changing Work history " + id)
+            try Data().write(to: revoked)
+            try check(home() == nil && work() == nil, "disconnect precedes token")
+            try fm.removeItem(at: revoked)
+            try fm.removeItem(at: token)
+            try fm.removeItem(at: ref)
+            try fm.removeItem(at: file)
+            try check(legacy.allowedDatabases == ids && original == home(), "legacy compatibility")
+        }
+        print("PASS legacy, primary and secondary Feishu binding changes and disconnects")
+    }
+
     static func exercise(_ root:URL) async throws {
         let domain = "fixture." + UUID().uuidString
         let prefs = UserDefaults(suiteName:domain)!
@@ -30,7 +176,9 @@ import Foundation
         try HomeSyncFixtures.seed(root:root,defaults:prefs)
         let hub = ConnectorHub(defaults:prefs,root:root)
         await hub.refreshAndWait()
-        let enabled = hub.items.filter { $0.dreamEnabled && !$0.issue }.map(\.id)
+        try capabilities(root, items: hub.items)
+        try rebinding(root.appendingPathComponent("transition"))
+        let enabled = hub.items.filter(\.capabilities.home).map(\.id)
         try check(Set(["feishu","wechat"]).isSubset(of:enabled), "synthetic grants \(enabled)")
         let key = HomeConnectorSync.name
         let channel = AssistantChannel(root:root,id:UUID())

@@ -134,18 +134,18 @@ export const TOUR_PATHS = {
   ],
   memory: [
     [
-      '.lf-agent',
-      '与奇异点优化记忆',
-      'Refine memory',
-      '告诉奇异点哪些内容需要更正、补充或合并。',
-      'Ask Oddot to correct, enrich or merge memories.',
+      'memoryChat',
+      '询问记忆',
+      'Ask Memory',
+      '点击工具栏的「询问记忆」，试着问「哪些项目可能重复？」关闭面板后，再次打开就能接着聊。',
+      'Click Ask Memory in the toolbar. Try “Which projects might be duplicates?” Reopen the panel to continue your conversation.',
     ],
     [
-      '[data-testid=life-memory-add]',
-      '新建记忆',
-      'Create a memory',
-      '选择分类，确认哪些记录应保持私密。',
-      'Choose a category and decide what stays private.',
+      'memoryChat',
+      '让记忆更准确',
+      'Refine your memories',
+      '在「完全访问」下，点击面板右上角的「…」，可以切换到只读检索，或仅本次允许直接编辑。更正时请写清人物或项目。',
+      'With Full access, open the panel’s options menu to choose Read only or allow direct edits for one request. Include the person or project in your instructions.',
     ],
   ],
   todos: [
@@ -305,6 +305,13 @@ export default function Tour({ page }) {
         targetEl = Array.from(document.querySelectorAll('[data-tour="workModes"]')).find(
           (v) => v.getClientRects().length && !v.closest('[inert]'),
         )
+      }
+      if (page === 'memory' && (!targetEl || document.querySelector('dialog[open]'))) {
+        last?.classList.remove('j-target')
+        if (last) resize.unobserve(last)
+        last = null
+        if (el.matches(':popover-open')) el.hidePopover()
+        return
       }
       if (last !== targetEl) {
         last?.classList.remove('j-target')

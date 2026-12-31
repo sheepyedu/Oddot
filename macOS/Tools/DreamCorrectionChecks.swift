@@ -56,7 +56,7 @@ import Foundation
             throw Failure(label:"unrelated number cannot prove an update")
         } catch is DreamInspector.Rejection {}
         let newer = event(2, project + "本期更正为 12")
-        let corrected: Object = ["id":"m","body":"本期 12，已付款 3","evidence":["e2"]]
+        let corrected: Object = ["id":"m","body":"上期 11，本期 12，已付款 3","evidence":["e2"]]
         let prior: Object = ["id":"m","event":"e1","result":"retained","reason":"newer_evidence"]
         let both = Review(events:[newer,one],corpus:[old])
         let results = try both.evaluate(["patches":[corrected],"correctionReview":[prior]],audit:nil,requireDisposition:true)
@@ -67,6 +67,96 @@ import Foundation
             _ = try disputed.evaluate(["patches":[corrected]], audit:nil, requireDisposition:true)
             throw Failure(label:"conflicting simultaneous corrections must not silently overwrite")
         } catch is DreamInspector.Rejection {}
+        let historic = "[2025Q4] 转化率 = 11%；[2026Q1] 转化率 = 13%；[2026Q1] 退款率 = 11%"
+        let scoped = row("m", project, historic)
+        let update = event(4, project + " [2026Q1] 转化率更正为 11.00%")
+        let annual = Review(events: [update], corpus: [scoped])
+        let target = try annual.targets.first ?? { throw Failure(label: "missing metric target") }()
+        let fact = target.revisions.first
+        try expect(fact?.fact.key.subject == "m" && fact?.fact.key.period == "2026q1"
+                   && fact?.fact.key.metric == "转化率" && fact?.fact.unit == "%"
+                   && fact?.fact.value == "11" && fact?.previous?.value == "13" && fact?.evidence == "r4",
+                   "structured revision retains identity, unit and evidence")
+        var linked = scoped
+        linked.citations = ["old", "later"]
+        linked.metricSources = ["old": .init(keys:[target.revisions[0].fact.key.link], time:1),
+                                "later": .init(keys:["another-period"], time:7)]
+        let linkedTarget = Review(events:[update],corpus:[linked]).targets[0]
+        try expect(!linkedTarget.outdated && linkedTarget.prior == ["old"],"unrelated receipt does not override this period")
+        linked.metricSources?["later"] = .init(keys:[target.revisions[0].fact.key.link], time:7)
+        let stale = Review(events:[update],corpus:[linked]).targets[0]
+        try expect(stale.outdated && stale.prior == ["later"], "newer same-scope receipt wins")
+        let changed = historic.replacingOccurrences(of: "13%", with: "11%")
+        try expect(Review.coherent(target,body:changed,fields:[:]),"period-specific value")
+        for bad in [historic, historic.replacingOccurrences(of:"13%",with:"11元"),
+                    historic.replacingOccurrences(of:"13%",with:"-11%"),
+                    String(changed.split(separator:"；").dropFirst().joined(separator:"；")),
+                    changed + "；[2026Q1] 转化率 = 13%", changed.replacingOccurrences(of:"退款率 = 11",with:"退款率 = 12")] {
+            try expect(!Review.coherent(target,body:bad,fields:[:]),"reject crossed period, unit or stale fact: " + bad)
+        }
+        try expect(!Review.coherent(target,body:changed,fields:["2":"[2026Q1] 转化率 = 13%"]),
+                   "new field cannot reintroduce a stale value")
+        let money = event(8,project + " [2026Q1] 回款更正为 1,100.50 元")
+        let cash = row("m", project, "[2026Q1] 回款 = 900元，X-180")
+        let cashReview = Review(events:[money], corpus:[cash])
+        try expect(cashReview.targets.first?.revisions.first?.fact.value == "1100.5" &&
+                   Review.coherent(cashReview.targets[0],body:"[2026Q1] 回款 = 1100.5元",fields:[:]),"grouped amount")
+        let newCash = "[2026Q1] 回款 = 1100.5元"
+        let amount = cashReview.targets[0]
+        for duplicate in ["回款 = 900元", "[2026Q1] 回款数 = 900元"] {
+            try expect(!Review.coherent(amount,body:newCash + "；" + duplicate, fields:[:])
+                       && !Review.coherent(amount,body:newCash, fields:["2":duplicate]),"stale metric alias")
+        }
+        let prefix = Review(events:[event(9,"[2026Q2] " + project + " 回款更正为 1100.5元")], corpus:[cash])
+        try expect(prefix.targets[0].revisions.first?.fact.key.period == "2026q2" &&
+                   !Review.coherent(prefix.targets[0],body:newCash,fields:[:]),"period before project")
+        let comma = Review(events:[event(10,project + " [2026Q1] 回款更正为 1100,35元")], corpus:[cash])
+        try expect(comma.targets.first?.ambiguous == true,"do not truncate a comma decimal")
+        let extra: Object = ["id":"m", "body":newCash + "；[2026Q1] 新签 = 80万元", "evidence":["e8"]]
+        do {
+            _ = try cashReview.evaluate(["patches":[extra]],audit:nil,requireDisposition:true)
+            throw Failure(label:"unsubstantiated added amount")
+        } catch is DreamInspector.Rejection {}
+        let withAmount = event(8,money.text + "；[2026Q1] 新签 = 80 万元，材料 X-720")
+        let supported = Review(events:[withAmount],corpus:[cash])
+        let accepted = try supported.evaluate(["patches":[extra]],audit:nil,requireDisposition:true)
+        try expect(accepted.first?.result == .updated,"retain related numeric evidence")
+        let other = event(5, project + " [2025Q4] 转化率更正为 9%")
+        let joint = Review(events:[update,other], corpus:[scoped])
+        let combined = changed.replacingOccurrences(of:"[2025Q4] 转化率 = 11",with:"[2025Q4] 转化率 = 9")
+        let merged: Object = ["id":"m","body":combined,"evidence":["e4","e5"]]
+        let applied = try joint.evaluate(["patches":[merged]],audit:nil,requireDisposition:true)
+        try expect(applied.map(\.result) == [.updated,.updated],"different periods do not supersede each other")
+        do {
+            let incomplete: Object = ["id":"m","body":changed,"evidence":["e4","e5"]]
+            _ = try joint.evaluate(["patches":[incomplete]],audit:nil,requireDisposition:true)
+            throw Failure(label:"one event cannot discharge a different period")
+        } catch is DreamInspector.Rejection {}
+        let multi = event(6,project + " [2026Q1] 转化率更正为 11%；[2025Q4] 转化率更正为 9%")
+        let batch = Review(events:[multi], corpus:[scoped])
+        try expect(batch.targets.first?.revisions.count == 2 &&
+                   Review.coherent(batch.targets[0],body:combined,fields:[:]),"multiple facts in one correction")
+        var partial = scoped
+        partial.citations = ["prior", "other"]
+        partial.metricSources = ["prior": .init(keys:[target.revisions[0].fact.key.link], time:1)]
+        let missing = Review(events:[multi],corpus:[partial])
+        var seen = DreamAudit()
+        seen.versions = ["m":DreamInspector.cardVersion(partial)]
+        seen.inspectedCards = ["m"]
+        seen.readEvents = ["prior",multi.ref]
+        let replacement: Object = ["id":"m","body":combined,"evidence":[multi.id]]
+        do {
+            _ = try missing.evaluate(["patches":[replacement]], audit:seen,requireDisposition:true)
+            throw Failure(label:"one old reference cannot support two unrelated corrections")
+        } catch is DreamInspector.Rejection {}
+        seen.readEvents.append("other")
+        let resolved = try missing.evaluate(["patches":[replacement]],audit:seen,requireDisposition:true)
+        try expect(resolved.first?.result == .updated,"complete multi-metric evidence")
+        try scopedEvidence()
+        let legacy = DreamCorrectionReceipt(ref:"r",source:"notes",signature:"x",revision:nil,projectID:UUID(),
+            cardVersion:"old",result:.updated,reason:"evidenced_update",attempts:1)
+        let restored = try JSONDecoder().decode(DreamCorrectionReceipt.self, from:JSONEncoder().encode(legacy))
+        try expect(restored.revisedMetrics == nil,"legacy ledger")
         let events = (1...50).map { event($0, project + "本期更正为 12") }
         let page = Review(events:events, corpus:[old])
         let reviews = page.events.map { ["event":$0.id,"id":"m","result":"pending","reason":"conflict"] }
@@ -77,6 +167,57 @@ import Foundation
         let decisions = try page.evaluate(["correctionReview":reviews], audit:audit, requireDisposition:true)
         try expect(page.events.count == 48 && decisions.filter { $0.reason == "review_limit" }.count == 2,
                    "only visible obligations block submission")
+    }
+
+    static func scopedEvidence() throws {
+        typealias Review = DreamCorrectionReview
+        func review(_ text: String, _ card: DreamRow) -> Review {
+            let correction = Review.Event(id:"e", ref:"source", text:"星河科技 " + text,
+                                          date:Date(timeIntervalSince1970:10), gap:false)
+            let other = DreamRow(id:"n", collection:"memory", label:"远山材料", body:"", source:"projects")
+            return Review(events:[correction], corpus:[card,other])
+        }
+        let key = "[2026Q1] 回款"
+        var card = DreamRow(id:"m", collection:"memory", label:"星河科技", body:key + " = 100万元", source:"projects")
+        let patch = key + " = 110万元"
+        let event = key + "更正为 110万元"
+        let unrelated = "；[2026Q1] 新签 = 80万元"
+        let cross = review(event + "。远山材料进展如下。" + unrelated, card)
+        for amount in [unrelated, "；[2026Q1] 新签 = 80", "；新签 = 999万元"] {
+            let update: Object = ["id":"m","evidence":["e"],"body":patch + amount]
+            do {
+                _ = try cross.evaluate(["patches":[update]],audit:nil,requireDisposition:true)
+                throw Failure(label:"cross-project amount")
+            } catch is DreamInspector.Rejection {}
+        }
+        let scope = cross.targets[0].revisions[0].scope
+        for label in ["回款",key + "数"] {
+            let abbreviated = review(label + "更正为 110万元", card).targets[0]
+            try expect(!Review.coherent(abbreviated, body:label + " = 110万元", fields:[:]) &&
+                       Review.coherent(abbreviated, body:patch, fields:[:]), "preserve the resolved period and metric")
+        }
+        card.projectBody = patch
+        card.citations = ["prior"]
+        card.metricSources = ["prior":.init(keys:[scope.link],time:30)]
+        for label in ["回款",key + "数"] {
+            let stale = review(label + "更正为 90万元",card)
+            try expect(stale.targets[0].outdated && stale.targets[0].revisions.first?.scope == scope,
+                       "abbreviated correction cannot overwrite newer evidence")
+        }
+        card.metricSources = nil
+        card.projectBody = card.body + "；[2025Q4] 回款 = 80万元"
+        card.projectFields = ["2":"回款 = 100万元"]
+        let old = review("[2025Q4] 回款更正为 90万元",card)
+        let fixed = card.projectBody!.replacingOccurrences(of:"80万元",with:"90万元")
+        try expect(Review.coherent(old.targets[0],body:fixed,fields:card.projectFields!) &&
+                   !Review.coherent(old.targets[0],body:fixed,fields:["2":"回款 = 90万元"]),
+                   "historical correction must not roll back current field")
+        card.projectBody = "本期 13"
+        card.projectFields = ["2":"试点站点：13"]
+        let mismatch = review("本期转化率更正为 11%",card)
+        let supported = review("本期试点站点数更正为 11个",card)
+        try expect(mismatch.targets[0].ambiguous && !supported.targets[0].ambiguous,
+                   "legacy split labels require corroboration")
     }
 
     static func check(_ base: URL, _ mode: String) async throws {
@@ -149,7 +290,8 @@ import Foundation
         if mode == "patch" || mode == "samePatch" {
             try expect(project?.body == current && project?.fields["2"] == "试点站点：11" &&
                 project?.evidenceIDs.contains(ref) == true && project?.evidenceIDs.contains(first) == true &&
-                receipt.corrections?.contains { $0.result == .updated && $0.projectID == a.id } == true &&
+                receipt.corrections?.contains { $0.result == .updated && $0.projectID == a.id &&
+                    $0.ref == ref && $0.revisedMetrics?.count == 1 } == true &&
                 !after.hasPendingCorrection(for:a.id), mode + " readback")
         } else {
             try expect(after.hasPendingCorrection(for:a.id) && !after.hasPendingCorrection(for:b.id) &&

@@ -11,6 +11,8 @@ struct DreamCorrectionReceipt: Codable, Sendable {
     let result: Result
     let reason: String
     var attempts: Int
+    // Opaque links only. A missing key on older receipts is expected.
+    var revisedMetrics: [String]? = nil
     var key: String { ref + "/" + projectID.uuidString }
 }
 
@@ -21,6 +23,21 @@ extension DreamHistory {
 
     private func currentCorrection(_ item: DreamCorrectionReceipt) -> Bool {
         seen[item.ref]?.signature == item.signature && seen[item.ref]?.revision == item.revision
+    }
+
+    // Reuse only links to current, readable versions. A missing link falls
+    // back to the pre-existing whole-card chronology.
+    func metricSources(_ index: DreamDeltaIndex?) -> [UUID: [String: DreamProjectMetric.Source]] {
+        guard let index, !index.corrections.isEmpty else { return [:] }
+        var sources = [UUID: [String: DreamProjectMetric.Source]]()
+        for entry in entries {
+            for item in entry.corrections ?? [] {
+                guard let keys = item.revisedMetrics, !keys.isEmpty, currentCorrection(item),
+                      let row = index.row(item.ref), !isNew(row), !held(row), row.readGap == nil else { continue }
+                sources[item.projectID, default: [:]][item.ref] = .init(keys: keys, time: row.date.timeIntervalSince1970)
+            }
+        }
+        return sources
     }
 
     // At most one automatic follow-up per unchanged version. Manual runs may
@@ -62,10 +79,42 @@ struct DreamCorrectionReview {
         let event: Event
         let card: DreamRow
         let unchanged, ambiguous: Bool
-        let value: String?
-        var prior: Set<String> { Set(card.citations ?? []).subtracting([event.ref]) }
+        let evidenceText: [String]
+        let revisions: [DreamProjectMetric.Revision]
+        func supersedes(_ other: Target) -> Bool {
+            guard !unchanged, !ambiguous, !event.gap, event.date > other.event.date,
+                  !other.revisions.isEmpty else { return false }
+            return other.revisions.allSatisfy { prior in
+                revisions.contains { $0.scope == prior.scope && $0.fact.unit == prior.fact.unit }
+            }
+        }
+        var linked: [String: DreamProjectMetric.Source] {
+            guard let sources = card.metricSources else { return [:] }
+            var found = [String: DreamProjectMetric.Source]()
+            for revision in revisions {
+                let key = revision.scope.link
+                if let match = sources.filter({ $0.key != event.ref && $0.value.keys.contains(key) })
+                    .max(by: { ($0.value.time, $0.key) < ($1.value.time, $1.key) }) {
+                    found[match.key] = match.value
+                }
+            }
+            return found
+        }
+        var prior: Set<String> {
+            let matching = linked
+            let covered = Set(matching.values.flatMap(\.keys))
+            if !matching.isEmpty && revisions.allSatisfy({ covered.contains($0.scope.link) }) {
+                return Set(matching.keys)
+            }
+            return Set(card.citations ?? []).subtracting([event.ref])
+        }
         var missing: Bool { (card.evidenceCount ?? 0) > 0 && (card.citations ?? []).isEmpty }
-        var outdated: Bool { (card.latestEvidence ?? .distantPast).timeIntervalSince(event.date) > 0.001 }
+        var outdated: Bool {
+            let dated = revisions.isEmpty ? card.metricSources : linked
+            let latest = max((card.latestEvidence ?? .distantPast).timeIntervalSince1970,
+                             dated?.values.map(\.time).max() ?? -.infinity)
+            return latest - event.date.timeIntervalSince1970 > 0.001
+        }
         func matches(_ id: String) -> Bool { id == event.id || id == event.ref }
     }
     struct Decision {
@@ -86,11 +135,16 @@ struct DreamCorrectionReview {
     }
 
     init(events: [Event] = [], corpus: [DreamRow] = []) {
+        guard !events.isEmpty else {
+            targets = []
+            self.events = []
+            return
+        }
         let projects = corpus.filter { $0.collection == "memory" && $0.source == "projects" }
         var found = [Target]()
         for event in events {
-            let text = event.text.precomposedStringWithCompatibilityMapping.lowercased()
-            let clauses = text.components(separatedBy: CharacterSet(charactersIn: "。！？；;\n"))
+            let original = event.text.precomposedStringWithCompatibilityMapping
+            let text = original.lowercased()
             var named = [String: [DreamRow]]()
             for project in projects {
                 let names = ([project.label] + (project.aliases ?? [])).map {
@@ -108,24 +162,36 @@ struct DreamCorrectionReview {
             }
             // A revised source may omit the name carried by the original.
             if named.isEmpty { named[""] = projects.filter { $0.citations?.contains(event.ref) == true } }
+            // Partition once, including long notes. A continuation belongs
+            // to the last unambiguous subject, never its neighbours.
+            guard named.values.contains(where: { !$0.isEmpty }) else { continue }
+            var directMentions = [String:[String]](), scoped = [String:[String]]()
+            var active: String? = named[""] == nil ? nil : ""
+            for clause in DreamProjectMetric.statements(original) {
+                let folded = clause.lowercased()
+                let hits = named.keys.filter { !$0.isEmpty && folded.range(of: $0, options: .literal) != nil }
+                for hit in hits { directMentions[hit, default: []].append(clause) }
+                if !hits.isEmpty { active = hits.count == 1 ? hits.first : nil }
+                if let active { scoped[active, default: []].append(clause) }
+            }
             let uncertain = event.withdrawn || text.range(of: #"不应|不要改|不得改|尚未核实|并非|不正确|待核实|\b(?:not|unverified)\b"#, options: .regularExpression) != nil
             for (name, matching) in named.sorted(by: { $0.key < $1.key }) {
-                let local = name.isEmpty ? clauses : clauses.filter { $0.contains(name) }
+                let relevant = scoped[name] ?? []
+                let local = directMentions[name] ?? []
                 let unchanged = !name.isEmpty && local.allSatisfy {
-                    $0.range(of: #"不变|未变|不作调整|无需修改|保持原|\bunchanged\b"#, options: .regularExpression) != nil
+                    $0.range(of: #"不变|未变|不作调整|无需修改|保持原|\bunchanged\b"#, options: [.regularExpression, .caseInsensitive]) != nil
                         && !Event.marked($0)
                 }
-                let relevant = named.count == 1 ? text : clauses.filter { clause in
-                    !named.keys.contains { $0 != name && clause.contains($0) }
-                }.joined(separator: "\n")
-                let values = Self.numbers(in: relevant, corrected: true)
-                // A mention in a different sentence is not a correction target.
                 let direct = local.contains { Event.marked($0.replacingOccurrences(of: "补件", with: "")) }
-                guard name.isEmpty || unchanged || direct || !values.isEmpty ||
-                    local.contains(where: { Event.marked($0) && $0.contains(where: \.isNumber) }) else { continue }
                 for card in matching {
+                    let claims = DreamProjectMetric.project(relevant, subject: card.id, name: name, corrections: true)
+                    guard name.isEmpty || unchanged || direct || !claims.isEmpty ||
+                        local.contains(where: { Event.marked($0) && $0.contains(where: \.isNumber) }) else { continue }
+                    let revisions = DreamProjectMetric.revisions(claims, evidence: event.ref, card: card)
                     found.append(Target(event: event, card: card, unchanged: unchanged,
-                        ambiguous: uncertain || matching.count > 1 || values.count > 1, value: values.count == 1 ? values.first : nil))
+                        ambiguous: uncertain || matching.count > 1 || relevant.isEmpty || revisions == nil ||
+                            (claims.isEmpty && !unchanged && relevant.contains { $0.contains(where: \.isNumber) }),
+                        evidenceText: relevant, revisions: revisions ?? []))
                 }
             }
         }
@@ -134,54 +200,10 @@ struct DreamCorrectionReview {
         self.events = events.filter { refs.contains($0.ref) }
     }
 
-    private static func numbers(in text: String, corrected: Bool = false) -> Set<String> {
-        let prefix = corrected ? #"(?:应为|改为|修正为|更正为|更正后为|corrected to|should be)\s*[:：]?\s*"# : #"(?<![a-zA-Z0-9.\-])"#
-        let regex = try! NSRegularExpression(pattern: prefix + #"([0-9]+(?:\.[0-9]+)?)(?![a-zA-Z0-9]|\s*[年月日号]|[/\-][0-9])"#, options: .caseInsensitive)
-        return Set(regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
-            Range($0.range(at: 1), in: text).map { String(text[$0]) }
-        })
-    }
-
-    // Only check explicit numeric assertions. Preserve historical baselines,
-    // unrelated fields and source IDs. Never infer which value to write.
-    static func coherent(_ target: Target, body: String, fields: [String: String]) -> Bool {
-        let old = target.card.projectBody ?? target.card.body
-        let before = numbers(in: old)
-        let after = numbers(in: body)
-        let removed = before.subtracting(after)
-        if let value = target.value {
-            let visible = String(body.prefix(240))
-            let values = numbers(in: visible)
-            guard values.contains(value) else { return false }
-            if values.count > 1 {
-                // Never validate a change to one metric using another metric's value.
-                // When several figures occur, require a matching local label.
-                let clauses = visible.components(separatedBy: CharacterSet(charactersIn: "。；;，,\n"))
-                guard clauses.contains(where: { clause in
-                    guard numbers(in: clause) == [value] else { return false }
-                    let key = MemoryMatch.Key(clause.replacingOccurrences(of: target.card.label, with: ""))
-                    return key.pairs.union(key.words).contains {
-                        $0.contains(where: \.isLetter) && target.event.text.localizedCaseInsensitiveContains($0)
-                    }
-                }) else { return false }
-            }
-        }
-        for (key, prior) in target.card.projectFields ?? [:] {
-            let original = numbers(in: prior)
-            let shared = original.intersection(removed)
-            let current = numbers(in: fields[key] ?? "")
-            if !shared.isDisjoint(with: current) { return false }
-            // The body may already be correct while an explicit metric in
-            // the progress field is still stale. Compare only matching facts.
-            if let value = target.value, !original.isEmpty {
-                let metric = MemoryMatch.Key(prior).pairs.filter { target.event.text.contains($0) }
-                if !shared.isEmpty || metric.count >= 2 {
-                    guard current.contains(value), original.subtracting([value]).intersection(current)
-                        .subtracting(after).isEmpty else { return false }
-                }
-            }
-        }
-        return true
+    static func coherent(_ target: Target, body: String, fields: [String: String], together: [Target] = [],
+                         soleEvidence: [String]? = nil) -> Bool {
+        let updates = together.isEmpty ? [target] : together
+        return DreamProjectMetric.coherent(updates.flatMap(\.revisions), card: target.card, body: body, fields: fields, soleEvidence: soleEvidence)
     }
 
     static let pendingReasons = ["missing_evidence", "conflict", "ambiguous", "different_scope", "insufficient_context"]
@@ -198,8 +220,10 @@ struct DreamCorrectionReview {
                       audit.versions?[target.card.id] == DreamInspector.cardVersion(target.card) else {
                     throw Rejection("Read project \(target.card.id) in full with memory_lookup.")
                 }
-                if !target.prior.isEmpty, target.prior.isDisjoint(with: read) {
-                    throw Rejection("Read original evidence for \(target.card.id) with evidence_get: \(target.prior.sorted().prefix(2)).")
+                let prior = target.prior
+                let complete = target.revisions.count > 1 || !target.linked.isEmpty
+                if !prior.isEmpty && (complete ? !prior.isSubset(of: read) : prior.isDisjoint(with: read)) {
+                    throw Rejection("Read original evidence for \(target.card.id) with evidence_get: \(prior.subtracting(read).sorted().prefix(2)).")
                 }
             }
         }
@@ -231,20 +255,22 @@ struct DreamCorrectionReview {
             let matches = reviews.filter { $0["id"] as? String == id && target.matches($0["event"] as? String ?? "") }
             let edits = patches[id] ?? []
             let refs = edits.first?["evidence"] as? [String] ?? []
-            let newer = grouped[id]?.contains { other in
-                other.event.date > target.event.date && !other.unchanged && refs.contains(where: other.matches)
-            } == true
+            let cited = (grouped[id] ?? []).filter { refs.contains(where: $0.matches) }
+            let newer = cited.contains { $0.supersedes(target) }
+            let active = cited.filter { item in !cited.contains { $0.supersedes(item) } }
             let blocked = target.ambiguous || target.missing || target.event.gap || target.card.frozen == true
             if newer && matches.isEmpty {
                 decisions.append(Decision(target: target, result: .pending, reason: "conflict"))
             } else if !edits.isEmpty && !newer {
+                let onlyCorrections = refs.allSatisfy { ref in cited.contains { $0.matches(ref) } }
                 guard edits.count == 1, matches.isEmpty, let patch = edits.first, !blocked, !target.unchanged, !target.outdated,
                       refs.contains(where: target.matches),
                       let body = patch["body"] as? String, patch["appendBody"] == nil,
                       !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       body != (target.card.projectBody ?? target.card.body),
                       Self.coherent(target, body: body, fields: (target.card.projectFields ?? [:]).merging(
-                        patch["fields"] as? [String: String] ?? [:], uniquingKeysWith: { _, new in new })) else {
+                        patch["fields"] as? [String: String] ?? [:], uniquingKeysWith: { _, new in new }), together: active,
+                        soleEvidence: onlyCorrections ? cited.flatMap(\.evidenceText) : nil) else {
                     throw Rejection("Check \(hint). Use one evidenced replacement body with the corrected fact near the start and synchronize affected fields. For unchanged, ambiguous or missing evidence discard the patch and use correctionReview.")
                 }
                 decisions.append(Decision(target: target, result: .updated, reason: "evidenced_update"))
@@ -262,7 +288,7 @@ struct DreamCorrectionReview {
                     reason == "explicitly_unchanged" && target.unchanged ||
                     (!blocked && reason == "newer_evidence" && (newer || target.outdated && !target.prior.isEmpty)))
                 case .consistent:
-                    if blocked || target.value == nil || newer || !Self.coherent(target,
+                    if blocked || target.revisions.isEmpty || newer || !Self.coherent(target,
                         body: target.card.projectBody ?? target.card.body, fields: target.card.projectFields ?? [:]) {
                         decisions.append(Decision(target: target, result: .pending, reason: "insufficient_context"))
                         continue
@@ -299,7 +325,7 @@ extension DreamPass {
         let live = Dictionary(uniqueKeysWithValues: library.allRecords.map { ($0.id, $0) })
         var pending = current.pendingCorrections ?? [:]
         var receipts = [DreamCorrectionReceipt]()
-        let changed = Set(draft.corrections.filter { $0.result == .updated }.map { $0.target.card.id })
+        let changed = Dictionary(grouping: draft.corrections.filter { $0.result == .updated }.map(\.target)) { $0.card.id }
         for decision in draft.corrections {
             let target = decision.target
             guard let original = records[target.card.id], let project = live[original.id],
@@ -313,14 +339,17 @@ extension DreamPass {
             if decision.result == .updated {
                 guard receipt.updated.contains(original.id.uuidString), project.evidenceIDs.contains(event.ref),
                       Set(original.evidenceIDs).isSubset(of: project.evidenceIDs),
-                      project.body != original.body, DreamCorrectionReview.coherent(target, body: project.body, fields: project.fields)
+                      project.body != original.body, DreamCorrectionReview.coherent(target, body: project.body, fields: project.fields, together: changed[target.card.id] ?? [])
                 else { throw DreamCompletion.Problem.invalid_receipt }
-            } else if !changed.contains(target.card.id), project.body != original.body || project.fields != original.fields {
+            } else if changed[target.card.id] == nil, project.body != original.body || project.fields != original.fields {
                 throw DreamCompletion.Problem.invalid_receipt
             }
-            let record = DreamCorrectionReceipt(ref: event.ref, source: event.source, signature: stamp.signature,
+            var record = DreamCorrectionReceipt(ref: event.ref, source: event.source, signature: stamp.signature,
                 revision: stamp.revision, projectID: original.id, cardVersion: DreamInspector.cardVersion(target.card),
                 result: decision.result, reason: decision.reason, attempts: attempts)
+            if decision.result == .updated && !target.revisions.isEmpty {
+                record.revisedMetrics = target.revisions.map { $0.scope.link }
+            }
             receipts.append(record)
             pending[record.key] = record.result == .pending ? record : nil
         }

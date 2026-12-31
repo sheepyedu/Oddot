@@ -9,6 +9,8 @@ const {
   text,
   assert,
   timestamp,
+  timelineAccount,
+  day,
   strings,
   dayKey,
   localDay,
@@ -286,6 +288,9 @@ function createLife(options) {
   const timer =
     options.autoTick === false ? null : setInterval(() => tick().catch(() => change('error')), 5000)
   timer?.unref()
+  // Before scoped memory chat, readOnly was the only persisted permission.
+  // Never replay an unclassified full-access conversation in a narrower mode.
+  const memoryScope = (thread) => thread.scope ?? (thread.readOnly ? 'combined' : 'all')
   function ask(p) {
     assert(['todos', 'memory'].includes(p.page), 'invalid_thread')
     const threadId = p.id ?? id()
@@ -294,11 +299,15 @@ function createLife(options) {
       : { id: threadId, page: p.page, entries: [], readOnly: p.readOnly === true }
     assert(thread && thread.page === p.page, 'thread_missing')
     assert(!busy.has(threadId), 'thread_busy')
+    const effectiveReadOnly = thread.readOnly === true || p.readOnly === true
+    const effectiveScope = resolveChatScope(p.scope, effectiveReadOnly)
+    if (p.id && p.page === 'memory') assert(memoryScope(thread) === effectiveScope, 'invalid_scope')
     const user = { id: id(), text: text(p.text, true), at: now(), role: 'user' }
     const turn = id()
     const prior = thread.entries.slice(-12).map((e) => ({ role: e.role, content: e.text.slice(0, 3200) }))
     const output = db.put('thread', thread.id, {
       ...thread,
+      ...(p.page === 'memory' ? { scope: effectiveScope } : {}),
       title: thread.title || user.text.slice(0, 100),
       running: true,
       error: null,
@@ -306,16 +315,21 @@ function createLife(options) {
       updated: now(),
     })
     busy.set(threadId, turn)
-    const effectiveReadOnly = thread.readOnly === true || p.readOnly === true
-    const effectiveScope = resolveChatScope(p.scope, effectiveReadOnly)
     const canWrite = !effectiveReadOnly && effectiveScope === 'all'
     const allowManualOnce = p.allowManualOnce === true && canWrite
     const protectManual = !allowManualOnce
+    let revoked = false
+    const active = () => {
+      if (stopped || busy.get(threadId) !== turn || revoked) return false
+      if (p.page === 'memory' && resolveChatScope(effectiveScope, effectiveReadOnly) !== effectiveScope)
+        revoked = true
+      return !revoked
+    }
     const access = createTools(db, {
       scope: effectiveScope,
       allowWrite: canWrite,
       protectManual,
-      active: () => !stopped && busy.get(threadId) === turn,
+      active,
       change,
     })
     const canPropose = p.page === 'todos' && canWrite
@@ -386,8 +400,7 @@ function createLife(options) {
       let result
       try {
         const answer = await agents.run(args, (event) => {
-          if (!stopped && busy.get(threadId) === turn)
-            emit('life.chat', { id: threadId, type: event.type, text: event.text })
+          if (active()) emit('life.chat', { id: threadId, type: event.type, text: event.text })
         })
         assert(answer?.text?.trim(), 'empty_response')
         result = {
@@ -398,6 +411,7 @@ function createLife(options) {
         result = { error: failure(e) }
       }
       if (stopped || busy.get(threadId) !== turn) return
+      if (!active()) result = { error: 'cancelled' }
       db.put('thread', threadId, { ...output, ...result, running: false, updated: now() })
       busy.delete(threadId)
       change('thread', threadId)
@@ -550,6 +564,43 @@ function createLife(options) {
       return db.remove('schedule', p.id)
     },
     'event.ingest': (p) => db.ingest(p.items),
+    'event.summary': async (p) => {
+      // Match the same account key as timeline ingestion. Do not add orphaned
+      // events or combine two independent accounts under a provider label.
+      const scope = resolveChatScope(p.scope, p.readOnly)
+      const connectors = options.connectors
+      if (!connectors?.handle || scope === 'none') return []
+      const grant = connectors.scopeFingerprint?.()
+      const visibility = connectors.visibility?.()
+      const recent = await connectors.handle('recentSummary', {})
+      if (
+        resolveChatScope(p.scope, p.readOnly) !== scope ||
+        grant !== connectors.scopeFingerprint?.() ||
+        visibility !== connectors.visibility?.()
+      ) return []
+      // Connector events have no verified work/personal classification.
+      if (scope === 'work')
+        return recent.map(({ source, label, synced }) => ({ source, label, synced }))
+      dream.pruneRevoked()
+      const until = now()
+      const recentEvents = db.q(
+        'WITH recent AS MATERIALIZED (SELECT id,at FROM timeline ' +
+          'WHERE source=? AND account=? AND at BETWEEN ? AND ? AND (? OR private=0)) ' +
+          'SELECT title,substr(body,1,1500) AS body,(SELECT count(*) FROM recent) AS n FROM timeline ' +
+          'WHERE id=(SELECT id FROM recent ORDER BY at DESC,id DESC LIMIT 1)',
+      )
+      return recent.map(({ id, source, label, synced, snapshot }) => {
+        const account = timelineAccount(source, id)
+        const version = db.get('source', source)?.accountVersions?.[account]
+        if (!snapshot || version?.snapshot !== snapshot || version.synced !== synced)
+          return { source, label, synced }
+        const latest = recentEvents.get(source, account, until - day, until, Number(scope === 'all'))
+        const digest = latest
+          ? [latest.title, latest.body.replace(/\s+/g, ' ').slice(0, 140)].filter(Boolean).join(' · ')
+          : ''
+        return { source, label, synced, count24h: latest?.n || 0, digest }
+      })
+    },
     'event.list': (p) => {
       dream.pruneRevoked()
       return db.timeline(p)
@@ -601,7 +652,15 @@ function createLife(options) {
     'dream.consolidate': dream.consolidate,
     'dream.backups': dream.backups,
     'dream.undoMerge': dream.undoMerge,
-    'chat.list': (p) => db.rows('thread').filter((t) => t.page === p.page),
+    'chat.list': (p) => {
+      const rows = db.rows('thread').filter((t) => t.page === p.page)
+      if (p.page !== 'memory') return rows
+      const scope = resolveChatScope(p.scope, p.readOnly)
+      if (scope === 'none') return []
+      return rows.filter((t) =>
+        p.scope == null ? scopeRank[memoryScope(t)] <= scopeRank[scope] : memoryScope(t) === scope,
+      )
+    },
     'chat.send': ask,
     'chat.resolve': (p) => {
       const thread = db.get('thread', p.id)
@@ -619,7 +678,8 @@ function createLife(options) {
       if (!turn) return false
       busy.delete(p.id)
       agents.cancel(turn)
-      return db.put('thread', p.id, { ...db.get('thread', p.id), running: false, error: 'cancelled' })
+      const row = db.put('thread', p.id, { ...db.get('thread', p.id), running: false, error: 'cancelled' })
+      return row.page === 'memory' ? true : row
     },
     'chat.delete': (p) => {
       assert(!busy.has(p.id), 'thread_busy')

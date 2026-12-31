@@ -49,6 +49,7 @@ function fixture(t, overrides = {}) {
   return {
     root,
     api,
+    get connectors() { return instance },
     vault,
     restart,
     observe: (key) => instance.observe(key),
@@ -702,5 +703,137 @@ test('withdrawal revokes an existing filter lease', async (t) => {
     assert.equal((await c.handle('records')).total, 0)
   } finally {
     c.dispose()
+  }
+})
+
+test('shared source cases exercise Windows Home summaries and Dreaming against committed accounts', async (t) => {
+  const cases = require('../../ci/connector-cases.json')
+  const { createLife } = require('../desktop/life.cjs')
+  const { accountCapabilities } = require('../desktop/connectors-catalog.cjs')
+  for (const row of cases) {
+    const source = row.id === 'account-feishu-2' ? 'feishu' : row.id
+    let fail = false
+    const { api, root, connectors } = fixture(t, {
+      testAdapter: async () => {
+        if (fail) throw Error('unavailable')
+        return { identity: row.id, records: [event(1, { updated: Date.now() })] }
+      },
+    })
+    const life = createLife({ root, agents: {}, connectors, sandbox: true, autoTick: false })
+    try {
+      let id
+      if (row.connected) {
+        const connected = await api('connect', { source, label: row.id, interval: 0 })
+        id = connected.id
+        if (row.issue) {
+          fail = true
+          await assert.rejects(api('sync', { id }), /unavailable/)
+        }
+        // The account switch represents selection and pause on this platform.
+        if (row.paused || !row.selected) await api('update', { id, enabled: false })
+      }
+      const account = (await api('list')).accounts.find((a) => a.id === id)
+      const { enabled, home, dreaming } = row
+      assert.deepEqual(accountCapabilities(account), { enabled, home, dreaming }, JSON.stringify(row))
+      const summaries = await life.handle('event.summary', { scope: 'all' })
+      assert.equal(summaries.some((a) => a.label === row.id), home)
+      const candidates = await life.handle('dream.sources')
+      assert.equal(candidates.find((a) => a.id === source).enabled, dreaming)
+      assert.equal((await api('records', { source })).total, dreaming ? 1 : 0)
+    } finally {
+      life.dispose()
+    }
+  }
+})
+
+test('Home never reattaches an orphaned, private or failing account digest to another account', async (t) => {
+  const { createLife } = require('../desktop/life.cjs')
+  const now = Date.now()
+  let identity = 'one'
+  const { api, root, connectors } = fixture(t, {
+    testAdapter: async () => {
+      if (!identity) throw Error('unavailable')
+      const records = [event(1, { updated: now - 5, body: identity })]
+      if (identity === 'two') records.push(event(2, { updated: now - 1, body: 'private fixture', isPrivate: true }))
+      else records.push(
+        event(3, { updated: now + 1, body: 'upcoming calendar item' }),
+        event(4, { updated: now - 86400001, body: 'out of range' }),
+      )
+      return { identity, records }
+    },
+  })
+  const life = createLife({ root, agents: {}, now: () => now, connectors, sandbox: true, autoTick: false })
+  try {
+    const first = await api('connect', { source: 'feishu', label: 'one' })
+    identity = 'two'
+    const second = await api('connect', { source: 'feishu', label: 'two' })
+    await life.handle('dream.config', { reviewSources: ['feishu'] })
+    await life.handle('review.get', { refresh: true })
+    await life.handle('event.ingest', {
+      items: [{ source: 'feishu', updated: now, id: 'orphan', body: 'unbound fixture' }],
+    })
+    const summary = (scope) => life.handle('event.summary', { scope })
+    const all = await summary('all')
+    assert.equal(all.length, 2)
+    assert.match(all.find((r) => r.label === 'one').digest, /one$/)
+    assert.match(all.find((r) => r.label === 'two').digest, /private fixture/)
+    assert.deepEqual(await summary('none'), [])
+    assert.equal(all.find((r) => r.label === 'one').count24h, 1)
+    assert.match((await summary('combined')).find((r) => r.label === 'two').digest, /two$/)
+    assert.ok((await summary('work')).every((r) => !r.digest && !r.count24h))
+    const pending = summary('all')
+    await api('update', { id: first.id, enabled: false })
+    assert.deepEqual(await pending, [])
+    assert.deepEqual((await summary('all')).map((r) => r.label), ['two'])
+    await api('update', { id: first.id, enabled: true })
+    identity = ''
+    await assert.rejects(api('sync', { id: first.id }), /unavailable/)
+    assert.deepEqual((await summary('all')).map((r) => r.label), ['two'])
+    await api('disconnect', { id: second.id })
+    assert.deepEqual(await summary('all'), [])
+    assert.equal((await api('records', { source: 'feishu' })).total, 3)
+  } finally {
+    life.dispose()
+  }
+})
+
+test('Home only publishes counts and text for the account version reconciled by Review', async (t) => {
+  const { createLife } = require('../desktop/life.cjs')
+  const now = Date.now()
+  let identity = 'alpha'
+  const records = [event(1, { updated: now - 100, body: 'first' })]
+  const { api, root, connectors } = fixture(t, {
+    testAdapter: async () => ({ identity, records }),
+  })
+  const life = createLife({ root, agents: {}, now: () => now, connectors, sandbox: true, autoTick: false })
+  try {
+    const first = await api('connect', { source: 'feishu', label: 'alpha' })
+    identity = 'beta'
+    await api('connect', { source: 'feishu', label: 'beta' })
+    const summary = () => life.handle('event.summary', { scope: 'all' })
+    const reconcile = () => life.handle('review.get', { refresh: true })
+    const metadata = (row) => assert.deepEqual(Object.keys(row).sort(), ['label', 'source', 'synced'])
+    const initial = await summary()
+    assert.equal(initial.length, 2)
+    initial.forEach(metadata)
+    await life.handle('dream.config', { reviewSources: ['feishu'] })
+    await reconcile()
+    const before = await summary()
+    assert.ok(before.every((r) => r.count24h === 1 && r.digest.endsWith('first')))
+    identity = 'alpha'
+    records.push(event(2, { updated: now - 1, body: 'second' }))
+    await api('sync', { id: first.id })
+    const after = await summary()
+    const alpha = after.find((r) => r.label === 'alpha')
+    metadata(alpha)
+    assert.ok(alpha.synced > before.find((r) => r.label === 'alpha').synced)
+    assert.deepEqual(after.find((r) => r.label === 'beta'), before.find((r) => r.label === 'beta'))
+    await reconcile()
+    const current = (await summary()).find((r) => r.label === 'alpha')
+    assert.equal(current.synced, alpha.synced)
+    assert.equal(current.count24h, 2)
+    assert.match(current.digest, /second$/)
+  } finally {
+    life.dispose()
   }
 })

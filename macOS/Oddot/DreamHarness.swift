@@ -27,6 +27,7 @@ struct DreamRow: Codable, Sendable {
     var projectBody: String? = nil
     var projectFields: [String: String]? = nil
     var latestEvidence: Date? = nil
+    var metricSources: [String: DreamProjectMetric.Source]? = nil
 }
 
 struct DreamTrace: Codable, Sendable {

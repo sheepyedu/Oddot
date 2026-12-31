@@ -287,6 +287,8 @@ CONFIGURATION=Debug ./macOS/build.sh
 
 准备好上面的 Python 依赖后，在仓库根目录运行 `./check`。默认执行 Python 和 Swift 检查，可按需组合，也可以用 `./check all` 运行[全部四组检查](.github/workflows/checks.yml)。
 
+运行 `bash macOS/Tools/check-core.sh` 时，连接器、更正、历史数据和三时区检查在同一版本下只编译一次。默认同时运行 Codex 的 Dreaming 2.0 和恢复测试。各组使用不同的临时目录和独立进程，运行结束清理。只跑前面三组可用 `ONLY_EDITION=CODEX bash macOS/Tools/check-core.sh focused`（另一个版本用 `DEEPSEEK`）。原来的单项脚本仍然可用。`ci/connector-cases.json` 提供两端共用的来源状态样例。Windows 测试实际账号和时间线，Mac 测试权限判定及读取前复核。
+
 | 命令 | 覆盖范围 |
 | :--- | :--- |
 | `./check python` | 连接器、写入重试、指南、远程协议和手机中继。 |

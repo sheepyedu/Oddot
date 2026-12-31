@@ -19,7 +19,7 @@ struct DreamImports: Sendable {
     init(_ items: [ConnectorInfo] = [], root: URL? = nil) {
         let resolvedRoot = root ?? OddotEdition.appSupportURL
         let grants = MediaQueueStore.grants(Set(items.map(\.id)), root: resolvedRoot)
-        for item in items where item.dreamEnabled && !item.issue && item.local == nil && item.id != "oddot" {
+        for item in items where item.capabilities.dreaming && !item.issue {
             guard !DreamSchedulerPolicy.forecastSources.contains(item.id), let synced = item.lastSync else { continue }
             if item.id == "wechat" {
                 guard let inventory = item.wechatInventory else { continue }
@@ -792,21 +792,19 @@ struct DreamImports: Sendable {
         defer { liveStatus = nil }
         running = "scan"
         let priorRecording=history.recordingRevision
-        let recordingID = "just-press-record"
+        let recordingIDs = sources.intersection(RecordingSync.allIDs)
+        let pendingSources = history.recordingSources(for: history.pendingDays ?? [])
         // Old checkpoints only tracked the day. A recording stamp alone
         // doesn't mean the outstanding work was caused by a recording.
         var recordingWork = history.pendingRecordings ?? [:]
         if history.pendingRecordings == nil, let pending = history.pendingDays, !pending.isEmpty {
-            let recorded = history.seen.values.lazy.filter { $0.source == recordingID }.map {
-                Calendar.current.startOfDay(for: $0.at)
-            }
-            for day in pending.intersection(recorded) {
+            for day in pending.intersection(pendingSources.keys) {
                 let next = cal.date(byAdding: .day, value: 1, to: day)!
                 let changes = history.entries.reversed().prefix {
                     !($0.stage == .daily && $0.start == day && $0.finalPage != false)
                 }.filter { $0.stage == .late && $0.start < next && $0.end > day }
-                guard changes.contains(where: { $0.sources[recordingID] != nil }) else { continue }
-                let other = changes.contains { $0.sources.keys.contains { $0 != recordingID } }
+                guard changes.contains(where: { !RecordingSync.allIDs.isDisjoint(with: $0.sources.keys) }) else { continue }
+                let other = changes.contains { $0.sources.keys.contains { !RecordingSync.isRecordingSource($0) } }
                 recordingWork[day] = other ? .otherChanges : .waiting
             }
         }
@@ -818,32 +816,27 @@ struct DreamImports: Sendable {
             var batch=try DreamInputs.joined(
                 root: root, sources: sources, start: lookback, end: now, project: project, sessionRoot: sessionRoot)
             let calendar = Calendar.current
-            let file = root.appendingPathComponent(recordingID + "/events.sqlite3")
-            guard sources.contains(recordingID), !batch.unavailable.contains(recordingID) else {
-                return (batch, priorRecording, recordingDays)
-            }
-            guard FileManager.default.fileExists(atPath: file.path) else {
-                // An empty first sync is normal, but a missing database now
-                // prevents recovery if we already committed a recording day.
-                if !recordingDays.isEmpty { batch.unavailable.append(recordingID) }
-                return (batch, priorRecording, recordingDays)
-            }
-            // A first sync can finish recordings months behind the ordinary seven-day lookback.
-            // Preserve the original recording-level watermark for chronological replays.
-            let revision = DreamInputs.recordingSignature(root: root).map { signature in
-                replayRevision ? signature.split(separator: ".").prefix(2).joined(separator: ".") : signature
-            }
+            guard !recordingIDs.isEmpty else { return (batch, priorRecording, recordingDays) }
+            let candidates = recordingIDs.subtracting(batch.unavailable)
+            let (revision, available) = DreamInputs.recordingSignature(root: root, sources: candidates, replay: replayRevision)
+            let deferred = recordingDays.filter { !(pendingSources[$0] ?? [RecordingSync.id]).isSubset(of: available) }
+            // A newly connected empty folder is normal. A missing database
+            // blocks only days that actually depended on that recorder.
+            for id in candidates.subtracting(available) where deferred.contains(where: {
+                (pendingSources[$0] ?? [RecordingSync.id]).contains(id)
+            }) { batch.unavailable.append(id) }
+            guard !available.isEmpty else { return (batch, priorRecording, recordingDays) }
             do {
                 let changed = revision != nil && revision != priorRecording
                 var earlier = [DreamEvidence]()
                 var days = recordingDays.filter { !deltaScan && $0 < lookback }
                 if changed {
-                    earlier = try DreamInputs.earlierRecordings(root: root, before: lookback)
+                    earlier = try DreamInputs.earlierRecordings(root: root, sources: available, before: lookback)
                     // Deferred days fetch their own context when selected. Avoid scanning
                     // every missed recording day before the priority run.
                     if deltaScan {
                         batch.rows.insert(contentsOf: earlier, at: 0)
-                        return (batch, revision ?? priorRecording, [])
+                        return (batch, revision ?? priorRecording, deferred)
                     }
                     // The first daily pass and a retry after a failed review
                     // must see the same previously committed context.
@@ -856,7 +849,7 @@ struct DreamImports: Sendable {
                 if let first = days.min() {
                     for stamp in seen.values where stamp.at >= max(first, initial) && stamp.at < lookback {
                         let day = calendar.startOfDay(for: stamp.at)
-                        if days.contains(day), let source = stamp.source, source != recordingID {
+                        if days.contains(day), let source = stamp.source, !RecordingSync.isRecordingSource(source) {
                             inputs[day, default: []].insert(source)
                         }
                     }
@@ -865,24 +858,27 @@ struct DreamImports: Sendable {
                     if changed && inputs[day] == nil { continue }
                     let next = calendar.date(byAdding: .day, value: 1, to: day)!
                     var scope = sources.intersection(inputs[day] ?? [])
-                    if !changed { scope.insert(recordingID) }
+                    if !changed { scope.formUnion(available.intersection(pendingSources[day] ?? [RecordingSync.id])) }
                     let extra = try DreamInputs.joined(
                         root: root, sources: scope,
                         start: day, end: min(next, lookback), project: project, sessionRoot: sessionRoot)
                     batch.unavailable = Array(Set(batch.unavailable + extra.unavailable)).sorted()
                     earlier += extra.rows.filter {
-                        $0.source == recordingID || ($0.date >= initial && seen[$0.ref]?.signature == DreamStamp.signature($0))
+                        available.contains($0.source) || ($0.date >= initial && seen[$0.ref]?.signature == DreamStamp.signature($0))
                     }
                 }
                 if changed && !inputs.isEmpty {
                     earlier.sort { $0.date == $1.date ? $0.ref < $1.ref : $0.date < $1.date }
                 }
                 batch.rows.insert(contentsOf: earlier, at: 0)
-                return (batch, revision ?? priorRecording, batch.unavailable.contains(recordingID) ? recordingDays : [])
+                let ready = available.subtracting(batch.unavailable)
+                return (batch, revision ?? priorRecording, recordingDays.filter {
+                    !(pendingSources[$0] ?? [RecordingSync.id]).isSubset(of: ready)
+                })
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                batch.unavailable.append(recordingID)
+                batch.unavailable = Set(batch.unavailable).union(available).sorted()
             }
             return (batch, priorRecording, recordingDays)
         }.value
@@ -1369,8 +1365,11 @@ struct DreamImports: Sendable {
             observed = batch.rows
             let unavailable = Set(batch.unavailable)
             let missingTargets = targetSources.intersection(unavailable)
-            let recordingBlocked = (item.kind == .recordingGap || history.pendingRecordings?[day] != nil)
-                && unavailable.contains("just-press-record")
+            let recordingBlocked: Bool
+            if item.kind == .recordingGap || history.pendingRecordings?[day] != nil {
+                let required = history.recordingSources(for: [day])[day] ?? targetSources.intersection(RecordingSync.allIDs)
+                recordingBlocked = !(required.isEmpty ? [RecordingSync.id] : required).isSubset(of: sources.subtracting(unavailable))
+            } else { recordingBlocked = false }
             // Dedicated single-source recovery/recording items wait for their missing source.
             // Multi-source bulkLate items NEVER deadlock when 99% of sources are available:
             // digest available sources immediately and split only the missing sources into sourceRecovery.

@@ -16,8 +16,8 @@ type SyncSummaryItem = {
   source: string
   label: string
   synced: number
-  count24h: number
-  digest: string
+  count24h?: number
+  digest?: string
 }
 
 export function MemoryChooser({
@@ -55,59 +55,19 @@ export function MemoryChooser({
     let valid = true
     update(null)
     const off = on(mode === 'sync' ? 'connectors.changed' : 'life.change', () => {
-      if (valid) refresh((n) => n + 1)
+      if (valid) {
+        if (mode === 'sync') update(null)
+        refresh((n) => n + 1)
+      }
     })
     const timer = setTimeout(
       () => {
         const load = async () => {
           if (mode === 'sync') {
-            const since = Date.now() - 24 * 60 * 60 * 1000
-            const [recent, timeline] = await Promise.all([
-              call('connectors.recentSummary').catch(() => []),
-              call('life.event.list', { since, limit: 80 }).catch(() => ({ items: [] })),
-            ])
-            const events = Array.isArray(timeline?.items) ? timeline.items : []
-            const bySource = new Map<string, any[]>()
-            for (const ev of events) {
-              const key = String(ev.source || 'jarvis')
-              if (!bySource.has(key)) bySource.set(key, [])
-              bySource.get(key)!.push(ev)
-            }
-            const summaries: SyncSummaryItem[] = []
-            const seen = new Set<string>()
-            for (const row of Array.isArray(recent) ? recent : []) {
-              const src = String(row.source || '')
-              seen.add(src)
-              const srcEvents = bySource.get(src) || []
-              const latest = srcEvents.at(-1)
-              const snippet = latest
-                ? [latest.title, String(latest.body || '').replace(/\s+/g, ' ').slice(0, 140)]
-                    .filter(Boolean)
-                    .join(' · ')
-                : ''
-              summaries.push({
-                source: src,
-                label: row.label || src,
-                synced: row.synced || latest?.at || Date.now(),
-                count24h: srcEvents.length,
-                digest: snippet,
-              })
-            }
-            for (const [src, srcEvents] of bySource.entries()) {
-              if (seen.has(src) || src === 'jarvis') continue
-              const latest = srcEvents.at(-1)
-              const snippet = [latest?.title, String(latest?.body || '').replace(/\s+/g, ' ').slice(0, 140)]
-                .filter(Boolean)
-                .join(' · ')
-              summaries.push({
-                source: src,
-                label: src,
-                synced: latest?.at || Date.now(),
-                count24h: srcEvents.length,
-                digest: snippet,
-              })
-            }
-            return summaries
+            return call<SyncSummaryItem[]>('life.event.summary', {
+              scope: c?.scope,
+              readOnly: c?.access !== 'full',
+            })
           }
           if (c?.id) {
             return call('chat.memoryChoices', { id: c.id, offset, query: term })
@@ -230,10 +190,14 @@ export function MemoryChooser({
       {mode === 'sync' && (
         <div className="j-line">
           <p className="grow">
-            {t(
-              '已接入来源的近 24 小时同步摘要。点击「+」快速插入到草稿。',
-              'Connected sources and 24-hour summaries. Click + to insert into your draft.',
-            )}
+            {c?.scope === 'none'
+              ? t('当前记忆范围已关闭同步摘要。', 'Your memory settings disable sync summaries.')
+              : c?.scope === 'work'
+                ? t('工作记忆模式仅显示来源和同步时间。', 'Work memory shows only sources and sync times.')
+                : t(
+                    '已接入来源的近 24 小时同步摘要。点击「+」快速插入到草稿。',
+                    'Connected sources and 24-hour summaries. Click + to insert into your draft.',
+                  )}
           </p>
           {onInsertSummary && Array.isArray(list) && list.length > 0 && (
             <button

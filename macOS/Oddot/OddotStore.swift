@@ -1355,7 +1355,7 @@ struct PersonalDesk: Codable {
             access == .full && liveLibrary != nil
             ? AssistantChannel(root: home.deletingLastPathComponent(), id: request) : nil
         var client = HomeChat(
-            access: access, sources: hub.items.filter { $0.dreamEnabled && !$0.issue }.map(\.id),
+            access: access, sources: hub.items.filter(\.capabilities.home).map(\.id),
             directory: chatInput.folder ?? projectRoot, deepSeek: selected)
         client.provider = agent
         client.settings = selection

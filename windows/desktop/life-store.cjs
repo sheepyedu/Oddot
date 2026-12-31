@@ -138,6 +138,7 @@ function retry(code, previous, now, quotaResetAt) {
   return { code, count, next: count >= 3 && !temporary ? null : now + delay * 1000 }
 }
 const hash = (s) => createHash('sha256').update(s).digest('hex')
+const timelineAccount = (source, account) => hash(source + '|' + String(account)).slice(0, 16)
 const strings = (xs) => {
   assert(Array.isArray(xs) && xs.every((v) => typeof v === 'string' && v.trim()), 'invalid_ids')
   return [...new Set(xs)]
@@ -585,7 +586,7 @@ function createStore(root, now) {
       const privateFlag = !!item.isPrivate
       const EventID = hash(JSON.stringify([source, itemId])).slice(0, 32)
       const actor = typeof item.actor === 'string' ? item.actor.slice(0, 180) : ''
-      const account = item.account ? hash(source + '|' + String(item.account)).slice(0, 16) : null
+      const account = item.account ? timelineAccount(source, item.account) : null
       const values = [
         source,
         at,
@@ -731,6 +732,7 @@ module.exports = {
   day,
   normalize,
   hash,
+  timelineAccount,
   strings,
   retry,
   failure,

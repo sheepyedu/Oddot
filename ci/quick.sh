@@ -46,9 +46,9 @@ node -e 'if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Node
   npm run build
   mkdir "$tmp/home"
   HOME="$tmp/home" TMPDIR="$tmp" TZ=Asia/Shanghai node --test --test-concurrency=2 \
-    tests/connector-chat.test.cjs tests/connector-schedule.test.cjs \
+    tests/connector-chat.test.cjs tests/connector-schedule.test.cjs tests/connectors.test.cjs \
     tests/dream-continuity.test.cjs tests/dream-faults.test.cjs tests/life-stale.test.cjs \
-    tests/phone-controls.test.cjs tests/voice-duplex.test.cjs tests/work-layout.test.cjs
+    tests/phone-controls.test.cjs tests/voice-duplex.test.cjs tests/work-layout.test.cjs tests/wave1-life-dream.test.cjs
 )
 
 echo "Checking connectors, guides, remote protocol and relay"

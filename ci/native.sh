@@ -10,13 +10,25 @@ DEVELOPER_DIR="$(bash macOS/Tools/developer-dir.sh)"
 export DEVELOPER_DIR
 export HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" TMPDIR="$tmp/"
 
-# Type-check the actual @main and production-only branches, without linking or
-# compiling the entire application again for each test executable.
+# The two production type checks share no outputs. Join both before starting
+# the native fixtures or cleaning their temporary HOME, even on a failure.
+pids=()
+trap 'for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || true; done; wait; exit 1' INT TERM
 for edition in CODEX DEEPSEEK; do
   echo "Checking macOS production sources ($edition)"
   xcrun swiftc -typecheck -parse-as-library -whole-module-optimization -swift-version 5 \
-    -target "$(uname -m)-apple-macos26.0" -D ODDOT_ZSTD -D "ODDOT_EDITION_$edition" macOS/Oddot/*.swift
+    -module-cache-path "$tmp/modules-$edition" -target "$(uname -m)-apple-macos26.0" \
+    -D ODDOT_ZSTD -D "ODDOT_EDITION_$edition" macOS/Oddot/*.swift &
+  pids+=("$!")
 done
+codex=0
+deepseek=0
+wait "${pids[0]}" || codex=$?
+wait "${pids[1]}" || deepseek=$?
+trap - INT TERM
+echo "Type check exit codes: CODEX=$codex DEEPSEEK=$deepseek"
+(( codex == 0 && deepseek == 0 )) || exit 1
+
 # These fixtures require macOS signing tools or an Apple silicon helper.
 (
   cd connectors
