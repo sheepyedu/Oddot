@@ -7,7 +7,7 @@ enum ChannelChecks {
     typealias Object = [String: Any]
     private struct Failure: Error { let reason: String }
 
-    @MainActor private final class Client {
+    @MainActor final class Client {
         let process = Process()
         let input = Pipe(), output = Pipe()
         var sequence = 0

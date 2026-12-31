@@ -119,6 +119,10 @@ struct AssistantChannel: Sendable {
     }
 
     static func validate(_ name: String, _ args: Object) throws {
+        if name == HomeConnectorSync.name {
+            _ = try HomeConnectorSync.Request(args)
+            return
+        }
         guard let schema = definitions.first(where: { $0["name"] as? String == name })?["inputSchema"] as? Object,
             let fields = schema["properties"] as? Object,
             (schema["required"] as? [String] ?? []).allSatisfy({ args[$0] != nil })
@@ -171,8 +175,10 @@ struct AssistantChannel: Sendable {
 
     @MainActor func serve(
         app: OddotStore, memories: MemoryStore, work: WorkChain? = nil, memoryOnly: Bool = false, cleanup: Bool = true,
-        active: @escaping @MainActor () -> Bool
+        connectorHub: ConnectorHub? = nil, active: @escaping @MainActor () -> Bool
     ) async {
+        let sync = connectorHub.map { HomeConnectorSync(hub: $0, app: app, active: active) }
+        defer { sync?.cancel() }
         let question = work.flatMap { turn in
             app.desk.chats.first { $0.id == turn.chat }?.entries.first { $0.id == turn.question && $0.user }?.text
         }
@@ -217,6 +223,11 @@ struct AssistantChannel: Sendable {
                         result = try await work.newDesktop(app,args)
                     } else if let work, name == "work_send" || name == "work_status" {
                         result = try await work.routeWork(name, arguments:args, app:app)
+                    } else if name == HomeConnectorSync.name {
+                        guard let sync, permitsPrivateTaskRead, work?.round ?? 1 == 1,
+                              app.home.deletingLastPathComponent().standardizedFileURL.path == connectorHub?.root.standardizedFileURL.path
+                        else { throw MemoryTools.Issue.unavailable }
+                        result = try await sync.call(args)
                     } else if name == "evidence_search" {
                         result = try await DreamingEngine.evidence(args, app: app)
                     } else if name == "file_search" {

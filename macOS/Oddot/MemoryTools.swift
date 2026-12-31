@@ -12,6 +12,9 @@ struct MemoryTools {
     var statusOnly = false
     var memoryOnly = false
     var mainChat = false
+    // A repaired source is usable immediately in this one turn. The reader
+    // still checks current grants and connector-specific scope on every query.
+    let synced = HomeSyncedSources()
     var canReadPrivateTasks: Bool {
         mainChat && includePrivate && !memoryOnly && !callbackOnly && !statusOnly && channel?.permitsPrivateTaskRead == true
     }
@@ -209,6 +212,7 @@ struct MemoryTools {
                 ]), ["source"]),
         ]
         if includePrivate, channel != nil { list += AssistantChannel.definitions }
+        if canReadPrivateTasks { list.append(HomeConnectorSync.definition) }
         if memoryOnly {
             let permitted: Set<String> = [
                 "memory_catalog", "memory_search", "memory_get", "memory_related",
@@ -291,6 +295,11 @@ struct MemoryTools {
                 let schema = definition["inputSchema"] as? Object,
                 let args = (params["arguments"] ?? Object()) as? Object
             else { throw Issue.invalidArguments }
+            if name == HomeConnectorSync.name, let channel, canReadPrivateTasks {
+                var reply = try channel.call(name, args)
+                synced.record(&reply)
+                return reply
+            }
             if let channel, includePrivate,
                 AssistantChannel.definitions.contains(where: { $0["name"] as? String == name })
             {

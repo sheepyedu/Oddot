@@ -1663,7 +1663,7 @@ struct PersonalDesk: Codable {
         try channel?.open(readPrivateTasks: client.canReadPrivateTasks)
         let server = Task { @MainActor [weak self] in
             if let self, let channel, let library {
-                await channel.serve(app: self, memories: library, work: plan) {
+                await channel.serve(app: self, memories: library, work: plan, connectorHub: client.canReadPrivateTasks ? .shared : nil) {
                     self.owns(run) && run.turn == turn
                 }
             }
