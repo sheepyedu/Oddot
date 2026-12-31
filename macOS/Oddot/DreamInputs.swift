@@ -574,6 +574,7 @@ struct DreamInputs {
                 }
             }
             for todo in desk.todos ?? [] { names["todo", default: [:]][todo.id] = todo.text }
+            var projectSince = [UUID: Date]()
             if changes.contains(where: { $0.area == "memory" }) {
                 let path = root.appendingPathComponent("memory/library-v1.json")
                 struct Label: Decodable {
@@ -581,17 +582,24 @@ struct DreamInputs {
                     let title: String
                     let isPrivate: Bool?
                     let frozenAt: Date?
+                    let category: String?
+                    let localProjectSince: Date?
                 }
                 if let data = try? LocalConnector.read(path, max: 64 * 1024 * 1024),
                     let records = try? JSONDecoder().decode([Label].self, from: data)
                 {
                     for row in records where row.isPrivate != true && row.frozenAt == nil {
                         names["memory", default: [:]][row.id] = row.title
+                        if row.category == "projects" { projectSince[row.id] = row.localProjectSince ?? .distantPast }
                     }
                 }
             }
             for event in changes {
-                let name = names[event.area]?[event.target] ?? "内容已移除或受保护"
+                // Never expose the former field list of a hidden project, including
+                // events from older versions that predate the visibility filter.
+                if event.namesProject && event.at < (projectSince[event.target] ?? .distantFuture) { continue }
+                let removed = event.area == "memory" && event.action == "移除项目"
+                let name = (!removed ? names[event.area]?[event.target] : nil) ?? "内容已移除或受保护"
                 let subject = event.viaAssistant ? "Oddot 已执行 · " : "用户操作 · "
                 let info = ([name] + event.details).joined(separator: " · ")
                 append(

@@ -51,6 +51,30 @@ import Foundation
     }
 
     @MainActor static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--personal-fixture" {
+            let home = fm.homeDirectoryForCurrentUser
+            guard home.path.hasPrefix(fixtureBase.path + "/OddotUpdaterTest-"),
+                  home.lastPathComponent == "isolated-home",
+                  UpdateLocation.running.deletingLastPathComponent().deletingLastPathComponent() == home.deletingLastPathComponent()
+            else { exit(64) }
+            let personal = UpdateLocation.personal
+            _ = try UpdateLocation.destination(in: personal, create: true)
+            let install = UpdateInstall(ticket: UUID(), cacheID: UUID(), build: 20,
+                                        applications: personal, cache: home, relocating: true)
+            let sealed = try install.prepare(expectedHash: "copy")
+            try expect(try !install.replace(sealed) { false }, "failed migration must restore original")
+            try expect(!fm.fileExists(atPath: install.current.path), "failed copy was not retired")
+            let conflict = Data("do not overwrite".utf8)
+            try conflict.write(to: install.current)
+            try reject { _ = try install.replace(sealed) { true } }
+            try expect(try Data(contentsOf: install.current) == conflict, "overwrote existing file")
+            try fm.removeItem(at: install.current)
+            try expect(try install.replace(sealed) { true }, "offline install")
+            try expect(try UpdateInstall.seal(install.current) == UpdateInstall.seal(install.source), "wrong copy")
+            try reject { _ = try install.prepare(expectedHash: "copy") }
+            print("PASS offline personal install, failure rollback, conflicting target, preserved source")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--oddot-update-resume" {
             try successor()
             return
@@ -88,6 +112,41 @@ import Foundation
         }
         try bundle(old, 20, keyData: key.publicKey.rawRepresentation)
         let original = try UpdateInstall.seal(old)
+        let personal = Process()
+        let home = root.appendingPathComponent("isolated-home")
+        try fm.createDirectory(at: home, withIntermediateDirectories: false)
+        personal.executableURL = UpdateInstall.executable(old)
+        personal.arguments = ["--personal-fixture"]
+        personal.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
+        try personal.run()
+        personal.waitUntilExit()
+        try expect(personal.terminationStatus == 0, "personal installation")
+
+        try UpdateLocation.check(old)
+        try reject { try UpdateLocation.check(old, requiredBytes: Int64.max) }
+        for path in ["Desktop", "Downloads", "Documents", "Applications/工具 + 100%", "其他/工具/中文"] {
+            let leaf = root.appendingPathComponent("path-fixtures").appendingPathComponent(path).appendingPathComponent("Oddot 2.app")
+            try fm.createDirectory(at: leaf, withIntermediateDirectories: true)
+            try UpdateLocation.check(leaf)
+            let alternate = leaf.deletingLastPathComponent().appendingPathComponent("alias.app")
+            try fm.createSymbolicLink(at: alternate, withDestinationURL: leaf)
+            try reject { try UpdateLocation.check(alternate) }
+        }
+        for path in ["AppTranslocation", "Container.app", ".Trash", ".oddot-update-leftover"] {
+            let leaf = root.appendingPathComponent("path-fixtures").appendingPathComponent(path).appendingPathComponent("Oddot.app")
+            try fm.createDirectory(at: leaf, withIntermediateDirectories: true)
+            try reject { try UpdateLocation.check(leaf) }
+        }
+        let folder = root.appendingPathComponent("install here")
+        let destination = try UpdateLocation.destination(in: folder, create: true)
+        try expect(destination.lastPathComponent == targetName, "personal name")
+        try fm.createSymbolicLink(at: destination, withDestinationURL: root.appendingPathComponent("absent"))
+        try reject { _ = try UpdateLocation.destination(in: folder, create: false) }
+        try fm.removeItem(at: destination)
+        try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: folder.path)
+        try reject { try UpdateLocation.checkParent(folder) }
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        print("PASS custom paths, special characters, unsafe mounts/parents, low space, link rejection and no overwrite")
 
         func transaction() async throws -> (UpdateInstall, String) {
             if fm.fileExists(atPath: zip.path) { try fm.removeItem(at: zip) }
@@ -130,11 +189,33 @@ import Foundation
             to: tamper.candidate.appendingPathComponent("Contents/Resources/UpdatePublicKey.txt"))
         try reject { try tamper.swap(expected) }
         try expect(try UpdateInstall.seal(old) == original, "tamper changed current app")
+        let (race, raceHash) = try await transaction()
+        let beforeRace = try race.prepare(expectedHash: raceHash)
+        let moved = root.appendingPathComponent("same-signed.app")
+        try fm.moveItem(at: old, to: moved)
+        try fm.copyItem(at: moved, to: old)
+        try reject { try race.swap(beforeRace) }
+        try fm.removeItem(at: old)
+        try fm.moveItem(at: moved, to: old)
+        try expect(try UpdateInstall.seal(old) == original, "same signed path substitution")
+        try race.recordRecovery(beforeRace)
+        let foreign = race.stage.appendingPathComponent("keep-me")
+        try Data("test".utf8).write(to: foreign)
+        try reject { try UpdateInstall.recover(target: old, cache: cache, home: root) }
+        try expect(fm.fileExists(atPath: foreign.path), "foreign file lost")
+        try fm.removeItem(at: foreign)
+        try UpdateInstall.recover(target: old, cache: cache, home: root)
+        try expect(!fm.fileExists(atPath: race.stage.path), "stage left after interrupted preflight")
         let (install, hash5) = try await transaction()
         let sealed = try install.prepare(expectedHash: hash5)
+        try install.recordRecovery(sealed)
         try expect(try install.replace(sealed) { try install.launch() }, "ready app rejected")
         try expect(try ReleaseFeed.identity(old).build == 21, "new build did not become current")
         try expect(try UpdateInstall.seal(install.candidate) == original, "missing working rollback")
+        try await Task.sleep(for: .seconds(2))
+        try UpdateInstall.recover(target: old, cache: cache, home: root)
+        try expect(!fm.fileExists(atPath: install.stage.path), "interrupted post-launch cleanup")
+        print("PASS swap path pinning and pre/post-exchange recovery, preserving foreign files")
         install.discardCache()
         try expect(!fm.fileExists(atPath: install.folder.path), "cache not removed")
         try reject { try UpdateInstall.inspectZip(Data()) }

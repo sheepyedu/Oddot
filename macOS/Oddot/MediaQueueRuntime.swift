@@ -733,6 +733,26 @@ enum MediaQueueStore: Sendable {
     private var wake: Task<Void, Never>?
     private var again = false
     private var removals = [String: Task<Void, Never>]()
+    // Sleeping wake timers and durable pending rows do not hold up installation.
+    var hasInFlightWork: Bool { drain != nil || !removals.isEmpty }
+    // Let the active decoder finish before updating. The next job remains in
+    // SQLite. An abandoned handoff releases the in-memory hold on its own.
+    private var updateHold: Task<Void, Never>?
+    func yieldBetweenJobsForUpdate() {
+        guard root != nil, drain != nil else { return }
+        updateHold?.cancel()
+        updateHold = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.releaseUpdateHold()
+        }
+    }
+    func releaseUpdateHold() {
+        guard let hold = updateHold else { return }
+        updateHold = nil
+        hold.cancel()
+        if drain == nil { kick() }
+    }
     private var runGeneration = [String: UInt64]()
     private var drainingJob: MediaQueueStore.Candidate?
     private var retired = [String: MediaQueueStore.Candidate]()
@@ -790,6 +810,7 @@ enum MediaQueueStore: Sendable {
     func stop() {
         observers.removeAll()
         root = nil
+        releaseUpdateHold()
         wake?.cancel()
         wake = nil
         // Keep the slot occupied until its child has actually exited.
@@ -860,7 +881,7 @@ enum MediaQueueStore: Sendable {
     }
 
     func kick() {
-        guard let root else { return }
+        guard let root, updateHold == nil else { return }
         wake?.cancel()
         wake = nil
         guard drain == nil, removals.isEmpty else { again = true; return }

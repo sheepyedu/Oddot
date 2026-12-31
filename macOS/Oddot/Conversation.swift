@@ -96,6 +96,9 @@ struct Conversation: View {
     private var voiceHere: Bool { app.voice.active && app.voice.activeChatID == app.chatID }
     private func toggleVoice() {
         if isLanding && !app.composing { begin() }
+        if !app.voice.active, !input.files.isEmpty || !input.rejectedAttachments.isEmpty {
+            app.flash(app.t("语音不会发送输入框中的附件。文件已留在草稿中。", "Voice leaves attachments in the draft."))
+        }
         app.voice.toggle(app: app, memory: memory)
     }
     var ready: Bool {
@@ -133,6 +136,7 @@ struct Conversation: View {
                     .transition(.opacity)
             }
         }
+        .sheet(item: $app.attachmentReview) { ChatAttachmentReviewSheet(review: $0) }
         .sheet(item:$schedule) {job in ScheduleEditor(planner:app.planner,job:job)}
         .sheet(item: $teamSheet) { sheet in
             if sheet.board { SharedWorkspacePanel(work:sheet.work) }
@@ -650,7 +654,7 @@ struct Conversation: View {
             app.cancel()
             return
         }
-        guard ready else { return }
+        guard ready, app.attachmentReview == nil else { return }
         if routing {
             handoff()
             return
@@ -664,7 +668,7 @@ struct Conversation: View {
                input.presentCommand(name) {
                 app.draft = ""
             } else {
-                app.enqueueHome(mainChat: true)
+                app.submitDesktopChat(records: memory.records, queued: true)
             }
             return
         }
@@ -691,8 +695,9 @@ struct Conversation: View {
                     input.requestFocus()
                     return
                 }
-                let fork = ChatLog(
-                    entries: app.activeChat?.entries ?? [], configuration: app.activeChat?.boundConfiguration)
+                let destination = UUID()
+                let entries = app.activeChat.map { app.forkEntries($0.entries, from: $0.id, to: destination) } ?? []
+                let fork = ChatLog(id: destination, entries: entries, configuration: app.activeChat?.boundConfiguration)
                 if !fork.entries.isEmpty {
                     app.desk.chats.insert(fork, at: 0)
                     app.chatID = fork.id
@@ -744,7 +749,7 @@ struct Conversation: View {
             default: app.draft = ChatCommand.task(name, argument: rest, english: app.english) ?? raw
             }
         }
-        app.send(records: memory.records, mainChat: true)
+        app.submitDesktopChat(records: memory.records, queued: false)
     }
     @Environment(\.scenePhase) private var transcriptPhase
     @Environment(\.homeTranscripts) private var transcripts
@@ -803,7 +808,7 @@ private struct HomeTranscript: View {
                         }
                     }
                     ForEach(entries[offset...]) { item in
-                        ChatEntryView(item: item,quote:{ text in
+                        ChatEntryView(item: item, owner: chat, quote:{ text in
                             guard app.chatID == chat, app.activeChat?.entries.contains(where:{$0.id == item.id}) == true else { return }
                             let author = item.user ? app.t("我","You") : app.t("奇异点", "Oddot")
                             app.draft = TranscriptQuote.draft(app.draft,replyingTo:text,by:author,english:app.english)
@@ -912,6 +917,7 @@ extension Entry {
 
 struct ChatEntryView: View {
     let item: Entry
+    var owner: UUID? = nil
     var quote: ((String) -> Void)? = nil
     @EnvironmentObject var app: OddotStore
     @EnvironmentObject var memory: MemoryStore
@@ -930,9 +936,8 @@ struct ChatEntryView: View {
                 }
             }
             if item.user {
-                if let labels = item.attachments, !labels.isEmpty {
-                    Label(labels.joined(separator: "  ·  "), systemImage: "paperclip").lineLimit(2).font(.caption)
-                        .foregroundStyle(Aizuri.secondary)
+                if let labels = item.attachments, !labels.isEmpty, let owner = owner ?? app.chatID {
+                    SentChatAttachments(chatID: owner, entryID: item.id, labels: labels)
                 }
                 TranscriptUserText(text: item.text, english: app.english)
                     .environment(\.transcriptTurn, .message(item.id))

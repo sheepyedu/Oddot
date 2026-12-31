@@ -576,21 +576,22 @@ enum DreamDeltaReader {
             let page = values + [String(limit + 1), String(offset)]
             var items = [Object]()
             if summary {
-                let bucket: String
+                let grouping: String
                 switch mode {
-                case "day": bucket = "day"
-                case "source": bucket = "source"
-                case "conversation", "people": bucket = "topic"
+                case "day": grouping = "event.day"
+                case "source": grouping = "event.source"
+                case "conversation", "people": grouping = "event.topic"
                 default: throw invalid
                 }
                 let sort: String
                 if order == "newest" { sort = "last_n DESC" }
-                else if order == "volume" || (order == nil && bucket == "topic") { sort = "total DESC,last_n DESC" }
+                else if order == "volume" || (order == nil && grouping == "event.topic") { sort = "total DESC,last_n DESC" }
                 else { sort = "first_n" }
                 let sql = """
-                    SELECT \(bucket) AS bucket,count(*) AS total,sum(is_delta),sum(is_late),sum(mine=1),sum(mine=0),
+                    SELECT \(grouping),count(*) AS total,sum(is_delta),sum(is_late),sum(mine=1),sum(mine=0),
                         count(DISTINCT day),min(n) AS first_n,max(n) AS last_n
-                    FROM event\(filter) GROUP BY bucket ORDER BY \(sort),bucket LIMIT ? OFFSET ?
+                    FROM event\(filter) GROUP BY \(grouping)
+                    ORDER BY \(sort),\(grouping) LIMIT ? OFFSET ?
                     """
                 try run(sql, page) { s in
                     var group: Object = [
@@ -598,7 +599,7 @@ enum DreamDeltaReader {
                         "mine": number(s, 4), "other": number(s, 5), "active_days": number(s, 6),
                         "first_id": "e\(number(s, 7))", "last_id": "e\(number(s, 8))",
                     ]
-                    if bucket == "topic" {
+                    if grouping == "event.topic" {
                         group["topic"] = "g\(number(s, 0))"
                         try run("SELECT source,kind,label,day FROM event WHERE n=?", [String(number(s, 8))]) { row in
                             group["source"] = string(row, 0)

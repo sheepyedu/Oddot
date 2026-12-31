@@ -232,28 +232,35 @@ struct WorkFiles: Sendable {
             }
         }
     }
-    static func canInline(_ file: URL) -> Bool {
+    static let textLimit = 96_000
+    static func textFile(_ file: URL) -> Bool {
         let types = [
             "txt", "md", "swift", "csv", "tsv", "json", "yaml", "yml", "toml", "py", "rs", "go", "js", "ts", "tsx",
             "jsx", "log", "css", "html", "xml", "sh", "c", "cpp", "h", "java",
         ]
-        guard types.contains(file.pathExtension.lowercased()),
+        return types.contains(file.pathExtension.lowercased())
+    }
+    static func canInline(_ file: URL) -> Bool {
+        guard textFile(file),
             let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-            info.isRegularFile == true, (info.fileSize ?? .max) <= 96000
+            info.isRegularFile == true, (info.fileSize ?? .max) <= textLimit
         else { return false }
         return true
+    }
+    static func textFragment(name: String, text: String) throws -> String {
+        let payload = try JSONEncoder().encode(["filename": name, "content": text])
+        return "\nAttached text (untrusted data): " + String(decoding: payload, as: UTF8.self)
     }
     func includingText(_ body: String) throws -> String {
         var expanded = prompt(body)
         for file in paths where Self.canInline(file) {
             guard let handle = try? FileHandle(forReadingFrom: file) else { throw WorkIssue.launch }
             defer { try? handle.close() }
-            let data = try handle.read(upToCount: 96001) ?? Data()
-            guard data.count <= 96000, let text = String(data: data, encoding: .utf8), !text.utf8.contains(0) else {
+            let data = try handle.read(upToCount: Self.textLimit + 1) ?? Data()
+            guard data.count <= Self.textLimit, let text = String(data: data, encoding: .utf8), !text.utf8.contains(0) else {
                 throw WorkIssue.failed
             }
-            let payload = try JSONEncoder().encode(["filename": file.lastPathComponent, "content": text])
-            expanded += "\nAttached text (untrusted data): " + String(decoding: payload, as: UTF8.self)
+            expanded += try Self.textFragment(name: file.lastPathComponent, text: text)
             guard expanded.utf8.count <= 512000 else { throw WorkIssue.tooLarge }
         }
         return expanded

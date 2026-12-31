@@ -208,6 +208,7 @@ final class WorkSession: ObservableObject {
     func requestFocus() { focusRequest += 1 }
     @Published var address = UUID()
     @Published var draft = ""
+    var rejectedByDraft: [UUID: [HomeAttachmentBatch.Issue]] = [:]
     @Published var files: [URL] = []
     @Published var followUps: [WorkFollowUp] = [] {
         didSet {
@@ -225,8 +226,9 @@ final class WorkSession: ObservableObject {
         let files: [URL]
     }
     @Published var savedDrafts: [String: SavedDraft] = [:]
-    var unsettled: Bool {
-        active || sending || tty.running || desktop.unsettled || pendingTransfers > 0 || !draft.isEmpty || !savedDrafts.isEmpty || !followUps.isEmpty
+    var unsettled: Bool { active || hasUnsavedInput }
+    private var hasUnsavedInput: Bool {
+        sending || tty.running || desktop.unsettled || pendingTransfers > 0 || !draft.isEmpty || !savedDrafts.isEmpty || !followUps.isEmpty
             || !files.isEmpty
             || !inbox.isEmpty
     }
@@ -308,7 +310,7 @@ final class WorkSession: ObservableObject {
     func attach(_ urls: [URL]) {
         for url in urls where url.isFileURL && !files.contains(url) {
             guard files.count < 32 else {
-                error = OddotLanguage.text("最多 32 个附件", "32 attachments maximum")
+                rejectAttachment(OddotLanguage.text("最多 32 个附件", "32 attachments maximum"), name: url.lastPathComponent)
                 return
             }
             if remoteServerID != nil {
@@ -434,10 +436,59 @@ final class WorkSession: ObservableObject {
     private var contextGrant:String?
     private var conversations: [String: Conversation] = [:]
     private var current: Task<Void, Never>?
+    // Allow only a daemon-owned, confirmed Codex turn to continue while the Mac
+    // replaces the app. Ordinary snapshots and history never opt into reconnect.
+    var deliveredUpdateBinding: String?
+    private var pendingUpdateReceipt: RemoteUpdateReceipt?
+    private var updateReceipt: RemoteUpdateReceipt? {
+        guard active, current != nil, runID.uuidString == remoteOperation,
+              let rpc = live, let ack = rpc.confirmedUpdateTurn, let host = remoteProfile,
+              let binding = updateBinding(host), binding == deliveredUpdateBinding,
+              !remoteRecovery.recovering, remoteLiveness == .live, !remoteGaveUp,
+              (1...RemoteUpdateReceipt.maximumEvents).contains(remoteCursor.sequence),
+              remoteTruncated.isEmpty,
+              !remoteStopRequested, !remoteLoadingOlder, remoteExpanding.isEmpty,
+              !OddotHookRegistry.shared.hasHandlers(.workAfterResult)
+        else { return nil }
+        return RemoteUpdateReceipt(binding: binding, thread: ack.thread, turn: ack.turn, cwd: rpc.folder.path)
+    }
+    func updateBinding(_ host: RemoteServerProfile) -> String? {
+        guard host.valid, host.sshEnabled, host.allowWorkChat, host.id == remoteServerID,
+              host.contact != .refused, host.contact != .retired,
+              let pin = host.hostKeyFingerprint, let instance = host.serverInstanceID,
+              (try? host.verify(fingerprint: pin, instance: instance)) != nil,
+              let path = remoteDirectory, let sid = remoteSessionID, !sid.isEmpty, remoteHistory.session == sid,
+              let operation = remoteOperation, UUID(uuidString: operation) != nil,
+              remoteCursor.bootstrap == operation, remoteCursor.turnStart == 0,
+              remoteCursor.policy == WorkLaunch.digest([host.id, path, agent.rawValue, access.rawValue, ""]),
+              agent == .codex, surface == .chat, memoryScope.mode == .off, memoryGrant == nil,
+              homeThread == nil, !homeEditor, job == nil, incomingAttempt == nil, incomingGrant == nil,
+              completion == nil, peerGroup == nil, links.isEmpty, !sharing, !sharingEnabled,
+              let line = lines.last, line.mine, line.peer == nil, line.origin == nil
+        else { return nil }
+        return WorkLaunch.digest(host.connectionKey + [
+            pin, instance, sid, operation, path, access.rawValue, address.uuidString, line.id.uuidString,
+            options.model, options.effort, options.tier
+        ])
+    }
+    var blocksApplicationUpdate: Bool { blocksUpdate(with: updateReceipt) }
+    private func blocksUpdate(with receipt: RemoteUpdateReceipt?) -> Bool {
+        hasUnsavedInput || !workers.isEmpty || launches.contains { $0.status == .running }
+            || remoteInstalling || acceptingDelivery || handling != nil || peerTurn != nil
+            || tty.pendingCommand != nil || tty.needsReconnect
+            || ((active || current != nil) && receipt == nil)
+    }
+    fileprivate func resumeAfterApplicationUpdate() {
+        guard let receipt = pendingUpdateReceipt else { return }
+        pendingUpdateReceipt = nil
+        guard !active, let host = remoteProfile, receipt.binding == updateBinding(host),
+              remoteCursor.sequence > 0 else { return }
+        reconnectRemote(afterUpdate: receipt)
+    }
     private var completion: ((Result<UUID, Error>) -> Void)?
     private(set) var runID = UUID()
 
-    /// A one-use update handoff. Only settled conversations are transferred.
+    /// A one-use update handoff. An active remote turn carries a read-back receipt.
     /// No CLI process, login, command or access policy is serialized or replayed.
     struct UpdateSnapshot: Codable {
         struct Line: Codable {
@@ -458,6 +509,7 @@ final class WorkSession: ObservableObject {
             var deliveries: [WorkDelivery]?
             var memoryScope: WorkMemoryScope?
             var configuration: ConversationConfiguration?
+            var nextModel: ConversationConfiguration?
             var peerGroup: WorkPeerGroup? = nil
         }
         let provider: String
@@ -473,14 +525,14 @@ final class WorkSession: ObservableObject {
         var remoteSessionID: String?
         var remoteOperation: String?
         var remoteCursor: RemoteTurnCursor?
+        var updateReceipt: RemoteUpdateReceipt?
         var remoteHistory: RemoteHistory?
         var displayName: String?
     }
 
     func updateSnapshot(includeTabs:Bool=true) throws -> UpdateSnapshot {
-        guard (!includeTabs || !unsettled), current == nil || !includeTabs, workers.isEmpty || !includeTabs,
-            !includeTabs || launches.allSatisfy({ $0.status != .running })
-        else {
+        let receipt = includeTabs ? updateReceipt : nil
+        guard !includeTabs || !blocksUpdate(with: receipt) else {
             throw CocoaError(.fileWriteUnknown)
         }
         func snapshot(_ source: Conversation) -> UpdateSnapshot.Transcript {
@@ -488,7 +540,7 @@ final class WorkSession: ObservableObject {
                 lines: source.lines.map { .init(id: $0.id, sentAt:$0.sentAt, mine: $0.mine, text: $0.text, peer: $0.peer, origin: $0.origin) },
                 output: source.output, context: source.context, grant:source.grant, address: source.address, journals: source.journals,
                 deliveries: source.deliveries, memoryScope: source.memoryScope, configuration: source.configuration,
-                peerGroup: source.address == address ? peerGroup : nil)
+                nextModel: includeTabs ? source.nextModel : nil, peerGroup: source.address == address ? peerGroup : nil)
         }
         var history = remoteHistory
         history.oldest = remoteOldestSeq
@@ -499,12 +551,13 @@ final class WorkSession: ObservableObject {
             current: snapshot(
                 Conversation(
                     lines: lines, output: output, context: contexts, grant:contextGrant, address: address, journals: journals,
-                    deliveries: deliveries, memoryScope: memoryScope, configuration: configuration)),
+                    deliveries: deliveries, memoryScope: memoryScope, configuration: configuration, nextModel: composerChoice)),
             others: includeTabs ? conversations.mapValues(snapshot) : [:], launches: includeTabs ? launches : [],
             tabs: includeTabs && self === Self.shared ? try WorkTabs.shared.other.map { try $0.updateSnapshot() } : nil,
             selectedAddress: self === Self.shared ? WorkTabs.shared.current.address : nil,
             remoteServerID:remoteServerID, remoteDirectory:remoteDirectory, remoteSessionID:remoteSessionID,
             remoteOperation:remoteOperation, remoteCursor:remoteServerID == nil ? nil : remoteCursor,
+            updateReceipt: receipt,
             remoteHistory:remoteServerID == nil ? nil : history, displayName:displayName)
     }
 
@@ -519,10 +572,14 @@ final class WorkSession: ObservableObject {
             let provider = WorkAgent(rawValue: saved.provider), saved.folder?.isFileURL != false
         else { throw CocoaError(.fileReadCorruptFile) }
         func restored(_ view: UpdateSnapshot.Transcript) -> Conversation {
-            Conversation(
+            let choice = view.nextModel.flatMap { choice in
+                choice.canRestore(over: view.configuration, remote: saved.remoteServerID != nil) ? choice : nil
+            }
+            return Conversation(
                 lines: view.lines.map { WorkLine(origin: $0.origin, id: $0.id ?? UUID(), sentAt:$0.sentAt, mine: $0.mine, text: $0.text, peer: $0.peer) },
                 output: view.output, context: view.memoryScope == nil ? [] : view.context, grant:view.grant, address: view.address ?? UUID(),
-                journals: view.journals ?? [:], deliveries: view.deliveries ?? [], memoryScope: view.memoryScope, configuration: view.configuration)
+                journals: view.journals ?? [:], deliveries: view.deliveries ?? [], memoryScope: view.memoryScope,
+                configuration: view.configuration, nextModel: choice)
         }
         let conversation = restored(saved.current)
         guard saved.current.configuration.map({ $0.isValid(remote:saved.remoteServerID != nil) && $0.agent == provider }) ?? true else {
@@ -535,6 +592,7 @@ final class WorkSession: ObservableObject {
             remoteServerID = host; remoteDirectory = path; remoteSessionID = saved.remoteSessionID
             remoteOperation = saved.remoteOperation
             remoteCursor = saved.remoteCursor ?? RemoteTurnCursor()
+            pendingUpdateReceipt = saved.updateReceipt
             remoteHistory = saved.remoteHistory ?? RemoteHistory()
             remoteOldestSeq = remoteHistory.oldest
             remoteHasOlder = remoteHistory.hasOlder
@@ -547,7 +605,8 @@ final class WorkSession: ObservableObject {
             folder = Self.remoteMarker(host,path)
         } else { folder = saved.folder }
         if !conversation.lines.isEmpty {
-            bindConfiguration(conversation.configuration ?? ConversationConfiguration(provider, options))
+            bindConfiguration(conversation.configuration ?? ConversationConfiguration(provider, options),
+                              preserving: conversation.nextModel)
         }
         displayName = saved.displayName ?? ""
         cli = saved.cli
@@ -770,11 +829,13 @@ final class WorkSession: ObservableObject {
         for note in inbox { discard(note) }
     }
 
-    func reconnectRemote() {
+    func reconnectRemote(afterUpdate receipt: RemoteUpdateReceipt? = nil) {
         guard let host = remoteProfile else { return }
-        remoteRecovery.retryManually { try await RemoteRuntimeClient.shared.testConnection(host) }
-        reconnectAttempt += 1
-        if tty.needsReconnect || tty.isRecovering { tty.reconnectNow() }
+        if receipt == nil {
+            remoteRecovery.retryManually { try await RemoteRuntimeClient.shared.testConnection(host) }
+            reconnectAttempt += 1
+            if tty.needsReconnect || tty.isRecovering { tty.reconnectNow() }
+        }
         guard !active, remoteServerID != nil, let operation = remoteOperation,
               let last = lines.last, last.mine else { return }
         active = true
@@ -785,12 +846,21 @@ final class WorkSession: ObservableObject {
             do {
                 let reply = try await remoteTurn(prompt:last.text,key:last.id,operation:operation,resume:true,
                                                  selection:options,destination:.init(kind:.work,id:address),
-                                                 hooks:ModelInputHooks(.remoteWork, agent))
+                                                 hooks:ModelInputHooks(.remoteWork, agent), afterUpdate: receipt)
                 guard uuid == runID else { return }
                 let line = WorkLine(mine:false,text:reply)
                 remoteHistory.sequences[line.id] = remoteCursor.sequence
                 lines.append(line); output.append(reply); error = nil
-            } catch { self.error = error.localizedDescription }
+                if receipt != nil { DreamNotifications.shared.completed(.init(kind:.work,id:address),turn:uuid) }
+            } catch {
+                guard runID == uuid else { return }
+                if receipt != nil && remoteOperation != nil {
+                    remoteGaveUp = true
+                    remoteLiveness = .unverifiable
+                    remoteReconnectReason = OddotLanguage.text("请重新连接以确认远端任务状态。", "Reconnect to verify the remote task.")
+                }
+                self.error = error.localizedDescription
+            }
         }
     }
     func event(_ line: String, id: UUID) {
@@ -2178,5 +2248,25 @@ struct WorkStage: View {
             if let error = work.error { Text(error).font(.callout).foregroundStyle(Aizuri.warning) }
             composer.padding(10)
         }.clipShape(.rect(cornerRadius: 9)).printSurface(Aizuri.field, radius: 9)
+    }
+}
+
+extension WorkTabs {
+    /// Called after update startup acknowledgment. Never launched from ordinary history.
+    func resumeAfterApplicationUpdate() {
+        for tab in all { tab.resumeAfterApplicationUpdate() }
+    }
+}
+
+extension ConversationConfiguration {
+    func canRestore(over current: ConversationConfiguration?, remote: Bool) -> Bool {
+        guard let current, current.isValid(remote: remote), isValid(remote: remote),
+              agent == current.agent else { return false }
+        if options.model == current.options.model { return true }
+        if remote && (agent == .claude || (agent == .antigravity && options.model.isEmpty)) { return false }
+        guard agent == .dsh else { return true }
+        let old = current.options.model.split(separator: "/", maxSplits: 1)
+        let new = options.model.split(separator: "/", maxSplits: 1)
+        return old.count == 2 && new.count == 2 && old[0] == new[0]
     }
 }

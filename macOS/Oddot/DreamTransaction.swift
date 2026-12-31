@@ -89,6 +89,42 @@ enum DreamTransaction {
         desk.desk = snapshot
     }
 
+    /// Home supplies one validated project, never arbitrary memory edges. Publish
+    /// the native action, its real TaskPair and the archive check together.
+    static func createProjectTodo(_ item: JournalTodo, project: UUID, app: OddotStore, library: MemoryStore) throws {
+        guard app.homeAccess == .full, !library.dreamWriting else { throw AssistantEdits.Failure.protected }
+        try commitLocal(app: app, library: library, edit: .assistantTasks) { staged, store in
+            var rows = store.allRecords
+            guard rows.contains(where: { $0.id == project && TaskProjectMap.accepts($0) }),
+                  !rows.contains(where: { $0.category == .tasks && $0.isPrivate
+                      && TaskSync.actionKey($0.title) == TaskSync.actionKey(item.text) }),
+                  !staged.desk.todos.contains(where: { $0.id == item.id }),
+                  !(staged.desk.taskPairs ?? []).contains(where: { $0.todo == item.id })
+            else { throw AssistantEdits.Failure.badLink }
+            // The transaction copy has no live observer. Capture the transition
+            // against its pre-insertion desk, just as Home normally does.
+            if app.taskObserver != nil { staged.desk.trackTodo(item, assistant: true) }
+            guard staged.persistAssistantTodo(item) else { throw AssistantEdits.Failure.storage }
+            var desk = staged.desk
+            TaskSync.bindProjectTodos([item.id], rows: &rows, desk: &desk)
+            let graph = TaskProjectMap(rows, desk: desk)
+            guard graph.projects.contains(project), let task = graph.byTodo[item.id], !graph.blocked.contains(task),
+                  let index = rows.firstIndex(where: { $0.id == task && $0.category == .tasks })
+            else { throw AssistantEdits.Failure.badLink }
+            if let owners = graph.owners[task] {
+                guard owners == [project] else { throw AssistantEdits.Failure.badLink }
+            } else {
+                guard rows[index].needsProjectReview != false else { throw AssistantEdits.Failure.badLink }
+                rows[index].links.append(project)
+                rows[index].needsProjectReview = false
+            }
+            _ = TaskSync.clearObsoleteSuggestions(&rows)
+            guard app.homeAccess == .full else { throw AssistantEdits.Failure.protected }
+            guard store.commitConsolidation(rows) else { throw AssistantEdits.Failure.storage }
+            staged.desk = desk
+        }
+    }
+
     /// This local-only entry point exposes no edit closure or user-controlled file paths.
     static func syncTasks(app: OddotStore, library: MemoryStore, at now: Date) throws {
         guard Set(app.desk.todos.map(\.id)).count == app.desk.todos.count else { throw Failure.damaged }
@@ -152,14 +188,14 @@ enum DreamTransaction {
         }
     }
 
-    private enum Edit { case dreaming, repairPrivacy, tasks }
+    private enum Edit { case dreaming, repairPrivacy, tasks, assistantTasks }
 
     private static func commitLocal<T>(
         app: OddotStore, library: MemoryStore, edit: Edit,
         body: (OddotStore, MemoryStore) throws -> T
     ) throws -> T {
-        let requiresModelAccess = edit == .dreaming
-        guard requiresModelAccess || !app.memoryReadOnly else { throw Failure.busy }
+        let requiresModelAccess = edit == .dreaming || edit == .assistantTasks
+        guard edit == .dreaming || !app.memoryReadOnly else { throw Failure.busy }
         let paths = try Paths(home: app.home)
         guard !requiresModelAccess || app.homeAccess == .full else { throw Failure.unauthorized }
         guard library.references(paths.root.appendingPathComponent(Version.tasks.files[0])) else { throw Failure.conflict }
@@ -168,7 +204,7 @@ enum DreamTransaction {
             guard !app.storageProblem, !library.error else { throw Failure.damaged }
             // Preserve first-use creation of an empty history in the full
             // transaction. Routine task edits never stage an existing ledger.
-            let version: Version = edit == .tasks && FileManager.default.fileExists(atPath: DreamHistory.file(app.home).path)
+            let version: Version = (edit == .tasks || edit == .assistantTasks) && FileManager.default.fileExists(atPath: DreamHistory.file(app.home).path)
                 ? .tasks : .dreaming
             let files = version.files
             let ticket = UUID()
@@ -192,8 +228,10 @@ enum DreamTransaction {
                 version == .tasks || (try? DreamHistory.read(desk)) != nil else {
                 throw Failure.damaged
             }
+            stagedLibrary.beginProjectTransaction()
             let value = try body(stagedApp, stagedLibrary)
-            if !requiresModelAccess && version == .dreaming && before[2] == nil {
+            try stagedLibrary.sealProjectTransaction(original: app.desk, staged: stagedApp, assistant: requiresModelAccess)
+            if edit != .dreaming && version == .dreaming && before[2] == nil {
                 try DreamHistory().save(desk)
             }
             try Task.checkCancellation()
@@ -222,7 +260,7 @@ enum DreamTransaction {
             published = true
             try syncDirectory(paths.journal)
             try finish(paths, intent)
-            if before[0] != after[0] { library.adopt(stagedLibrary.allRecords) }
+            if before[0] != after[0] { library.adopt(stagedLibrary) }
             if before[1] != after[1] { app.adoptDreamDesk(stagedApp.desk) }
             return value
         }

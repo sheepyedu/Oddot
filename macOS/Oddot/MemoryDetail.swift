@@ -183,7 +183,7 @@ struct MemoryDetail: View {
                             }
                         }
                     } else if item.category == .tasks {
-                        TaskProjectLabel(projects: relations.filter { $0.category == .projects }) {
+                        TaskProjectLabel(projects: relations.filter { $0.category == .projects }, needsReview: item.needsProjectReview == true) {
                             path.append($0.id)
                         }
                     }
@@ -211,6 +211,9 @@ struct MemoryDetail: View {
                                 WorkReply(source: value, english: app.english).equatable().id(value)
                             }
                         }
+                    }
+                    if !preview && item.canShowProjectHistory {
+                        ProjectHistoryPanel(project: item.id).id(item.id)
                     }
                     Divider()
                     VStack(alignment: .leading, spacing: 7) {
@@ -319,6 +322,42 @@ struct MemoryDetail: View {
         .padding(24)
         .sheet(item: $summarizing) { person in PeopleSummary(personID: person.id) }
         .sheet(item: $linkedDraft) { record in MemoryEditor(initial: record, fixedTopic: true) { _ in } }
+    }
+}
+
+private struct ProjectHistoryPanel: View {
+    @EnvironmentObject private var app: OddotStore
+    @EnvironmentObject private var store: MemoryStore
+    let project: UUID
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded {
+                let revisions = store.projectHistory(for: project)
+                let known = Set(revisions.map(\.id))
+                let earlier = (app.desk.activity ?? []).last {
+                    $0.target == project && $0.isProjectEdit && store.currentProjectEvent($0) && !known.contains($0.id)
+                }
+                VStack(alignment: .leading, spacing: 11) {
+                    ForEach(revisions) { edit in
+                        ProjectRevisionDisclosure(revision: edit, detail: true)
+                    }
+                    if earlier != nil {
+                        Text(app.t("部分修改未保留历史值。", "Before and after values are unavailable for some edits."))
+                            .font(.callout).foregroundStyle(Aizuri.secondary)
+                    } else if revisions.isEmpty {
+                        Text(app.t("暂无可对比的修改。", "No changes to compare yet."))
+                            .font(.callout).foregroundStyle(Aizuri.secondary)
+                    }
+                    Text(app.t("仅在本机保留，每个项目最多 32 次。转为私密、冻结或删除项目时清除。",
+                               "Kept on this Mac for up to 32 edits per project. Making it private, freezing or deleting it clears these values."))
+                        .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } label: {
+            Label(app.t("项目修改记录", "Project edit history"), systemImage: "clock.arrow.circlepath").font(.headline)
+        }.accessibilityIdentifier("project.history")
     }
 }
 

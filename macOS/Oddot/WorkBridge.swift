@@ -977,6 +977,51 @@ struct RemoteTurnCursor: Codable, Sendable {
     var bootstrap: String?
 }
 
+/// A continuation is scoped to an existing daemon session. It contains no
+/// credentials and confers no authority to launch or send a prompt.
+struct RemoteUpdateReceipt: Codable, Equatable {
+    let binding, thread, turn, cwd: String
+
+    func matches(_ row: WorkBridge.Dict, session: String, operation: String) -> Bool {
+        row["session_id"] as? String == session && row["operation_id"] as? String == operation
+            && row["agent"] as? String == WorkAgent.codex.command && row["cwd"] as? String == cwd
+    }
+
+    func allows(_ packet: WorkBridge.Dict) -> Bool {
+        switch packet["method"] as? String {
+        case "initialize", "initialized", "thread/start", "thread/resume", "turn/start": return false
+        default: return true
+        }
+    }
+
+    // Replay the previously seen prefix only. Newer rows (including approval
+    // requests) arrive once via the normal stream after the stored sequence.
+    func restore(_ rpc: WorkRPC, through sequence: Int, read: (Int) async throws -> WorkBridge.Dict) async throws {
+        guard sequence > 0, sequence <= Self.maximumEvents else { throw WorkIssue.failed }
+        var cursor = 0
+        while cursor < sequence {
+            let page = try await read(cursor)
+            try Task.checkCancellation()
+            guard page["journal_gap"] as? Bool == false,
+                  let latest = page["latest_seq"] as? Int, latest >= sequence,
+                  let rows = page["events"] as? [WorkBridge.Dict], !rows.isEmpty else { throw WorkIssue.failed }
+            for row in rows where cursor < sequence {
+                guard row["seq"] as? Int == cursor + 1, row["truncated"] as? Bool != true,
+                      let event = row["event"] as? WorkBridge.Dict,
+                      event["method"] == nil || event["id"] == nil
+                else { throw WorkIssue.failed }
+                rpc.accept(event)
+                cursor += 1
+            }
+        }
+        rpc.finishReplay(afterUpdate: true)
+        guard let accepted = rpc.confirmedUpdateTurn, accepted.thread == thread, accepted.turn == turn
+        else { throw WorkIssue.failed }
+    }
+
+    static let maximumEvents = 500
+}
+
 // A host owns the SSH handshake. Each consumer owns its retry budget and
 // visibility timer, and can wake on a host recovery without forcing a new test.
 @MainActor final class RemoteRecovery {
@@ -1533,11 +1578,16 @@ private struct RemoteHistoryDecoder {
     }
 
     func remoteTurn(prompt:String, key:UUID, operation:String, resume:Bool, attachments:[URL] = [],
-                    selection:WorkOptions,destination:ReplyDestination, hooks:ModelInputHooks?) async throws -> String {
+                    selection:WorkOptions,destination:ReplyDestination, hooks:ModelInputHooks?,
+                    afterUpdate receipt: RemoteUpdateReceipt? = nil) async throws -> String {
         guard let host = remoteProfile, host.allowWorkChat, host.sshEnabled,
               let path = remoteDirectory, memoryScope.mode == .off, memoryGrant == nil else { throw WorkIssue.authorization }
         let client = RemoteRuntimeClient.shared
         let turn = runID, provider = agent
+        if let receipt {
+            guard resume, operation == remoteOperation, remoteSessionID != nil,
+                  updateBinding(host) == receipt.binding else { throw WorkIssue.authorization }
+        }
         if !resume { remoteRecovery.beginTurn() }
         let scoped = toolsEnabled && peerGroup != nil && canCollaborate
         if scoped { await WorkGroupBoards.flush() }
@@ -1606,6 +1656,11 @@ private struct RemoteHistoryDecoder {
                 guard runID == turn, readyHost.allowWorkChat, readyHost.sshEnabled, memoryScope.mode == .off else {
                     throw WorkIssue.authorization
                 }
+                if let receipt {
+                    guard updateBinding(readyHost) == receipt.binding, !scoped, remoteSessionID != nil else {
+                        throw WorkIssue.authorization
+                    }
+                }
                 if !prepared {
                     if remoteCursor.policy != policy {
                         if let sid = remoteSessionID {
@@ -1657,6 +1712,11 @@ private struct RemoteHistoryDecoder {
                       let cwd = session["cwd"] as? String, cwd.hasPrefix("/") else {
                     throw RemoteFailure.disconnected("远端会话身份无法确认。")
                 }
+                if let receipt {
+                    guard receipt.matches(session, session: sid, operation: operation),
+                          let currentHost = remoteProfile, updateBinding(currentHost) == receipt.binding
+                    else { throw WorkIssue.authorization }
+                }
                 remoteSessionID = sid
                 remoteHistory.session = sid
                 if remoteHistory.sequences[key] == nil { remoteHistory.sequences[key] = remoteCursor.turnStart + 1 }
@@ -1696,7 +1756,26 @@ private struct RemoteHistoryDecoder {
                     driver = rpc
                 }
                 if remoteRecovery.recovering || replay { settleUntil = Date().addingTimeInterval(1) }
-                if replay, let current = driver {
+                if replay, let receipt, let current = driver {
+                    // No packet may leave this process before the server has
+                    // reproduced the original thread and accepted turn IDs.
+                    current.inputDestination = nil
+                    try await receipt.restore(current, through: remoteCursor.sequence) { cursor in
+                        let page = try await client.eventsPage(readyHost, session:sid, direction:"after",
+                                                               afterSeq:cursor, limit:100, budgetBytes:1_048_576)
+                        guard self.runID == turn, self.remoteSessionID == sid,
+                              let currentHost = self.remoteProfile, self.updateBinding(currentHost) == receipt.binding,
+                              receipt.matches(page, session:sid, operation:operation)
+                        else { throw WorkIssue.authorization }
+                        return page
+                    }
+                    current.inputDestination = destination
+                    remoteGaveUp = false
+                    remoteRecovery.healthy()
+                    remoteReconnectReason = ""
+                    replay = false
+                    present(current)
+                } else if replay, let current = driver {
                     let (rebuilt,page) = try await rehydrate(readyHost,sid:sid,key:key,old:current,destination:destination)
                     driver = rebuilt
                     replay = false
@@ -1716,11 +1795,20 @@ private struct RemoteHistoryDecoder {
                 },send:{ [weak self] in
                     guard let self, self.runID == turn else { throw CancellationError() }
                     if self.remoteStopRequested && !stopping {
+                        if let receipt {
+                            guard let host = self.remoteProfile, self.updateBinding(host) == receipt.binding else {
+                                throw WorkIssue.authorization
+                            }
+                        }
                         let row = try await client.stop(readyHost,session:sid)
                         stopping = row["queued"] as? Bool == true
                     }
                     while !Task.isCancelled, !self.remoteStopRequested, var packet = rpc.nextPacket() {
                         // A dequeued packet is never replayed on a lost acknowledgement.
+                        if let receipt {
+                            guard receipt.allows(packet), let host = self.remoteProfile,
+                                  self.updateBinding(host) == receipt.binding else { throw WorkIssue.authorization }
+                        }
                         if provider == .codex, packet["method"] as? String == "turn/start", packet["id"] as? Int == 4,
                            var params = packet["params"] as? WorkBridge.Dict, var input = params["input"] as? [WorkBridge.Dict] {
                             for path in uploads.paths where WorkFiles.inlineImage(URL(fileURLWithPath:path)) {
@@ -1730,17 +1818,30 @@ private struct RemoteHistoryDecoder {
                             packet["params"] = params
                         }
                         try await client.send(readyHost,session:sid,message:packet)
+                        if !resume, attachments.isEmpty, self.runID == turn,
+                           packet["method"] as? String == "turn/start", packet["id"] as? Int == 4 {
+                            self.deliveredUpdateBinding = self.updateBinding(readyHost)
+                        }
                     }
                 })
-                defer { feed.close() }
+                defer {
+                    feed.close()
+                    if runID == turn { deliveredUpdateBinding = nil }
+                }
                 for try await response in feed.pages {
                     try Task.checkCancellation()
                     guard runID == turn else { throw CancellationError() }
                     guard response["session_id"] as? String == sid else { throw RemoteFailure.disconnected("会话身份无法确认。") }
+                    if let receipt {
+                        guard receipt.matches(response, session: sid, operation: operation),
+                              let host = remoteProfile, updateBinding(host) == receipt.binding
+                        else { throw WorkIssue.authorization }
+                    }
                     let events = response["events"] as? [WorkBridge.Dict] ?? []
                     if response["journal_gap"] as? Bool == true || events.enumerated().contains(where:{
                         $0.element["seq"] as? Int != remoteCursor.sequence + 1 + $0.offset
                     }) {
+                        if receipt != nil { throw WorkIssue.failed }
                         replay = true
                         break
                     }
@@ -1757,6 +1858,7 @@ private struct RemoteHistoryDecoder {
             } catch {
                 try Task.checkCancellation()
                 guard runID == turn else { throw CancellationError() }
+                if receipt != nil && replay { throw error }
                 if error is CancellationError && remoteOperation == nil { throw error }
                 if error.localizedDescription.contains("FileNotFoundError") && driver == nil {
                     remoteMissingAgent = provider

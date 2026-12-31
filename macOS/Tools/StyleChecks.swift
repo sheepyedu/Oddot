@@ -343,6 +343,26 @@ private struct PaintProbe: View {
         precondition(!Manager.hasManagedCustomIcon(at: app))
         precondition(Manager.updateSystemIcon(.flow, at: app) == .customIcon)
         precondition(Manager.customIconData(at: app) == userData)
+        // Finder may re-encode hand-drawn icons on a second setIcon. Verify
+        // migration into a fresh bundle retains the exact original ICNS bytes.
+        let painted = NSImage(size: NSSize(width: 128, height: 128))
+        painted.lockFocus()
+        NSColor.systemPurple.setFill()
+        NSBezierPath(roundedRect: NSRect(x: 2, y: 2, width: 124, height: 124), xRadius: 25, yRadius: 25).fill()
+        userIcon.draw(in: NSRect(x: 20, y: 20, width: 88, height: 88))
+        painted.unlockFocus()
+        precondition(NSWorkspace.shared.setIcon(painted, forFile: app.path, options: []))
+        let handDrawn = Manager.customIconData(at: app)!
+        let candidate = app.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".app")
+        try fm.createDirectory(at: candidate, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: candidate) }
+        try Manager.restoreCustomIcon(handDrawn, at: candidate)
+        precondition(Manager.customIconData(at: candidate) == handDrawn && Manager.customIconData(at: app) == handDrawn)
+        do {
+            try Manager.restoreCustomIcon(original, at: candidate)
+            preconditionFailure("An existing user icon was overwritten")
+        } catch {}
+        precondition(Manager.customIconData(at: candidate) == handDrawn)
         print("PASS signed Finder icon: raw strict rejected, guarded strict passed, Flow restored on success/cancel/failure, Aizuri cleared, launch repaired, manual icon preserved")
     }
 

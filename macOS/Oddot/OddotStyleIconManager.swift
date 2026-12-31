@@ -187,13 +187,74 @@ import Darwin
         return data
     }
 
+    // Finder may recompress the bitmap in setIcon. Rebuild only a single
+    // standard custom-icon resource (type icns, ID -16455), never the source
+    // file's other resources, Finder metadata, attributes or reserved bytes.
+    private nonisolated static func finderFork(_ icon: Data) -> Data {
+        func integer(_ value: Int) -> Data {
+            var word = UInt32(value).bigEndian
+            return withUnsafeBytes(of: &word) { Data($0) }
+        }
+        let length = 4 + icon.count
+        let header = integer(256) + integer(256 + length) + integer(length) + integer(50)
+        var result = header
+        result.append(Data(count: 240))
+        result.append(integer(icon.count))
+        result.append(icon)
+        result.append(header)
+        result.append(Data(count: 8))
+        // Type list at 28, empty name list at 50, one type and one reference.
+        result.append(contentsOf: [0, 28, 0, 50, 0, 0, 0x69, 0x63, 0x6e, 0x73,
+                                   0, 0, 0, 10, 0xbf, 0xb9, 0xff, 0xff])
+        result.append(Data(count: 8))
+        return result
+    }
+
     nonisolated static func restoreCustomIcon(_ data: Data?, at bundleURL: URL) throws {
         guard let data else { return }
+        var root = stat()
+        guard bundleURL.isFileURL, bundleURL.resolvingSymlinksInPath().path == bundleURL.path,
+              lstat(bundleURL.path, &root) == 0, root.st_mode & S_IFMT == S_IFDIR,
+              root.st_uid == getuid() else { throw IconError.unavailable }
         if customIconData(at: bundleURL) == data { return }
-        guard !FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("Icon\r").path),
-              let icon = NSImage(data: data),
+        let file = bundleURL.appendingPathComponent("Icon\r")
+        var info = stat()
+        guard data.count <= 8 * 1024 * 1024 - 310, representations(data) != nil,
+              lstat(file.path, &info) != 0, errno == ENOENT,
+              let icon = NSImage(data: data), icon.isValid,
               NSWorkspace.shared.setIcon(icon, forFile: bundleURL.path, options: []),
-              customIconData(at: bundleURL) == data else { throw IconError.unavailable }
+              let generated = customIconData(at: bundleURL),
+              lstat(file.path, &info) == 0 else { throw IconError.unavailable }
+        if generated == data { return }
+        // This is the newly generated marker. Never open an existing user's
+        // icon for writing or follow a link. Resource-fork writes do not shrink
+        // an existing fork, so remove the generated fork before rebuilding it.
+        let fd = open(file.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { throw IconError.unavailable }
+        defer { close(fd) }
+        var opened = stat()
+        guard fstat(fd, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino,
+              opened.st_mode & S_IFMT == S_IFREG, opened.st_nlink == 1,
+              opened.st_size == 0, opened.st_uid == getuid(),
+              customIconData(at: bundleURL) == generated else { throw IconError.unavailable }
+        let fork = finderFork(data)
+        let attribute = "com.apple.ResourceFork"
+        guard fremovexattr(fd, attribute, 0) == 0 else { throw IconError.unavailable }
+        let written = fork.withUnsafeBytes {
+            fsetxattr(fd, attribute, $0.baseAddress, fork.count, 0, XATTR_CREATE)
+        }
+        guard written == 0, fgetxattr(fd, attribute, nil, 0, 0, 0) == fork.count,
+              customIconData(at: bundleURL) == data else {
+            // A failed write (e.g. full disk) must not leave an empty marker
+            // that prevents the new bundle from passing rollback verification.
+            var remaining = stat()
+            if fgetxattr(fd, attribute, nil, 0, 0, 0) <= 0,
+               lstat(file.path, &remaining) == 0, remaining.st_dev == opened.st_dev,
+               remaining.st_ino == opened.st_ino, remaining.st_nlink == 1 {
+                _ = NSWorkspace.shared.setIcon(nil, forFile: bundleURL.path, options: [])
+            }
+            throw IconError.unavailable
+        }
     }
 
     // Restore before returning (even for cancellation and signature errors).

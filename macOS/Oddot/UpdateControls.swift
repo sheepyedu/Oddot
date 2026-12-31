@@ -83,6 +83,7 @@ struct UpdateControls: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var updater = AppUpdater.shared
     let inSettings: Bool
+    @State private var confirmInstall = false
     @AppStorage(ReleaseFeed.directRetryPreference) private var directRetry = true
 
     private static let localSignature = (try? ReleaseFeed.designated(Bundle.main.bundleURL).1.hasPrefix("cdhash ")) == true
@@ -104,7 +105,7 @@ struct UpdateControls: View {
             HStack(spacing: 12) {
                 Prism().frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(state.title(app.english)).font(.system(size: 16, weight: .semibold))
+                    Text(state == .downloading && updater.fraction >= 1 ? t("正在准备更新…", "Preparing update…") : state.title(app.english)).font(.system(size: 16, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                     Text(app.t("奇异点", "Oddot") + "  ·  " + Self.version).foregroundStyle(Aizuri.secondary).font(.callout)
                 }
@@ -139,14 +140,17 @@ struct UpdateControls: View {
                 .padding(13).frame(maxWidth: .infinity, alignment: .leading)
                 .printSurface(Aizuri.well, radius: 8)
             }
-            if state == .downloading {
+            if state == .downloading && updater.fraction >= 1 {
+                Label(t("正在后台验证并准备安装，可继续工作。", "Preparing and verifying in the background. You can keep working."),
+                      systemImage: "checkmark.shield").font(.callout).foregroundStyle(Aizuri.secondary)
+            } else if state == .downloading {
                 HStack {
                     ProgressView(value: updater.fraction, total: 1).progressViewStyle(.linear)
                     Text(updater.fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit().font(
                         .caption)
                 }
             }
-            if state == .waiting || state == .failed || (state == .available && updater.detail != nil) {
+            if !state.busy && updater.locationIssue != nil || state == .waiting || state == .failed || (state == .available && updater.detail != nil) {
                 let explanation =
                     updater.detail
                     ?? (state == .failed
@@ -157,7 +161,27 @@ struct UpdateControls: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text(checked).font(.caption).foregroundStyle(Aizuri.secondary)
-                buttons
+                if let issue = updater.locationIssue, !state.busy {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if issue.canInstallInHome {
+                            Button(t("安装到个人应用程序目录", "Install in My Applications")) { confirmInstall = true }
+                                .buttonStyle(.borderedProminent)
+                                .alert(t("安装到个人应用程序目录？", "Install in your Applications folder?"),
+                                       isPresented: $confirmInstall) {
+                                    Button(t("取消", "Cancel"), role: .cancel) {}
+                                    Button(t("安装并重新打开", "Install and reopen")) { updater.installInHome() }
+                                } message: {
+                                    Text(t("将安装到 ~/Applications，保留原文件与已有数据。不会覆盖同名应用。请在安装前保存草稿。", "Install in ~/Applications and keep the source and your data. An existing app will not be overwritten. Save any drafts first."))
+                                }
+                        }
+                        HStack {
+                            Button(t("在 Finder 中显示", "Show in Finder")) { updater.revealInstallation() }
+                            Button(t("重新检查", "Check again")) { updater.check() }
+                        }
+                    }
+                } else {
+                    buttons
+                }
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
@@ -177,8 +201,8 @@ struct UpdateControls: View {
                     .disabled(state == .installing)
                 Text(
                     t(
-                        "启动时及每 4 小时检查更新。关闭后仍会检查，需手动下载。验证通过后，将在空闲时安装并重启。",
-                        "Checks on launch and every four hours. When off, download manually. Verified updates install and restart when idle."
+                        "启动时及每 4 小时检查更新。关闭后仍会检查，需手动下载。可在工作时准备更新。可接续的远端任务将继续运行，其他任务结束后再重启。",
+                        "Checks on launch and every four hours. When off, download manually. Updates prepare while you work. Supported remote tasks continue across restarts. Other tasks finish first."
                     )
                 ).font(.callout).lineSpacing(2).foregroundStyle(Aizuri.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -194,6 +218,7 @@ struct UpdateControls: View {
                     dismiss()
                     updater.closeForUpdate()
                 }.buttonStyle(.borderedProminent)
+                Button(t("取消本次安装", "Cancel installation")) { updater.cancelPendingInstall() }
             case .available:
                 Button(t("下载并更新", "Download update")) { updater.download() }
                     .buttonStyle(.borderedProminent)

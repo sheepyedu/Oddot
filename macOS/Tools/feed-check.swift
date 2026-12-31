@@ -11,6 +11,108 @@ import Foundation
         do { try test() } catch { return }
         throw Problem.failed("accepted " + label)
     }
+
+    static func readiness(_ zip: URL, custom: URL) throws {
+        func probe(_ url: URL, status: Int = 200, headers: [String: String]) throws {
+            let response = HTTPURLResponse(
+                url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+            try ReleaseFeed.validateProbe(response, url: url, bytes: 100)
+        }
+        let valid = ["Content-Length": "100"]
+        try probe(zip, headers: valid)
+        try probe(custom, status: 405, headers: [:])
+        try probe(custom, headers: [:])
+        for status in [206, 302, 401, 403, 404, 405, 410, 425, 500, 501] {
+            try reject("unready public resource \(status)") { try probe(zip, status: status, headers: valid) }
+        }
+        for headers in [[:], ["Content-Length": "99"], ["Content-Length": "101"],
+                         ["Content-Length": "100", "Content-Type": "text/html"],
+                         ["Content-Length": "100", "Content-Encoding": "gzip"],
+                         ["Content-Length": "100", "Content-Range": "bytes 0-99/500"]] {
+            try reject("missing, partial, or encoded ZIP") { try probe(zip, headers: headers) }
+        }
+        let other = HTTPURLResponse(url: custom, statusCode: 200, httpVersion: nil, headerFields: valid)!
+        try reject("redirected availability response") { try ReleaseFeed.validateProbe(other, url: zip, bytes: 100) }
+        try reject("custom feed truncation") { try probe(custom, headers: ["Content-Length": "99"]) }
+    }
+
+    static func retry(_ file: URL) async throws {
+        try Data().write(to: file)
+        let output = try FileHandle(forWritingTo: file)
+        defer { try? output.close() }
+        var attempts: [Bool] = []
+        try await ReleaseFeed.fetchArchive(to: output) { allowDirect in
+            attempts.append(allowDirect)
+            if attempts.count == 1 {
+                try output.write(contentsOf: Data("partial ZIP".utf8))
+                throw URLError(.networkConnectionLost)
+            }
+            try expect(try output.offset() == 0, "not restarted at zero")
+            try output.write(contentsOf: Data([42]))
+        }
+        try expect(attempts == [true, false] && (try Data(contentsOf: file)) == Data([42]),
+            "transient retry retained partial data or repeated direct route")
+        for failure: Error in [URLError(.serverCertificateUntrusted), URLError(.cancelled),
+            ReleaseFeed.ResponseIssue.http(503), ReleaseFeed.Failure.badSignature, ReleaseFeed.Failure.transport] {
+            attempts.removeAll()
+            do {
+                try await ReleaseFeed.fetchArchive(to: output) { attempts.append($0); throw failure }
+                throw Problem.failed("accepted failed request")
+            } catch is Problem { throw Problem.failed("ignored transfer error") }
+            catch { try expect(attempts == [true], "unsafe retry") }
+        }
+        let task = Task {
+            try await ReleaseFeed.fetchArchive(to: output) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw URLError(.notConnectedToInternet)
+            }
+        }
+        do {
+            try await task.value
+            throw Problem.failed("ignored cancellation")
+        } catch is CancellationError {}
+    }
+
+    static func cacheLifecycle(_ zip: URL) throws {
+        let fm = FileManager.default
+        let folder = zip.deletingLastPathComponent()
+        let cache = folder.deletingLastPathComponent()
+        let future = Date().addingTimeInterval(48 * 3600)
+        let persistent = cache.appendingPathComponent("install-permanent.lock")
+        try Data([1]).write(to: persistent)
+        ReleaseFeed.pruneCache(cache)
+        try expect(fm.fileExists(atPath: zip.path), "cleaned a recent ZIP")
+        let waiting = try ReleaseFeed.leaseCache(folder)
+        let installing = try ReleaseFeed.leaseCache(folder)
+        try waiting.close()
+        ReleaseFeed.pruneCache(cache, now: future)
+        ReleaseFeed.discardDownload(zip)
+        try expect(fm.fileExists(atPath: zip.path), "cleaned active ZIP")
+        try installing.close()
+        let unknown = folder.appendingPathComponent("user-file")
+        try Data([1]).write(to: unknown)
+        ReleaseFeed.pruneCache(cache, now: future)
+        try expect(fm.fileExists(atPath: unknown.path) && fm.fileExists(atPath: zip.path), "cleaned unknown files")
+        try fm.removeItem(at: unknown)
+        let link = cache.appendingPathComponent(UUID().uuidString)
+        try fm.createSymbolicLink(at: link, withDestinationURL: folder)
+        try reject("linked directory lease") { _ = try ReleaseFeed.leaseCache(link) }
+        let unmarked = cache.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: unmarked, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let legacy = unmarked.appendingPathComponent(zip.lastPathComponent)
+        try Data([1]).write(to: legacy)
+        let manifest = folder.appendingPathComponent("manifest.json")
+        try fm.removeItem(at: manifest)
+        try fm.createSymbolicLink(at: manifest, withDestinationURL: persistent)
+        ReleaseFeed.pruneCache(cache, now: future)
+        try expect(fm.fileExists(atPath: zip.path), "accepted symlink in cache")
+        try fm.removeItem(at: manifest)
+        ReleaseFeed.pruneCache(cache, now: future)
+        try expect(!fm.fileExists(atPath: folder.path), "left abandoned partial download")
+        try expect(fm.fileExists(atPath: legacy.path) && (try Data(contentsOf: persistent)) == Data([1]),
+            "removed legacy downloads or persistent locks")
+    }
+
     static func main() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
@@ -82,9 +184,24 @@ import Foundation
             return try ReleaseFeed.encode(ReleaseFeed.Envelope(payload: data, signature: sig))
         }
         let signed = try sign(record, using: key)
+        let physical = try physicalFileURL(publicFile)
+        try expect(try ReleaseFeed.read(physical, limit: 128) == ReleaseFeed.read(publicFile, limit: 128),
+            "physical and Foundation path mismatch")
+        let linked = root.appendingPathComponent("linked-resources")
+        try fm.createSymbolicLink(at: linked, withDestinationURL: resources)
+        try reject("symlinked parent") {
+            _ = try ReleaseFeed.read(linked.appendingPathComponent("UpdatePublicKey.txt"), limit: 128)
+        }
         let missing = try await ReleaseFeed.check(at: manifest, installedApp: app)
         try expect(missing == nil, "unpublished local feed")
         try signed.write(to: manifest)
+        let held = stable.appendingPathComponent("still-uploading.zip")
+        try fm.moveItem(at: zip, to: held)
+        do {
+            _ = try await ReleaseFeed.check(at: manifest, installedApp: app)
+            throw Problem.failed("offered nonexistent package")
+        } catch ReleaseFeed.Failure.archiveNotReady {}
+        try fm.moveItem(at: held, to: zip)
         guard let offer = try await ReleaseFeed.check(at: manifest, installedApp: app) else {
             throw Problem.failed("missing offer")
         }
@@ -144,6 +261,8 @@ import Foundation
                 !ReleaseFeed.mayRetryDirect(URL(string: bad)!, enabled: true), "no fallback outside public route")
         }
         let remote = try ReleaseFeed.endpoint("https://updates.invalid/stable/manifest.json")
+        try readiness(publicZip, custom: remote.deletingLastPathComponent().appendingPathComponent(zip.lastPathComponent))
+        try await retry(root.appendingPathComponent("partial.tmp"))
         do {
             _ = try await ReleaseFeed.download(offer, from: remote, installedApp: app, cache: cache)
             throw Problem.failed("mismatched feed")
@@ -161,8 +280,16 @@ import Foundation
         try fm.removeItem(at: zip)
         try fm.createSymbolicLink(at: zip, withDestinationURL: download)
         try reject("redirected local file") { try ReleaseFeed.verifyArchive(zip, offer: offer) }
+        try cacheLifecycle(download)
+        print("PASS: signed resource readiness, interrupted ZIP recovery, cancellation, cache leases, safe pruning.")
         print(
             "PASS: local zip, app signature, key pinning, signed envelope, update path, build monotonicity, size, digest, cache cleanup."
         )
+    }
+
+    private static func physicalFileURL(_ file: URL) throws -> URL {
+        guard let raw = realpath(file.path, nil) else { throw Problem.failed("realpath") }
+        defer { free(raw) }
+        return URL(fileURLWithPath: String(cString: raw))
     }
 }
