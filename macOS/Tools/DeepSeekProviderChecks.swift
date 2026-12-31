@@ -259,7 +259,27 @@ import SwiftUI
             try expect(!app.enqueueHome() && app.upNext.isEmpty, "unavailable command bypassed queue")
         }
         app.draft = "queued content"
-        try expect(app.enqueueHome() && app.upNext.first?.route?.routeDigest == original, "queued immutable route")
+        try expect(app.enqueueHome(mainChat: true) && app.upNext.first?.route?.routeDigest == original, "queued immutable route")
+        let queued = app.upNext.first!.route!
+        var revised = first
+        revised.model = "next-model"
+        _ = try store.save(revised)
+        try await Task.sleep(for: .milliseconds(40))
+        try expect(app.upNext.first?.uncertain == false && queued.stillSelected &&
+                   app.upNext.first?.route?.model == first.model && frozen.deepSeek?.stillSelected == false,
+                   "Home keeps submitted model, other consent scopes stay strict")
+        let active = DeepSeekHarness.interactiveConfig!
+        var changed = DeepSeekHarness.Config(baseURL: active.baseURL, apiKey: key + "-replacement",
+            model: active.model, tunedPrompt: active.tunedPrompt, source: active.source, wireFormat: active.wireFormat,
+            profileID: active.profileID, profileName: active.profileName, credentialRevision: active.credentialRevision)
+        try expect(!queued.matchesSelection(changed), "credential changes invalidate queued consent")
+        changed = DeepSeekHarness.Config(baseURL: "https://different.example", apiKey: active.apiKey,
+            model: active.model, tunedPrompt: active.tunedPrompt, source: active.source, wireFormat: active.wireFormat,
+            profileID: active.profileID, profileName: active.profileName, credentialRevision: active.credentialRevision)
+        try expect(!queued.matchesSelection(changed), "endpoint changes invalidate queued consent")
+        app.draft = "second queued content"
+        try expect(app.enqueueHome(mainChat: true) && app.upNext.last?.route?.model == revised.model,
+                   "next submission picks up the new profile model")
         let second = try store.save(DeepSeekPreset.ark.profile(), apiKey: key, activate: true)
         try await Task.sleep(for: .milliseconds(40))
         try expect(!chain.accepts(app) && !app.dreamRouteAuthorized && app.needsFirstDream && app.dreamAccountStamp != original

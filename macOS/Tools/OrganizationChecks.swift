@@ -196,12 +196,14 @@ import UserNotifications
             return try DreamHistory.read(home)
         }
         let clicked = try await advance(time(10, 37), manual: true)
-        try check(
-            clicked.nextTrigger == time(12, 37) && clicked.cursor == time(10, 37),
-            "immediate manual run and two hour reset")
-        let early = try await advance(time(12))
-        let due = try await advance(time(12, 37))
-        try check(early.cursor == clicked.cursor && due.cursor == time(12, 37), "timer survives restart")
+        try check(clicked.cursor == time(10, 37) && clicked.pendingManualScan != true,
+                  "manual scan commits its own cursor")
+        try check(clicked.nextTrigger == time(12) && clicked.manualAnchor == nil && clicked.minutes == 120,
+                  "manual scan preserves the configured two-hour clock")
+        let early = try await advance(time(11, 59))
+        try check(early.cursor == clicked.cursor && early.nextTrigger == time(12), "restart before the scheduled boundary")
+        let due = try await advance(time(12))
+        try check(due.cursor == time(12) && due.nextTrigger == time(14), "restart at the scheduled boundary")
         _ = try await advance(time(21, 59))
         try check(reports == 0 && weeks == 0, "no early report")
         let finished = try await advance(time(22))
@@ -274,19 +276,28 @@ import UserNotifications
         input.options.tier = "fast"
         input.choose(WorkModel(id: "test", name: "Test"))
         try check(
-            input.agent == .antigravity && input.options == model && input.modelName == "Gemini 4 Neon (High)",
-            "all selection paths locked after first message")
+            input.agent == .antigravity && input.options == model && input.composerOptions.model == "test"
+                && input.modelName == "test" && app.activeChat?.entries.last?.model == model.model,
+            "next-turn choice does not change the client or previous turns")
         try check(
             input.presentCommand("model") && input.panel == .models && input.configurationLocked,
-            "slash command routes to read-only settings")
+            "model command keeps the existing client")
         input.panel = nil
         try await render(Conversation(), "locked", 500, 792)
-        try await render(ConversationSettingsDetail(work: input, en: false), "details", 380, 490)
+        try await render(ChatModelPicker(work: input, editor: .constant(""), en: false), "details", 500, 550)
         app.openChat()
         input.pickEngine(.claude, editor: .constant(""))
         try check(!input.configurationLocked && input.agent == .claude, "unlock new chat")
         app.openChat(log.id)
-        try check(input.configuration == config, "opening an existing conversation restores its settings")
+        try check(input.configuration == config && input.composerOptions.model == "test", "per-chat model choice restored")
+        app.pending = log.id
+        app.draft = "queued"
+        try check(app.enqueueHome(mainChat: true), "queue a new message with the next model")
+        input.choose(WorkModel(id: "third", name: "Next"))
+        try check(app.upNext.first?.model.model == "test" && input.composerOptions.model == "third" &&
+                  input.options == model, "Home queued, composing and running models are independent")
+        app.dequeueHome(app.upNext[0])
+        app.pending = nil
         let read = OddotStore(dataFolder: home)
         read.openChat(log.id)
         try check(read.chatInput.configuration == config, "reload conversation after restart")
@@ -307,8 +318,49 @@ import UserNotifications
         let restored = WorkSession(defaults: defaults)
         try restored.resumeUpdate(worker.updateSnapshot())
         try check(worker.configuration == config && restored.configuration == config, "Work lock and update restore")
+        try check(worker.submit("second", english: false), "start another synthetic turn")
+        worker.choose(WorkModel(id: "queued-model", name: "B"))
+        try check(worker.enqueue("third", english: false), "queue using staged model")
+        worker.choose(WorkModel(id: "next-model", name: "C"))
+        worker.pickEngine(.codex, editor: .constant(""))
+        try check(worker.agent == .antigravity && worker.options == model &&
+                  worker.followUps.first?.options.model == "queued-model", "Work keeps the active turn and queued snapshot")
+        for _ in 0..<100 where worker.active || !worker.followUps.isEmpty { try await wait(20) }
+        try check(!worker.active && worker.followUps.isEmpty && worker.options.model == "queued-model" &&
+                  worker.composerOptions.model == "next-model", "Work drains the queued model without losing the draft choice")
+        let remote = WorkRPC(agent: .antigravity, options: worker.composerOptions)
+        remote.remoteOpen(replay: false, continuation: "existing", previousModel: "first")
+        let packet = remote.nextPacket()
+        try check(packet?["method"] as? String == "session/set_model" &&
+                  (packet?["params"] as? WorkBridge.Dict)?["modelId"] as? String == "next-model" &&
+                  remote.nextPacket() == nil, "ACP waits for model acknowledgement before prompting")
+        remote.accept(["id": 4, "result": WorkBridge.Dict()])
+        try check(remote.nextPacket()?["method"] as? String == "session/prompt" && remote.nextPacket() == nil,
+                  "ACP issues the prompt once after model approval")
+        let denied = WorkRPC(agent: .antigravity, options: worker.composerOptions)
+        denied.remoteOpen(replay: false, continuation: "existing", previousModel: "first")
+        _ = denied.nextPacket()
+        denied.accept(["id": 4, "error": ["code": -32601]])
+        try check(denied.remoteFinished && denied.nextPacket() == nil, "declined model never sends to an old recipient")
+        let unchanged = WorkRPC(agent: .antigravity, options: worker.composerOptions)
+        unchanged.remoteOpen(replay: false, continuation: "existing", previousModel: worker.composerOptions.model)
+        try check(unchanged.nextPacket()?["method"] as? String == "session/prompt", "unchanged ACP session bypasses model RPC")
+        let original = WorkOptions(model: "original", effort: "high", tier: "")
+        let laterChoice = WorkOptions(model: "later", effort: "medium", tier: "")
+        let payload = ["threadId": "unchanged", "objective": "test", "status": "paused"]
+        for snapshot: WorkOptions? in [original, nil] {
+            let goal = WorkGoal(payload, scope: "grant:original", settings: snapshot)!
+            let data = try JSONEncoder().encode(goal)
+            let saved = try JSONDecoder().decode(WorkGoal.self, from: data)
+            let prior = saved.controlOptions(agent: .codex, current: laterChoice, legacyModel: original.model,
+                                             scopeFor: { "grant:" + $0.model })
+            try check(prior?.model == original.model && saved.threadId == "unchanged",
+                      "new and legacy goals retain the original model across chat changes")
+            try check(saved.controlOptions(agent: .codex, current: laterChoice, legacyModel: original.model,
+                                           scopeFor: { "different:" + $0.model }) == nil, "changed goal permissions rejected")
+        }
         worker.reset()
-        try check(!worker.configurationLocked, "Work reset releases lock")
+        try check(!worker.configurationLocked && worker.composerChoice == nil, "Work reset releases lock and draft choice")
         let events = [
             DreamEvidence(ref: "1", source: "browser", date: time(8), title: "", text: "", mine: true),
             DreamEvidence(ref: "2", source: "claude", date: time(10), title: "", text: "", mine: false),

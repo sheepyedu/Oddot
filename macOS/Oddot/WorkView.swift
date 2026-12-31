@@ -255,11 +255,30 @@ final class WorkSession: ObservableObject {
     @Published var choices: [WorkAgent: WorkOptions] = [:]
     @Published private(set) var configuration: ConversationConfiguration?
     var configurationLocked: Bool { configuration != nil }
-    func bindConfiguration(_ value: ConversationConfiguration?) {
+    // The committed configuration belongs to the running (or last submitted)
+    // turn. Changing the composer never mutates a driver, a peer, or a timer.
+    @Published private(set) var composerChoice: ConversationConfiguration?
+    var composerOptions: WorkOptions {
+        get { composerChoice?.options ?? options }
+        set {
+            guard !usesSettingsModel, !externalModelControl else { return }
+            let next = ConversationConfiguration(agent, newValue)
+            guard next.isValid(remote: remoteServerID != nil) else { return }
+            if configurationLocked {
+                guard permitsModel(newValue.model) else { return }
+                composerChoice = next
+            } else {
+                options = newValue
+            }
+        }
+    }
+    func bindConfiguration(_ value: ConversationConfiguration?, preserving choice: ConversationConfiguration? = nil) {
         let old = agent
         if confirmedClaudeModel != nil { confirmedClaudeModel=nil }
         let next = value?.isValid(remote:remoteServerID != nil) == true ? value : nil
         if configuration != next { configuration = next }
+        let draft = choice?.agent == next?.agent && next != nil ? choice : nil
+        if composerChoice != draft { composerChoice = draft }
         if old != agent {
             installedSkills = []
             account = nil
@@ -409,6 +428,7 @@ final class WorkSession: ObservableObject {
         var deliveries: [WorkDelivery] = []
         var memoryScope: WorkMemoryScope?
         var configuration: ConversationConfiguration?
+        var nextModel: ConversationConfiguration?
     }
     private var contexts: [String] = []
     private var contextGrant:String?
@@ -669,7 +689,7 @@ final class WorkSession: ObservableObject {
         disconnect()
         conversations[sessionKey] = Conversation(
             lines: lines, output: output, context: contexts, grant:contextGrant, address: address, journals: journals,
-            deliveries: deliveries, memoryScope: memoryScope, configuration: configuration)
+            deliveries: deliveries, memoryScope: memoryScope, configuration: configuration, nextModel: composerChoice)
         tty.discard()
         bindConfiguration(nil)
         agent = provider
@@ -690,7 +710,7 @@ final class WorkSession: ObservableObject {
             let restored = existing?.configuration
             bindConfiguration(
                 restored?.agent == provider && restored?.valid == true
-                    ? restored : ConversationConfiguration(provider, options))
+                    ? restored : ConversationConfiguration(provider, options), preserving: existing?.nextModel)
         }
         address = existing?.address ?? UUID()
         error = nil
@@ -796,7 +816,7 @@ final class WorkSession: ObservableObject {
            options.model.isEmpty, let id=value.members.first?.model, id.contains("/"), WorkOptions.valid(id) {
             var selected=options
             selected.model=id
-            bindConfiguration(.init(.dsh,selected))
+            bindConfiguration(.init(.dsh,selected), preserving: composerChoice)
         }
         if let phase { value.finish(phase, result: result) }
         if liveText != state.text {liveText=state.text}
@@ -824,7 +844,7 @@ final class WorkSession: ObservableObject {
 
     @discardableResult
     func submit(
-        _ text: String, english: Bool, attachments: [URL] = [], goal: GoalRequest? = nil, inbound: WorkMemoryScope? = nil, attempt: (run:String,id:String,task:String,sender:String)? = nil, completion: ((Result<UUID, Error>) -> Void)? = nil
+        _ text: String, english: Bool, attachments: [URL] = [], goal: GoalRequest? = nil, turnOptions: WorkOptions? = nil, inbound: WorkMemoryScope? = nil, attempt: (run:String,id:String,task:String,sender:String)? = nil, completion: ((Result<UUID, Error>) -> Void)? = nil
     ) -> Bool {
         guard !active, pendingTransfers == 0, let folder else { return false }
         guard !WorkHistory.shared.isArchived(address) else {
@@ -840,7 +860,8 @@ final class WorkSession: ObservableObject {
                 return false
             }
         }
-        if let issue = imageInputIssue(attachments,english:english) { error = issue; return false }
+        let selection = turnOptions ?? options
+        if let issue = imageInputIssue(attachments, english: english, selection: selection) { error = issue; return false }
         let localAttachments = remoteServerID == nil ? attachments : []
         if remoteServerID != nil {
             do { _ = try Self.validateRemoteAttachments(attachments) }
@@ -862,7 +883,7 @@ final class WorkSession: ObservableObject {
         }
         if let goal {
             guard remoteServerID == nil, (agent == .codex || agent == .dsh), job == nil, peerTurn == nil, inbound == nil, continuation?.target == nil,
-                  attachments.isEmpty, goal.scope == goalScope, goal.prior == nil || goal.prior?.scope == goal.scope
+                  attachments.isEmpty, goal.scope == goalScope(for: selection), goal.prior == nil || goal.prior?.scope == goal.scope
             else {error=english ? "Goal scope changed. Check the workspace and access." : "目标的权限范围已改变，请检查目录和权限。";return false}
         }
         self.completion = completion
@@ -890,7 +911,6 @@ final class WorkSession: ObservableObject {
         let context =
             previous.isEmpty
             ? "" : "Prior conversation for context only:\n" + previous.suffix(compact ? 48000 : 16000) + "\n\nCurrent request:\n"
-        let selection = options
         do { _ = try WorkFiles(localAttachments, agent) } catch {
             self.error = english ? "Check attachment size and access. Draft retained." : "请检查附件大小和读取权限，草稿已保留。"
             return false
@@ -901,7 +921,13 @@ final class WorkSession: ObservableObject {
         let question = WorkLine(origin: job.map(WorkOrigin.init), id: mail?.id ?? UUID(), sentAt: mail?.date ?? Date(), mine: true,
                                 text: showText, peer: mail?.stamp)
         dshDraftID=nil
-        bindConfiguration(ConversationConfiguration(agent, selection))
+        if remoteServerID != nil, agent == .antigravity, remoteCursor.root != nil, remoteCursor.appliedModel == nil {
+            // Restored sessions created before the cursor stored model acknowledgements.
+            remoteCursor.appliedModel = options.model
+        }
+        if goal?.prior == nil {
+            bindConfiguration(ConversationConfiguration(agent, selection), preserving: composerChoice)
+        }
         lines.append(question)
         let key = question.id
         let temp = temporaryFiles.intersection(attachments)
@@ -1026,7 +1052,7 @@ final class WorkSession: ObservableObject {
                         driver.goalRequest = try await hooks?.prepare(goal) ?? goal
                     } else if agent == .codex,job==nil,peerTurn==nil,inbound==nil,continuation==nil,
                               currentGoal==nil || currentGoal?.status=="complete",GoalRequest.requested(showText) {
-                        driver.intentGoalScope=goalScope
+                        driver.intentGoalScope=goalScope(for: selection)
                     }
                     driver.teamEnabled = toolsEnabled
                     driver.memoryPolicy = grant.signature
@@ -1479,9 +1505,10 @@ struct WorkStage: View {
                     Text(visibleName).font(.system(size: 14, weight: .semibold))
                 }
             }.menuStyle(.borderlessButton).tint(.primary).fixedSize().disabled(
-                work.active || work.sending
-            )
-            .help(t("切换客户端，各自保留对话和草稿","Switch clients with separate chats and drafts"))
+                work.configurationLocked || work.active || work.sending
+            ).help(work.configurationLocked
+                ? t("新建会话可更换客户端", "Start a new chat to change clients")
+                : t("切换客户端，各自保留对话和草稿","Switch clients with separate chats and drafts"))
             }
             Button {
                 let child = tabs.add(from: work)
@@ -1581,7 +1608,7 @@ struct WorkStage: View {
                                         .accessibilityHidden(true).allowsHitTesting(false)
                                 }
                             }
-                    }.buttonStyle(.plain).scaleEffect(flow && !current ? 0.93 : 1).disabled(work.active)
+                    }.buttonStyle(.plain).scaleEffect(flow && !current ? 0.93 : 1).disabled(work.active || work.configurationLocked)
                 }
             }
             Text(t("今天要完成什么？", "What shall we build?")).font(.system(size: 27, weight: .semibold)).tracking(-0.45)
@@ -1628,7 +1655,7 @@ struct WorkStage: View {
     }
 
     private func select(_ agent: WorkAgent) {
-        guard agent != work.agent, !work.active, !work.sending else { return }
+        guard !work.configurationLocked, agent != work.agent, !work.active, !work.sending else { return }
         withAnimation(reduced ? nil : .spring(duration: 0.32)) {
             work.update(agent: agent, directory: work.folder, editor: draft)
             work.account = nil
@@ -1719,7 +1746,7 @@ struct WorkStage: View {
                         }
                     }
                     Color.clear.frame(height: 1).id("tail").replyTail(.init(kind:.work,id:work.address))
-                }.padding(.vertical, 12).padding(.horizontal, 4).environment(\.chatMediaRoot,work.folder)
+                }.padding(.vertical, 12).padding(.leading, 4).padding(.trailing, 12).environment(\.chatMediaRoot,work.folder)
                     .environment(\.chatRemoteContext,work.remoteMediaContext)
             }.onScrollPhaseChange { _,phase in
                 paging = phase == .interacting || phase == .decelerating
@@ -1729,7 +1756,10 @@ struct WorkStage: View {
                     proxy: proxy, target: "tail",
                     revision: work.lines.count * 100_000 + work.liveText.utf8.count
                         + (work.latest?.members.count ?? 0), en: app.english,
-                    destination:.init(kind:.work,id:work.address),prepareJump: { id in
+                    destination:.init(kind:.work,id:work.address),
+                    onManualSeek: {
+                        if historyWindow.session != work.address { historyWindow.show(offset, in: work.address) }
+                    }, prepareJump: { id in
                         if let index=work.lines.firstIndex(where:{$0.id == id}),index<offset {
                             historyWindow.show(index-2,in:work.address)
                         }
@@ -2083,7 +2113,7 @@ struct WorkStage: View {
             } else {
                 work.error = t("消息过长或队列已满，草稿已保留。", "Message too long or queue full. Draft retained.")
             }
-        } else if work.submit(prompt, english: app.english, attachments: work.files) {
+        } else if work.submit(prompt, english: app.english, attachments: work.files, turnOptions: work.composerOptions) {
             draft.wrappedValue = ""
         }
         focus = true
@@ -2097,7 +2127,7 @@ struct WorkStage: View {
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 9) {
+                    TranscriptStack(count: work.output.count, spacing: 9) {
                         Text(WorkBridge.resolve(work.agent.command) ?? t("未安装 CLI", "CLI not installed"))
                             .foregroundStyle(Aizuri.secondary)
                         Text(t("输入任务直接执行，/help 查看命令。", "Type a task to run or /help to list commands."))

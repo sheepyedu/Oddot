@@ -74,7 +74,7 @@ struct Conversation: View {
     }
     private var composerPrompt: String {
         if routing { return app.t("描述一项工作，转交后可继续编辑…", "Describe a task to edit in Work…") }
-        if busy && app.chatID == app.pending {
+        if busy {
             return app.t("回车排队，纯文本可在支持时引导当前轮…","Return to queue. Steer with text when available…")
         }
         if app.chosen.count == 1, let row = attached.first {
@@ -87,8 +87,8 @@ struct Conversation: View {
         }
         return app.t("问问奇异点，@ 引用文件，/ 使用命令", "Ask Oddot, @ files, / commands")
     }
-    var busy: Bool { app.pending != nil && !(app.voice.active && app.pending == app.voice.activeChatID) }
-    private var busyHere: Bool { app.pending != nil && app.pending == app.chatID && !app.voice.active }
+    var busy: Bool { app.currentChatBusy && !voiceHere }
+    private var busyHere: Bool { app.currentChatBusy && !app.voice.active }
     private var hasDraft: Bool {
         !app.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !input.files.isEmpty
     }
@@ -113,8 +113,8 @@ struct Conversation: View {
                 VStack(spacing: 0) {
                     history
                     if let chat=app.chatID {
-                        HomeRunBar(planner:app.planner,chat:chat,goal:(app.pending==chat ? app.liveGoal:nil) ?? app.activeChat?.entries.last(where:{$0.goal != nil})?.goal,control:{ action in
-                            if app.pending==chat {
+                        HomeRunBar(planner:app.planner,chat:chat,goal:(app.isChatPending(chat) ? app.liveGoal:nil) ?? app.activeChat?.entries.last(where:{$0.goal != nil})?.goal,control:{ action in
+                            if app.isChatPending(chat) {
                                 if app.guideDriver?.controlGoal(clear:action=="clear") != true {app.flash(app.t("目标状态已变化，请重试。","Goal state changed. Try again."))}
                             } else {
                                 let draft=app.draft
@@ -557,16 +557,15 @@ struct Conversation: View {
                 .accessibilityLabel(app.t("首页问答权限", "Chat access"))
                 .accessibilityValue(scope.title(app.english))
                 .help(scope.detail(app.english))
-                .disabled(busy)
+                .disabled(app.pending != nil)
                 .popover(isPresented: $showScope, arrowEdge: .bottom) {
                     HomeAccessPicker()
                 }
                 if !input.usesSettingsModel {
                     WorkModelMenu(work: input, en: app.english, compact: true)
-                        .disabled(busyHere)
                 }
             }
-            if busy && !routing && app.pending == app.chatID {
+            if busy && !routing {
                 if ready {
                     Button { submit() } label: {
                         Label(app.t("排队","Queue"),systemImage:"text.append")
@@ -644,7 +643,7 @@ struct Conversation: View {
         app.handoff(body)
     }
     func submit() {
-        if !routing, busy, app.pending == app.chatID,
+        if !routing, busy,
             app.draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "/stop"
         {
             app.draft = ""
@@ -659,8 +658,16 @@ struct Conversation: View {
         // A typed turn takes over the same log. Voice has no text queue to drain.
         if voiceVisible { app.voice.stop() }
         if app.handleHomeProviderCommand(app.draft) { return }
-        if busy { app.enqueueHome(mainChat: true); return }
         let raw = app.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if busy {
+            if let (name, _) = ChatCommand.parts(raw), ["model", "speed", "effort"].contains(name),
+               input.presentCommand(name) {
+                app.draft = ""
+            } else {
+                app.enqueueHome(mainChat: true)
+            }
+            return
+        }
         if let (name, rest) = ChatCommand.parts(raw), input.catalog.contains(where: { $0.id == name && !$0.skill }) {
             app.draft = ""
             if input.presentCommand(name) || app.commandNavigation(name, rest) { return }
@@ -777,7 +784,7 @@ private struct HomeTranscript: View {
     var body: some View {
         let entries = app.desk.chats.first { $0.id == chat }?.entries ?? []
         let projects=WorkHistory.shared.chatProjects
-        let waiting = app.pending != nil && app.pending == chat && app.chatID == chat &&
+        let waiting = app.currentChatBusy && app.chatID == chat &&
             app.section == .oddot && app.mode == .chat && !voiceHere
         let showLive = waiting || voiceHere
         let liveFrame = voiceHere ? app.voice.liveChat : (waiting ? app.liveChat : nil)
@@ -787,7 +794,7 @@ private struct HomeTranscript: View {
         let offset = window.homeStart(entries, in: chat, viewport:visibleHeight)
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
+                TranscriptStack(count: entries.count - offset, spacing: 22) {
                     if offset > 0 {
                         TranscriptHistoryBoundary(offset:offset,en:app.english,autoLoad:paging) {
                             window.show(offset-TranscriptWindow.batch,in:chat)
@@ -839,7 +846,7 @@ private struct HomeTranscript: View {
                     }
                     HomeReceiptTail(chat:chat).id("end")
                 }.padding(14).environment(\.chatMediaRoot,app.transcriptFolder)
-            }.scrollIndicators(.hidden)
+            }
                 .onScrollGeometryChange(for: CGSize.self) { g in
                     .init(width:g.contentSize.height, height:g.containerSize.height)
                 } action: { _, sizes in
@@ -858,6 +865,9 @@ private struct HomeTranscript: View {
                         proxy: proxy, target: "end",
                         revision: revision, en: app.english,
                         destination: chat.map(ReplyDestination.home),
+                        onManualSeek: {
+                            if window.session != chat || window.first == nil { window.show(offset, in: chat) }
+                        },
                         prepareJump: { id in
                             if let index = entries.firstIndex(where:{$0.id == id}), index < offset {
                                 window.show(index-2,in:chat)

@@ -93,9 +93,12 @@ struct MobileSyncDelta {
     }
     private var gates = [UUID: [Gate]]()
     private var gateRefresh = Date.distantPast
-    private var lastLive = ""
-    private var lastLiveTools = [String]()
-    private var pending: UUID?
+    private struct LiveCursor {
+        let turn: UUID?
+        var text = ""
+        var tools = [String]()
+    }
+    private var liveCursors: [UUID: LiveCursor] = [:]
     private var started = false
     private var stateDirty = false
     var syncCursor: Int64 { checkpoint.cursor }
@@ -191,9 +194,7 @@ struct MobileSyncDelta {
         sequenceBase.removeAll()
         gates.removeAll()
         gateRefresh = .distantPast
-        lastLive = ""
-        lastLiveTools.removeAll()
-        pending = nil
+        liveCursors.removeAll()
         if started { checkpoint.cursor += 1; stateDirty = true; try? flush() }
         started = false
         app = nil
@@ -473,28 +474,36 @@ struct MobileSyncDelta {
             previousChats = current
             dirty = false
         }
-        let active = app?.pending
-        if pending != active {
-            if let previous = pending {
-                var done: MobileJSON = ["chat_id": previous.uuidString, "failed": app?.failed == previous]
-                done["tools"] = desk.chats.first { $0.id == previous }?.entries.last?.tools
-                emit("chat.done", done)
-            }
-            pending = active
-            lastLive = ""
-            lastLiveTools.removeAll()
+        // Keep deltas keyed by chat and request. Switching the desktop editor
+        // must neither finish another chat nor append its text to this one.
+        let active = app?.pendingChats ?? []
+        for (id, previous) in liveCursors where !active.contains(id) {
+            let last = desk.chats.first { $0.id == id }?.entries.last
+            var done: MobileJSON = ["chat_id": id.uuidString, "failed": last?.failure != nil]
+            done["turn_id"] = previous.turn?.uuidString
+            done["tools"] = last?.tools ?? previous.tools
+            emit("chat.done", done)
+            liveCursors[id] = nil
         }
-        if let active, let frame = app?.liveChat {
-            let text = frame.text, tools = frame.activity.completedTools
-            if text != lastLive || tools != lastLiveTools {
-                let append = text.hasPrefix(lastLive)
-                let fragment = append ? String(text.dropFirst(lastLive.count)) : text
-                var packet: MobileJSON = ["chat_id": active.uuidString, "text": fragment, "reset": !append, "tools": tools]
-                packet["turn_id"] = chatTurn(active)?.uuidString
-                emit("chat.delta", packet)
-                lastLive = text
-                lastLiveTools = tools
+        for id in active {
+            // Older mobile clients clear the current turn on *any* chat.done.
+            // A queued turn can already have replaced the previous one here.
+            let turn = chatTurn(id)
+            var cursor = liveCursors[id] ?? LiveCursor(turn: turn)
+            if cursor.turn != turn { cursor = LiveCursor(turn: turn) }
+            if let frame = app?.frame(for: id) {
+                let text = frame.text, tools = frame.activity.completedTools
+                if text != cursor.text || tools != cursor.tools {
+                    let append = !cursor.text.isEmpty && text.hasPrefix(cursor.text)
+                    let fragment = append ? String(text.dropFirst(cursor.text.count)) : text
+                    var packet: MobileJSON = ["chat_id": id.uuidString, "text": fragment, "reset": !append, "tools": tools]
+                    packet["turn_id"] = cursor.turn?.uuidString
+                    emit("chat.delta", packet)
+                    cursor.text = text
+                    cursor.tools = tools
+                }
             }
+            liveCursors[id] = cursor
         }
         let sessions = workList()
         var hashes = [String: String]()
@@ -928,7 +937,7 @@ struct MobileSyncDelta {
 
     private func chatTurn(_ id: UUID) -> UUID? {
         if let test { return test.chatTurns[id] }
-        return app?.pending == id ? app?.currentRequest : nil
+        return app?.homeRequest(for: id)
     }
 
     private func chatRow(_ chat: ChatLog) -> MobileJSON {
@@ -1013,7 +1022,7 @@ struct MobileSyncDelta {
             row["has_more"] = before - 1 > packets.count
             return row
         case "chat.stop":
-            if let app { app.cancel() }
+            if let app { app.cancel(chat: id) }
             else {
                 test?.chatTurns[id] = nil
                 emit("chat.done", ["chat_id": id.uuidString, "stopped": true])
@@ -1034,7 +1043,7 @@ struct MobileSyncDelta {
                 return !full || (self.leases[device.id + "/" + sid] ?? .distantPast) > Date()
             }
             var result = await guidance { receipt in
-                if let app { return app.guideCurrentTurn(message, validate: valid, receipt: receipt) }
+                if let app { return app.guideCurrentTurn(message, chatID: id, validate: valid, receipt: receipt) }
                 if let guide = test?.guide { return guide(message, receipt) }
                 receipt(true)
                 return true
@@ -1072,7 +1081,7 @@ struct MobileSyncDelta {
                   ids.allSatisfy({ id in records.contains { $0.id == id && !$0.isFrozen && !$0.isPrivate } })
             else { throw MobileError.unauthorized }
             if let app {
-                guard app.pending == nil, !app.voice.active, !app.storageProblem,
+                guard !app.isChatPending(id), !app.voice.active, !app.storageProblem,
                       app.chatInput.pendingTransfers == 0, selected || app.effectiveHomeAccess.rawValue == scope
                 else { throw MobileError.busy }
                 // Do not discard local files, memories, draft text or sidebar selection.
@@ -1086,7 +1095,7 @@ struct MobileSyncDelta {
                 app.chatInput.address = id
                 (app.draft, app.chosen, app.chatInput.files) = (message, ids, [])
                 app.send(records: records.filter { !$0.isPrivate }, singleAction: selected)
-                guard app.pending == id else { throw MobileError.unavailable }
+                guard app.homeRequest(for: id) != nil else { throw MobileError.unavailable }
             } else if let test {
                 log.entries.append(Entry(user: true, text: message, scope: scope))
                 test.desk.chats.removeAll { $0.id == id }

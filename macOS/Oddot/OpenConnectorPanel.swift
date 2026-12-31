@@ -1672,8 +1672,14 @@ struct OpenConnectorPanel: View {
                 try await current.sync(root: current.root, scope: scope, configValues: values,
                                        newSecrets: secrets, testOnly: true)
             }.value
-            statusMessage = t("测试成功，共 \(result.count) 条记录或工具。未保存更改。",
-                              "Test succeeded with \(result.count) records or tools. Changes were not saved.")
+            switch current.manifest.runtime.type {
+            case .stdioMCP, .remoteMCP:
+                statusMessage = t("已发现 \(result.count) 个工具，未调用工具或验证数据读取。未保存更改。",
+                                  "Discovered \(result.count) tools. Data access was not tested. No changes saved.")
+            case .syncCommand, .declarative:
+                statusMessage = t("测试成功，共 \(result.count) 条记录。未保存更改。",
+                                  "Test succeeded with \(result.count) records. Changes were not saved.")
+            }
         } catch let problem as OpenConnector.Problem {
             statusMessage = problem.message(app.english)
         } catch {

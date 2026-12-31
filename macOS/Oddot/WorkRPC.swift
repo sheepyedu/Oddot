@@ -72,7 +72,7 @@ final class WorkRPC: @unchecked Sendable {
             current.status="cleared"
             journal.goal=current
         } else {
-            guard let payload,let next=WorkGoal(payload,scope:goalScope),next.threadId==journal.root else {end(.failed);return}
+            guard let payload,let next=WorkGoal(payload,scope:goalScope,settings:options),next.threadId==journal.root else {end(.failed);return}
             journal.goal=next
         }
         finishGoalIfIdle()
@@ -365,15 +365,23 @@ final class WorkRPC: @unchecked Sendable {
     private var replaying = false
     var remoteFinished: Bool { lock.withLock { closed } }
     func nextPacket() -> Obj? { lock.withLock { outbound.isEmpty ? nil : outbound.removeFirst() } }
-    func remoteOpen(replay:Bool, continuation:String? = nil) {
+    func remoteOpen(replay:Bool, continuation:String? = nil, previousModel: String? = nil) {
         lock.withLock {
             isRemote = true; replaying = replay
             if let continuation, agent == .codex {
                 journal.identify(continuation); ready = true
                 startCodexTurn(4,root:continuation,input:[["type":"text","text":prompt]])
             } else if let continuation, agent.usesACP {
-                acpSession = continuation; activePrompt = true; journal.identify(continuation)
-                request(6,"session/prompt",["sessionId":continuation,"prompt":[["type":"text","text":prompt]]])
+                acpSession = continuation
+                journal.identify(continuation)
+                if !replay, let previousModel, options.model != previousModel, !options.model.isEmpty {
+                    // A reused ACP process retains the previous model. Wait for
+                    // the same acknowledgement as on a newly created session.
+                    request(4, "session/set_model", ["sessionId": continuation, "modelId": options.model])
+                } else {
+                    activePrompt = true
+                    request(6,"session/prompt",["sessionId":continuation,"prompt":[["type":"text","text":prompt]]])
+                }
             } else if agent == .claude {
                 write(["type":"user","message":["role":"user","content":prompt]])
             } else if agent.usesACP {
@@ -1392,7 +1400,7 @@ final class WorkRPC: @unchecked Sendable {
     private func setDSHGoal(_ goal:GoalRequest,_ state:String) {
         let elapsed = max(0,Int(Date().timeIntervalSince(dshGoalStarted))) + (goal.prior?.seconds ?? 0)
         journal.goal = WorkGoal(["threadId":acpSession,"objective":goal.prior?.objective ?? goal.objective,
-                                 "status":state,"timeUsedSeconds":elapsed],scope:goal.scope)
+                                 "status":state,"timeUsedSeconds":elapsed],scope:goal.scope,settings:options)
         updates += 1
     }
     private func continueDSH(_ next:String) {

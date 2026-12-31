@@ -271,6 +271,13 @@ private struct TranscriptEdit {
     private let pasteboard: NSPasteboard
     private(set) var isApplyingProgrammaticSelection = false
     fileprivate let reachedTop = PassthroughSubject<Void, Never>()
+    // Menu validation runs repeatedly on the main thread, including during
+    // drag. Do not parse offscreen Markdown or construct clipboard payloads.
+    var hasSelection: Bool {
+        guard let anchor, let focus else { return false }
+        return entireDocument || anchor.key != focus.key || anchor.offset != focus.offset
+    }
+
     var isAutoScrolling: Bool { timer?.isValid == true }
 
     init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
@@ -355,15 +362,18 @@ private struct TranscriptEdit {
         return !logical || ranks[view.segment.turn] != nil
     }
 
-    private func rows(visibleOnly: Bool) -> [Row] {
-        members.allObjects.compactMap { view -> Row? in
+    private func rows(visibleOnly: Bool, ordered: Bool = true) -> [Row] {
+        let candidates = members.allObjects.compactMap { view -> Row? in
             guard sameDocument(view) else { return nil }
             // visibleRect intersects every ancestor clip, including the
             // horizontal viewport of a long source line or a wide table.
             let frame = visibleOnly ? view.clippedFrame : view.convert(view.bounds, to: nil)
             guard !frame.isEmpty else { return nil }
             return Row(view: view, frame: frame)
-        }.sorted {
+        }
+        // Hit testing only needs a nearest candidate, not sorted geometry.
+        if !ordered { return candidates }
+        return candidates.sorted {
             if $0.frame.maxY != $1.frame.maxY { return $0.frame.maxY > $1.frame.maxY }
             return $0.frame.minX < $1.frame.minX
         }
@@ -500,7 +510,9 @@ private struct TranscriptEdit {
                 return event
             }
             if event.type == .leftMouseDragged {
-                if self.pointer != nil && event.window === self.window { self.drag(to: event.locationInWindow) }
+                if self.pointer != nil && event.window === self.window {
+                    self.drag(to: event.locationInWindow)
+                }
                 return event
             }
             if event.type == .rightMouseDown || !event.modifierFlags.intersection([.control, .shift]).isEmpty,
@@ -526,8 +538,11 @@ private struct TranscriptEdit {
 
     func extend(to view: TranscriptTextView, at position: Int) {
         guard sameDocument(view), rank(view.segment).0 >= 0 else { return }
+        let offset = min(max(0, position), view.visibleLength)
+        // A local event monitor and the responder can see the very same drag.
+        guard entireDocument || focus?.key != view.segment || focus?.offset != offset else { return }
         entireDocument = false
-        focus = Point(key: view.segment, offset: min(max(0, position), view.visibleLength))
+        focus = Point(key: view.segment, offset: offset)
         detached = detached.filter { $0.key == anchor?.key || $0.key == focus?.key }
         synchronize()
     }
@@ -543,7 +558,10 @@ private struct TranscriptEdit {
             (max(0, frame.minY - point.y, point.y - frame.maxY),
              max(0, frame.minX - point.x, point.x - frame.maxX))
         }
-        guard let row = rows(visibleOnly: true).min(by: { distance($0.frame) < distance($1.frame) }) else { return }
+        guard let row = rows(visibleOnly: true, ordered: false).min(by: {
+            let lhs = distance($0.frame), rhs = distance($1.frame)
+            return lhs == rhs ? rank($0.view.segment) < rank($1.view.segment) : lhs < rhs
+        }) else { return }
         extend(to: row.view, at: row.view.insertion(at: point))
     }
 
@@ -924,7 +942,7 @@ private extension NSAttributedString.Key {
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(copy(_:)), window?.firstResponder === self,
-           selectedRange().length == 0, let scope { return !scope.selectedText.isEmpty }
+           selectedRange().length == 0, let scope { return scope.hasSelection }
         return super.validateUserInterfaceItem(item)
     }
 

@@ -222,6 +222,11 @@ struct AssistantChannel: Sendable {
                     } else if name == "file_search" {
                         result = try await Task.detached(priority: .utility) { try AssistantFiles.search(args) }.value
                     } else {
+                        // The tool request belongs to this channel's question even
+                        // when another Home chat owns the visible composer.
+                        if name == "todo_update", let question, app.desk.ambiguousTodoEdit(in: question) {
+                            throw AssistantEdits.Failure.invalid
+                        }
                         result = try Self.execute(name, args: args, app: app, memories: memories, references: references)
                     }
                 } catch let e as MemoryTools.Issue { result = ["error": e.rawValue] } catch {

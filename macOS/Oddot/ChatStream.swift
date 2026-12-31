@@ -64,6 +64,27 @@ final class ChatStream: @unchecked Sendable {
     private var openedTools = [String: String]()
     private var pendingClaude = ""
     private var progress: (@Sendable (HomeTool) -> Void)?
+    // A tool observer may read the accumulated frame or start new work.
+    // Never call it while ingesting a packet under the non-recursive lock.
+    private var notifications: [HomeTool] = []
+    private func ingest(_ body: () -> Void) {
+        let (report, events) = lock.withLock {
+            body()
+            let pending = notifications
+            notifications = []
+            return (progress, pending)
+        }
+        if let report { for tool in events { report(tool) } }
+    }
+
+    private func previewFrame() -> ChatFrame? {
+        // Stream ticks are disposable. The UI should not wait on parsing a
+        // large tool result. The next tick always sees the latest revision.
+        guard lock.try() else { return nil }
+        defer { lock.unlock() }
+        return frame
+    }
+
     var snapshot: ChatFrame { lock.withLock { frame } }
     func isCommentary(_ id: String) -> Bool { lock.withLock { comments.contains(id) } }
 
@@ -96,12 +117,13 @@ final class ChatStream: @unchecked Sendable {
         Task { @MainActor in
             var seen = -1, priorVersion = -1
             while !Task.isCancelled {
-                let next = snapshot
-                let revision = additionalVersion()
-                if next.version != seen || revision != priorVersion {
-                    priorVersion = revision
-                    seen = next.version
-                    update(next)
+                if let next = previewFrame() {
+                    let revision = additionalVersion()
+                    if next.version != seen || revision != priorVersion {
+                        priorVersion = revision
+                        seen = next.version
+                        update(next)
+                    }
                 }
                 try? await Task.sleep(for: .milliseconds(80))
             }
@@ -152,7 +174,7 @@ final class ChatStream: @unchecked Sendable {
         let previous=openedTools[id]
         let actual = previous == "tool" && !raw.isEmpty ? label : previous ?? label
         openedTools[id] = actual
-        if state == .running, let value = HomeTool(rawValue: actual) { progress?(value) }
+        if state == .running, let value = HomeTool(rawValue: actual) { notifications.append(value) }
         record(key, .tool, actual, state == .done && ToolPresentation.toolFailed(payload) ? .failed : state)
         let kind=payload["kind"] as? String ?? payload["type"] as? String ?? actual
         if let detail=ToolPresentation.details(payload,kind:kind=="tool_result" ? actual : kind,tool:actual),
@@ -168,7 +190,7 @@ final class ChatStream: @unchecked Sendable {
         }
     }
     func codex(_ method: String, _ p: Obj) {
-        lock.withLock {
+        ingest {
             if method == "turn/started" { frame.version += 1 }
             if method == "error", p["willRetry"] as? Bool == true {
                 let cause = p["error"] as? Obj
@@ -266,7 +288,7 @@ final class ChatStream: @unchecked Sendable {
         }
     }
     func claude(_ obj: Obj) {
-        lock.withLock {
+        ingest {
             guard obj["parent_tool_use_id"] as? String == nil, obj["subagent_id"] as? String == nil,
                 obj["agent_id"] as? String == nil
             else { return }
@@ -337,7 +359,7 @@ final class ChatStream: @unchecked Sendable {
         }
     }
     func acp(_ event: Obj) {
-        lock.withLock {
+        ingest {
             switch event["sessionUpdate"] as? String {
             case "agent_message_chunk":
                 if let content = event["content"] as? Obj, let text = content["text"] as? String {

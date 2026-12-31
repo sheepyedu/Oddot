@@ -970,6 +970,8 @@ enum WorkChildIsolation {
 struct RemoteTurnCursor: Codable, Sendable {
     var sequence = 0
     var turnStart = 0
+    // A rejected model switch must not change what we believe the ACP process is using.
+    var appliedModel: String?
     var root: String?
     var policy: String?
     var bootstrap: String?
@@ -1472,7 +1474,13 @@ private struct RemoteHistoryDecoder {
                       let complete = full["event"] as? WorkBridge.Dict else { throw WorkIssue.failed }
                 driver.accept(complete)
             }
-        } else { driver.accept(event) }
+        } else {
+            driver.accept(event)
+            if driver.agent == .antigravity, event["id"] as? Int == 4,
+               event["error"] == nil, event["result"] is WorkBridge.Dict {
+                remoteCursor.appliedModel = driver.options.model
+            }
+        }
         remoteCursor.sequence = seq
     }
 
@@ -1586,6 +1594,7 @@ private struct RemoteHistoryDecoder {
             remoteOperation = nil
             if remoteSessionID != nil { remoteCursor.root = rpc.snapshot.root }
             let reply = try rpc.result()
+            if provider == .antigravity { remoteCursor.appliedModel = selection.model }
             reflect(rpc,key,phase:.done,result:reply)
             return reply
         }
@@ -1682,7 +1691,7 @@ private struct RemoteHistoryDecoder {
                     rpc.inputHooks = hooks
                     rpc.teamEnabled = false
                     rpc.displayTask = lines.last?.text ?? ""
-                    rpc.remoteOpen(replay:resume,continuation:remoteCursor.root)
+                    rpc.remoteOpen(replay:resume,continuation:remoteCursor.root,previousModel:remoteCursor.appliedModel)
                     live = rpc
                     driver = rpc
                 }

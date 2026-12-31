@@ -691,6 +691,66 @@ import SwiftUI
         print("PASS rich/file alt text, math source, table TSV and empty cells, native and logical selection")
     }
 
+    private struct MixedHistory: View {
+        let values: [String]
+        var body: some View {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    TranscriptStack(count: values.count, spacing: 20) {
+                        ForEach(values.indices, id: \.self) { n in
+                            SelectablePlainTextView(text: values[n], english: false, size: 14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .environment(\.transcriptTurn, .console(n))
+                        }
+                        Color.clear.frame(height: 1).id("tail")
+                    }.padding(.horizontal, 12)
+                }.modifier(WorkScrollFollow(proxy: proxy, target: "tail", revision: values.count, en: true))
+            }.transcriptSelection(values.indices.map { TranscriptTurn(.console($0), values[$0], .plain) })
+        }
+    }
+
+    private static func mixedHeights(_ window: NSWindow) async throws {
+        let values = (0..<24).map { i in
+            String(repeating: "第\\(i)行 mixed height 🍀\\n", count: i < 12 ? 1 : 9) + "end"
+        }
+        let root = try await host(MixedHistory(values: values), in: window, width: 550, height: 396)
+        guard let scroll = views(in: root).first?.transcriptScroll else {
+            throw CocoaError(.coderValueNotFound)
+        }
+        let clip = scroll.contentView
+        let total = scroll.documentView!.frame.height
+        let extent = total - clip.bounds.height
+        precondition(!scroll.hasVerticalScroller && extent > 0 && abs(clip.bounds.minY - extent) < 2)
+        for fraction in [0.0, 0.1, 0.25, 0.5, 0.75, 1.0] {
+            let offset = extent * fraction
+            clip.scroll(to: .init(x: 0, y: offset))
+            scroll.reflectScrolledClipView(clip)
+            try await Task.sleep(for: .milliseconds(110))
+            precondition(abs(clip.bounds.minY - offset) < 2 && abs(scroll.documentView!.frame.height - total) < 2)
+        }
+        print("PASS mixed paragraph heights, direct clip scrolling and single scroll indicator")
+    }
+
+    private static func reentrantProgress() async throws {
+        let stream = ChatStream()
+        let done = DispatchSemaphore(value: 0)
+        stream.observe { [weak stream] tool in
+            guard tool == .catalog, let stream, stream.snapshot.version > 0 else { return }
+            done.signal()
+        }
+        DispatchQueue.global().async {
+            stream.acp(["sessionUpdate": "tool_call", "toolCallId": "fixture",
+                        "title": "memory_catalog", "status": "running"])
+        }
+        let completed = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: done.wait(timeout: .now() + 2) == .success)
+            }
+        }
+        if !completed { throw CocoaError(.coderInvalidValue) }
+        print("PASS a progress observer can read a coherent frame without locking up")
+    }
+
     static func main() async throws {
         NSApplication.shared.setActivationPolicy(.accessory)
         let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 480, height: 700),
@@ -698,6 +758,8 @@ import SwiftUI
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         defer { window.close() }
+        try await reentrantProgress()
+        try await mixedHeights(window)
         try await markdown(window)
         try await turns(window)
         try await links(window)

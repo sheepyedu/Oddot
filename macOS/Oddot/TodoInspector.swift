@@ -2,7 +2,7 @@ import SwiftUI
 
 extension TodoInspection {
     @MainActor func allowsChat(_ app: OddotStore) -> Bool {
-        guard app.pending == nil, app.chatInput.pendingTransfers == 0 else { return false }
+        guard app.chatInput.pendingTransfers == 0 else { return false }
         if item.privateTaskID != nil { return app.effectiveHomeAccess == .full }
         return !locked
     }
@@ -15,7 +15,7 @@ extension TodoInspection {
             return app.t("任务关联不可用，无法附加。", "This task link is unavailable.")
         }
         if !allowsChat(app) {
-            return app.t("请等待当前请求或附件传输完成。", "Wait for the current request or attachment transfer to finish.")
+            return app.t("请等待附件传输完成。", "Wait for the attachment transfer to finish.")
         }
         return app.t("附加到主聊天草稿，不会自动发送。", "Attach to the main chat draft without sending.")
     }

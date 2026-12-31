@@ -58,14 +58,15 @@ struct OlderMessages: View {
     }
 }
 
-/// Short, bounded tails lay out eagerly so a newly inserted split pane has
-/// measured content immediately. Earlier history remains virtualized.
+/// Measure loaded messages (including multiline Markdown groups) together.
+/// A nested lazy stack estimates unseen rows from the currently visible ones,
+/// changing the scroll range under the pointer. Keep very long logs virtualized.
 struct TranscriptStack<Content:View>:View {
     let count:Int
     let spacing:CGFloat
     @ViewBuilder var content:()->Content
     var body:some View {
-        if count<=TranscriptWindow.batch {VStack(alignment:.leading,spacing:spacing,content:content)}
+        if count <= TranscriptWindow.batch * 4 {VStack(alignment:.leading,spacing:spacing,content:content)}
         else { LazyVStack(alignment:.leading,spacing:spacing,content:content) }
     }
 }

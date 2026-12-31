@@ -564,12 +564,12 @@ private final class VoicePipe: @unchecked Sendable {
         app.chatChanging.sink { [weak self] value in
             if value != self?.activeChatID { self?.stop() }
         }.store(in: &guards)
-        app.$pending.dropFirst().sink { [weak self] pending in
+        app.$voicePending.dropFirst().sink { [weak self] pending in
             guard let self, active || finishingInChat else { return }
             if let pending, let id = activeChatID, pending == id, pending != turnChatID { stop() }
             if pending == nil, appOwnedPending, stream != nil {
                 Task { @MainActor [weak self] in
-                    if let self, self.store?.pending == nil, self.appOwnedPending, self.stream != nil { self.cancel() }
+                    if let self, self.store?.voicePending == nil, self.appOwnedPending, self.stream != nil { self.cancel() }
                 }
             }
         }.store(in: &guards)
@@ -944,8 +944,8 @@ private final class VoicePipe: @unchecked Sendable {
         phase = activeEngine == .codex && !drained ? .speaking : .thinking
         liveChat = next.snapshot
         turnChatID = id
-        if app.pending == nil {
-            app.pending = id
+        if app.voicePending == nil, app.homeRequest(for: id) == nil {
+            app.voicePending = id
             appOwnedPending = true
         } else {
             appOwnedPending = false
@@ -1537,7 +1537,7 @@ private final class VoicePipe: @unchecked Sendable {
         liveUserTranscript = ""
         liveAssistantText = ""
         turnChatID = nil
-        if current != nil, appOwnedPending, let app = store, app.pending == activeChatID { app.pending = nil }
+        if current != nil, appOwnedPending, let app = store, app.voicePending == activeChatID { app.voicePending = nil }
         appOwnedPending = false
         if finishingInChat {
             let id = activeChatID

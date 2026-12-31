@@ -288,7 +288,6 @@ enum AssistantEdits {
             guard memories.matchesSavedLibrary() else { throw Failure.stale }
             guard !hidden.contains(id) else { throw Failure.protected }
         }
-        if !dreaming && name == "todo_update", app.ambiguousHomeTodoEdit { throw Failure.invalid }
         // Memory chat's routine-cleanup grant is narrower than a Dreaming pass
         // or a user's explicit one-turn edit. Validate both sides of a merge.
         if cleanup && !dreaming && name.hasPrefix("memory_") {
