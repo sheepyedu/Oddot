@@ -70,6 +70,23 @@ struct DreamInputs {
     private var seen = Set<String>()
     private var meetingCopies = Set<String>()
 
+    // Explicitly supplied legacy snapshots may predate timing-v1. Any
+    // persisted opt-out or unreadable policy supersedes the launch selection.
+    private mutating func checkedSources(_ selected: Set<String>) -> Set<String> {
+        let rules = try? ConnectorTiming.load(root)
+        return selected.filter { id in
+            if ConnectorCapabilities.cache(for: id) == .none { return true }
+            guard let rules, rules[id]?.enabled != false,
+                  id != "orca" || rules[id] == nil || rules[id]?.orcaLink == true,
+                  !RecordingSync.isRecordingSource(id) ||
+                    !FileManager.default.fileExists(atPath: root.appendingPathComponent(id + "/disabled").path) else {
+                batch.unavailable.append(id)
+                return false
+            }
+            return true
+        }
+    }
+
     static func read(root: URL, sources: Set<String>, start: Date, end: Date, project: URL? = nil,
                      importHistory: DreamHistory? = nil, changedWeChatTables: Set<String>? = nil,
                      referencesOnly: Bool = false, lookupOnly: Set<String> = []) throws
@@ -93,6 +110,7 @@ struct DreamInputs {
             } catch { input.batch.unavailable.append("oddot") }
         }
         // Resolve Orca aliases only against native records actually admitted in this window.
+        let sources = input.checkedSources(sources)
         let mirrors = ["zoom", "tencent-meeting", "orca"]
         let ordered =
             sources.subtracting(["oddot", "notes", "todos"] + mirrors).sorted()
@@ -117,7 +135,7 @@ struct DreamInputs {
                         input.batch.rows.removeSubrange(first...)
                         throw error
                     }
-                } else if id == "just-press-record" || id == "oddot-pulse",
+                } else if RecordingSync.isRecordingSource(id),
                     !fm.fileExists(atPath: root.appendingPathComponent(id + "/events.sqlite3").path),
                     !fm.fileExists(atPath: root.appendingPathComponent(id + "/status.json").path),
                     !fm.fileExists(atPath: root.appendingPathComponent(id + "/paused").path),
@@ -206,14 +224,22 @@ struct DreamInputs {
                           sessionRoot: sessionRoot).rows.filter { refs.contains($0.ref) }
     }
 
-    static func recordingSignature(root: URL) -> String? {
-        let sources = ["just-press-record", "oddot-pulse"]
-        let sigs = sources.compactMap { singleRecordingSignature(root: root, source: $0) }
-        guard !sigs.isEmpty else { return nil }
-        return sigs.count == 1 && FileManager.default.fileExists(atPath: root.appendingPathComponent("just-press-record/events.sqlite3").path)
-            && !FileManager.default.fileExists(atPath: root.appendingPathComponent("oddot-pulse/events.sqlite3").path)
-            ? sigs[0]
-            : sigs.joined(separator: "|")
+    static func recordingSignature(root: URL, sources: Set<String>, replay: Bool = false)
+        -> (revision: String?, available: Set<String>)
+    {
+        var input = Self(root: root, start: .distantPast, end: .distantFuture)
+        let selected = input.checkedSources(sources.intersection(RecordingSync.allIDs))
+        var stamps = [String: String]()
+        for id in selected {
+            guard let signature = singleRecordingSignature(root: root, source: id) else { continue }
+            stamps[id] = replay ? signature.split(separator: ".").prefix(2).joined(separator: ".") : signature
+        }
+        let available = Set(stamps.keys)
+        guard !available.isEmpty else { return (nil, []) }
+        // Preserve the old JPR and ordered two-database fingerprints. A Pulse
+        // snapshot by itself must not collide with an identical JPR snapshot.
+        let prefix = available == [RecordingSync.pulseID] ? RecordingSync.pulseID + ":" : ""
+        return (prefix + available.sorted().compactMap { stamps[$0] }.joined(separator: "|"), available)
     }
 
     private static func singleRecordingSignature(root: URL, source: String) -> String? {
@@ -255,14 +281,15 @@ struct DreamInputs {
         }
     }
 
-    static func earlierRecordings(root:URL,before cutoff:Date)throws->[DreamEvidence] {
-        var input=Self(root:root,start:.distantPast,end:cutoff)
-        for source in ["just-press-record", "oddot-pulse"] {
-            if FileManager.default.fileExists(atPath: root.appendingPathComponent(source + "/events.sqlite3").path) {
-                try input.database(source, allowed: [source])
-            }
+    static func earlierRecordings(root: URL, sources: Set<String>, before cutoff: Date) throws -> [DreamEvidence] {
+        var input = Self(root: root, start: .distantPast, end: cutoff)
+        let allowed = input.checkedSources(sources.intersection(RecordingSync.allIDs))
+        guard allowed == sources else { throw MemoryTools.Issue.unavailable }
+        for source in allowed.sorted() {
+            try Task.checkCancellation()
+            try input.database(source, allowed: allowed)
         }
-        return input.batch.rows.sorted{$0.date==$1.date ? $0.ref<$1.ref:$0.date<$1.date}
+        return input.batch.rows.sorted { $0.date == $1.date ? $0.ref < $1.ref : $0.date < $1.date }
     }
 
     static func reference(_ source: String, _ key: String) -> String {
@@ -422,40 +449,7 @@ struct DreamInputs {
     }
 
     private mutating func database(_ source: String, allowed: Set<String>) throws {
-        if source == "feishu-workspace" {
-            guard let workspace = ExtraSource.info(source), workspace.installed(root),
-                  workspace.receipt(root) != nil,
-                  let timingRules = try? ConnectorTiming.load(root),
-                  timingRules[source]?.enabled != false
-            else { throw MemoryTools.Issue.unavailable }
-        }
-        if let slug = OpenConnector.slug(fromRuntimeID: source) {
-            let openBase = OpenConnector.baseFolder(root: root)
-            let openDir = OpenConnector.folder(root: root, slug: slug)
-            guard (try? openBase.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
-                  (try? openDir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
-                  let connector = OpenConnector.load(slug: slug, root: root),
-                  connector.receipt != nil,
-                  let timingRules = try? ConnectorTiming.load(root),
-                  timingRules[source]?.enabled != false
-            else { throw MemoryTools.Issue.unavailable }
-        }
-        if source == "wecom", FileManager.default.fileExists(atPath: root.appendingPathComponent("wecom/failure").path) {
-            throw MemoryTools.Issue.unavailable
-        }
-        guard ConnectorAccount(source)?.readable(root) != false,
-              let projection = MemoryTools.projection(source, scopeStart: 3, allowed: allowed) else {
-            throw MemoryTools.Issue.unavailable
-        }
-        let folder: String
-        if let slug = OpenConnector.slug(fromRuntimeID: source) {
-            folder = "open-connectors/\(slug)"
-        } else if projection.file == "local_agents/refs" {
-            folder = "local_agents"
-        } else {
-            folder = ConnectorAccount.folder(source)
-        }
-        guard !FileManager.default.fileExists(atPath: root.appendingPathComponent(folder + "/paused").path) else {
+        guard let projection = MemoryTools.readableProjection(source, root: root, scopeStart: 3, allowed: allowed) else {
             throw MemoryTools.Issue.unavailable
         }
         // Fetch a slightly wider range in SQLite, then compare Date values exactly in append().
@@ -847,6 +841,7 @@ extension DreamInputs {
         input.importHistory = importHistory
         input.referencesOnly = referencesOnly
         if refs?.isEmpty == true { return input.batch }
+        let sources = input.checkedSources(sources.intersection(["codex", "claude", "orca", DreamRemoteCodexInputs.source]))
         for source in ["codex", "claude", "orca"] where sources.contains(source) {
             try Task.checkCancellation()
             do {

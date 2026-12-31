@@ -111,7 +111,10 @@ extension MemoryTools {
             guard let base = projection(slot.provider, scopeStart: scopeStart, allowed: allowed) else { return nil }
             return (slot.relative + "/" + base.file, base.sql)
         }
-        if ExtraSource.ids.contains(source) {
+        switch ConnectorCapabilities.cache(for: source) {
+        case .none, .wechat: return nil
+        case .managed: break
+        case .extra:
             if source == "feishu-workspace" {
                 return (source+"/snapshot", """
                     SELECT id,ts,mine,title,body FROM events
@@ -119,8 +122,7 @@ extension MemoryTools {
                     """)
             }
             return (source+"/snapshot","SELECT id,ts,mine,title,body FROM events")
-        }
-        if let slug = OpenConnector.slug(fromRuntimeID: source) {
+        case .open(let slug):
             return ("open-connectors/\(slug)/snapshot", "SELECT id,ts,mine,title,body FROM events")
         }
         switch source {
@@ -236,6 +238,34 @@ extension MemoryTools {
         return [scope.account, String(decoding: try JSONEncoder().encode(scope.kinds), as: UTF8.self)]
     }
 
+    // Search and Dreaming must both re-check the live account, open package
+    // and pause marker before opening a projection. SQL selection stays fixed.
+    static func readableProjection(_ source: String, root: URL, scopeStart: Int = 6, allowed: Set<String> = [],
+                                   launchBindings: [String: String]? = nil)
+        -> (file: String, sql: String)?
+    {
+        let fm = FileManager.default
+        if source == "wecom", fm.fileExists(atPath: root.appendingPathComponent("wecom/failure").path) { return nil }
+        guard ConnectorAccount(source)?.readable(root) != false,
+              let projection = projection(source, scopeStart: scopeStart, allowed: allowed),
+              let current = WorkSourceScope.bindingStamp(source, root: root),
+              launchBindings == nil || launchBindings?[source] == current else { return nil }
+        if let feed = ExtraSource.info(source), !feed.installed(root) || feed.receipt(root) == nil { return nil }
+        let folder: URL
+        if let slug = OpenConnector.slug(fromRuntimeID: source) {
+            let base = OpenConnector.baseFolder(root: root)
+            folder = OpenConnector.folder(root: root, slug: slug)
+            guard (try? base.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+                  (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+                  OpenConnector.load(slug: slug, root: root)?.receipt != nil else { return nil }
+        } else {
+            let path = projection.file == "local_agents/refs" ? "local_agents" : ConnectorAccount.folder(source)
+            folder = root.appendingPathComponent(path)
+        }
+        if RecordingSync.isRecordingSource(source), fm.fileExists(atPath: folder.appendingPathComponent("disabled").path) { return nil }
+        return fm.fileExists(atPath: folder.appendingPathComponent("paused").path) ? nil : projection
+    }
+
     var allowedDatabases: Set<String> {
         #if ODDOT_MEMORY_TEST
             let disabled = Set<String>()
@@ -243,47 +273,20 @@ extension MemoryTools {
             let disabled = Set(UserDefaults.standard.stringArray(forKey: "oddot.connector.disabled.v1") ?? [])
         #endif
         let main = canReadPrivateTasks
-        guard !mainChat || main else { return [] }
+        guard !memoryOnly, !mainChat || main else { return [] }
         let current = main ? synced.allowed(sources, root:root) : sources
         lazy var rules = try? ConnectorTiming.load(root)
         return current.subtracting(disabled).filter { source in
-            if main && (rules == nil || rules?[source]?.enabled == false) { return false }
-            if source == "wecom", FileManager.default.fileExists(atPath: root.appendingPathComponent("wecom/failure").path) {
-                return false
-            }
-            if ExtraSource.ids.contains(source) {
-                guard includePrivate, !memoryOnly, let feed = ExtraSource.info(source), feed.installed(root),
-                    feed.receipt(root) != nil,
-                    let rules, rules[source]?.enabled != false
-                else { return false }
-            }
-            if let slug = OpenConnector.slug(fromRuntimeID: source) {
-                let openBase = OpenConnector.baseFolder(root: root)
-                let openDir = OpenConnector.folder(root: root, slug: slug)
-                guard includePrivate, !memoryOnly,
-                      (try? openBase.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
-                      (try? openDir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
-                      let connector = OpenConnector.load(slug: slug, root: root),
-                      connector.receipt != nil,
-                      let rules, rules[source]?.enabled != false
-                else { return false }
-            }
-            if source == "wechat" { return includePrivate && !memoryOnly && WeChatSnapshot.permitted(root) }
-            guard ConnectorAccount(source)?.readable(root) != false,
-                let projection = Self.projection(source),
-                (try? Self.scopeValues(source, root: root)) != nil,
-                let path = try? url(projection.file + ".sqlite3"),
-                FileManager.default.isReadableFile(atPath: path.path)
-            else { return false }
-            let folder: String
-            if let slug = OpenConnector.slug(fromRuntimeID: source) {
-                folder = "open-connectors/\(slug)"
-            } else if projection.file == "local_agents/refs" {
-                folder = "local_agents"
-            } else {
-                folder = ConnectorAccount.folder(source)
-            }
-            return !FileManager.default.fileExists(atPath: root.appendingPathComponent(folder + "/paused").path)
+            let cache = ConnectorCapabilities.cache(for: source)
+            guard cache.permitsQuery(includePrivate: includePrivate),
+                  let rules, rules[source]?.enabled != false,
+                  source != "orca" || rules[source]?.orcaLink == true else { return false }
+            if cache == .wechat { return WeChatSnapshot.permitted(root) }
+            let pins = sources.contains(source) ? launchBindings : nil
+            guard let projection = Self.readableProjection(source, root: root, launchBindings: pins),
+                  (try? Self.scopeValues(source, root: root)) != nil,
+                  let path = try? url(projection.file + ".sqlite3") else { return false }
+            return FileManager.default.isReadableFile(atPath: path.path)
         }
     }
 

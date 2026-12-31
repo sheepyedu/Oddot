@@ -183,6 +183,9 @@ struct DreamHistory: Codable {
     // Keep the recording obligation across the independent daily/review pass.
     enum RecordingWork: String, Codable { case waiting, otherChanges }
     var pendingRecordings: [Date: RecordingWork]?
+    // Only recorders responsible for an outstanding day. An unrelated older
+    // recording that day must not block a later correction from another app.
+    var pendingRecorderIDs: [Date: Set<String>]?
 
     // Record the additional calendar days before logging the receipt. A
     // mixed pass can revise an earlier report without re-consuming its events.
@@ -207,18 +210,41 @@ struct DreamHistory: Codable {
         }
     }
 
+    // Checkpoints written before per-source tracking can only use the stamps.
+    func recordingSources(for days: Set<Date>) -> [Date: Set<String>] {
+        guard !days.isEmpty else { return [:] }
+        var result = (pendingRecorderIDs ?? [:]).filter { days.contains($0.key) && pendingRecordings?[$0.key] != nil }
+        // The previous build created pendingRecordings only for Just Press Record.
+        // A completed Pulse recording on the same day is not an outstanding task.
+        for day in days where result[day] == nil && pendingRecordings?[day] != nil {
+            result[day] = [RecordingSync.id]
+        }
+        let legacy = days.subtracting(result.keys)
+        guard !legacy.isEmpty else { return result }
+        let calendar = Calendar.current
+        for stamp in seen.values {
+            guard let source = stamp.source, RecordingSync.isRecordingSource(source) else { continue }
+            let day = calendar.startOfDay(for: stamp.at)
+            if legacy.contains(day) { result[day, default: []].insert(source) }
+        }
+        return result
+    }
+
     mutating func enqueueLate(_ rows: [DreamEvidence]) {
         let calendar = Calendar.current
         let groups = Dictionary(grouping: rows) { calendar.startOfDay(for: $0.date) }
         if pendingRecordings == nil { pendingRecordings = [:] }
         for (day, events) in groups {
             let outstanding = pendingRecordings?[day]
-            let hasRecording = outstanding != nil || events.contains { $0.source == "just-press-record" }
-            if hasRecording {
+            let recordings = Set(events.map(\.source)).intersection(RecordingSync.allIDs)
+            if outstanding != nil || !recordings.isEmpty {
+                if pendingRecorderIDs == nil { pendingRecorderIDs = [:] }
+                let previous = outstanding == nil ? Set<String>() : pendingRecorderIDs?[day] ?? [RecordingSync.id]
+                pendingRecorderIDs?[day] = previous.union(recordings)
                 // A note may precede, follow or share a page with the recording.
                 let separate = outstanding == .otherChanges ||
                     (outstanding == nil && pendingDays?.contains(day) == true) ||
-                    events.contains { $0.source != "just-press-record" }
+                    events.contains { !RecordingSync.isRecordingSource($0.source) }
                 pendingRecordings?[day] = separate ? .otherChanges : .waiting
             }
         }
@@ -231,6 +257,7 @@ struct DreamHistory: Codable {
         } else {
             pendingDays?.remove(day)
             pendingRecordings?.removeValue(forKey: day)
+            pendingRecorderIDs?.removeValue(forKey: day)
         }
     }
     var pendingWeeks: Set<Date>?

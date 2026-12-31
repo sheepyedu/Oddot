@@ -86,11 +86,8 @@ struct WorkMemoryScope: Codable, Hashable, Sendable {
 }
 
 @MainActor final class WorkMemoryGrant {
-    // Mirror the source families covered by WorkSourceScope.snapshot. The
-    // grant still checks account, scope and revocation at read time.
-    nonisolated static func canSelect(_ item: ConnectorInfo) -> Bool {
-        item.dreamEnabled && (item.id == "wechat" || ConnectorInfo.managedSources.contains(item.provider))
-    }
+    // The grant still checks account, scope and revocation at read time.
+    nonisolated static func canSelect(_ item: ConnectorInfo) -> Bool { item.capabilities.work }
 
     static var enabled: Set<String> {
         Set(ConnectorHub.shared.items.filter(WorkMemoryGrant.canSelect).map(\.id))
@@ -99,12 +96,14 @@ struct WorkMemoryScope: Codable, Hashable, Sendable {
     let scope: WorkMemoryScope
     let issuedSources: Set<String>
     private let selection: [String: WorkSourceScope]
+    private let bindings: [String: String]
     let sourceKey: String
     private func validSelection(_ app: OddotStore) -> Bool {
         let active = Self.enabled
         let selected = scope.mode == .selected ? scope.sources.intersection(active) : active
-        return issuedSources == selected
-            && selection == WorkSourceScope.snapshot(selected, root: app.home.deletingLastPathComponent())
+        let root = app.home.deletingLastPathComponent()
+        return issuedSources == selected && bindings == WorkSourceScope.bindings(selected, root: root)
+            && selection == WorkSourceScope.snapshot(selected, root: root)
     }
     let owner: UUID
     let turn: UUID
@@ -116,7 +115,9 @@ struct WorkMemoryScope: Codable, Hashable, Sendable {
         self.turn = turn
         let allowed = scope.mode == .off ? Set<String>() : Self.enabled
         issuedSources = scope.mode == .selected ? scope.sources.intersection(allowed) : allowed
-        selection = WorkSourceScope.snapshot(issuedSources, root: app.home.deletingLastPathComponent())
+        let root = app.home.deletingLastPathComponent()
+        selection = WorkSourceScope.snapshot(issuedSources, root: root)
+        bindings = WorkSourceScope.bindings(issuedSources, root: root)
         let settings = selection.map { $0.key + "=" + $0.value.signature }.sorted()
         sourceKey = WorkLaunch.digest(
             [scope.signature, WorkLaunch.profileID(app.home), app.homeAccess.rawValue] + settings)
@@ -131,7 +132,7 @@ struct WorkMemoryScope: Codable, Hashable, Sendable {
             let skip = Int(offset.isEmpty ? "0" : offset), (0...100000).contains(skip)
         else { return denied }
         guard validSelection(app) else { return denied }
-        let allowed = issuedSources.intersection(Set(selection.keys))
+        let allowed = issuedSources.intersection(selection.keys).intersection(bindings.keys)
         let result: [String: Any]
         if scope.mode == .selected {
             let candidates = scope.sources.intersection(allowed)

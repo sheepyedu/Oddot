@@ -65,7 +65,7 @@ extension ConnectorUpdate {
         for update in recent where update.hasDigest {
             // Refreshing receipts and computing summaries are asynchronous. Never put
             // the previous receipt's summary on a source that changed in between.
-            guard let item = connected[update.id], item.enabled, !item.issue,
+            guard let item = connected[update.id], item.capabilities.healthy,
                 let date = update.date, date == item.lastSync, date >= since, date <= now
             else { continue }
             digests[update.id] = update
@@ -106,7 +106,7 @@ extension ConnectorBridge {
         let window = "BETWEEN \(a) AND \(b)"
         var output: [ConnectorUpdate] = []
         for item in items {
-            guard item.enabled, !item.issue, let date = item.lastSync, date >= since, date <= now else { continue }
+            guard item.capabilities.healthy, let date = item.lastSync, date >= since, date <= now else { continue }
             let slot = ConnectorAccount(item.id)
             guard slot?.safe(root) != false else { continue }
             let profile = slot?.directory(root) ?? root
@@ -251,7 +251,7 @@ extension ConnectorBridge {
                 guard let (keys, unit, label) = types[item.provider] else { continue }
                 let from =
                     " FROM records r JOIN state s USING(source) WHERE source IN (\(keys)) AND s.last_error IS NULL AND strftime('%s',s.last_ok)+0 BETWEEN \(a/1000) AND \(b/1000)"
-                    + MemoryTools.meetingFilter(item.id, allowed: Set(items.filter { $0.enabled && !$0.issue }.map(\.id)))
+                    + MemoryTools.meetingFilter(item.id, allowed: Set(items.filter(\.capabilities.healthy).map(\.id)))
                 let field: String
                 switch item.provider {
                 case "gmail", "imap", "eml":

@@ -311,6 +311,7 @@ struct DreamTaskPairIndex {
         }
         let pairs = DreamTaskPairIndex(app.desk.taskPairs ?? [])
         let correctionEvents = deltaIndex?.corrections ?? []
+        let metricSources = history.metricSources(deltaIndex)
         let visible = Set(records.values.map(\.id))
         let shortIDs = Dictionary(uniqueKeysWithValues: records.map { ($0.value.id, $0.key) })
         for (id, row) in records.sorted(by: { $0.key < $1.key }) {
@@ -336,6 +337,7 @@ struct DreamTaskPairIndex {
             let body =
                 "\(metadata) \(row.stateName(false)) \(row.body)\n\(try DreamHarness.json(row.fields))\n\(row.source) links=\(linked)" + (aliases.isEmpty ? "" : "\n别名 " + aliases)
             let checkProject = row.category == .projects && !correctionEvents.isEmpty
+            let scoped = checkProject ? metricSources[row.id]?.filter { row.evidenceIDs.contains($0.key) } : nil
             corpus.append(
                 DreamRow(
                     id: id, collection: "memory", label: row.title, body: body,
@@ -351,7 +353,9 @@ struct DreamTaskPairIndex {
                     evidenceCount: row.evidenceIDs.count,
                     linkCount: links.count,
                     projectBody: checkProject ? row.body : nil, projectFields: checkProject ? row.fields : nil,
-                    latestEvidence: checkProject ? row.evidenceIDs.compactMap { deltaIndex?.row($0)?.date }.max() : nil))
+                    latestEvidence: checkProject ? row.evidenceIDs.compactMap {
+                        scoped?[$0] == nil ? deltaIndex?.row($0)?.date : nil
+                    }.max() : nil, metricSources: scoped))
         }
         for (id, t) in todos.sorted(by: { $0.key < $1.key }) {
             let taskID = pairs.taskID(for: t)
@@ -664,8 +668,9 @@ struct DreamTaskPairIndex {
         分清提议、承诺、交付和本人确认。优先记录长期目标、关键关系、重要决策与未结承诺，不为偶然出现的人名、每次聊天、文件或临时排障逐个建卡。
         低频但影响重大的期限、义务与生活约束要保留。先查旧编号和别名，跨页核对原文、后续交付、取消和延期。收尾时按主线列下一步、等待条件、已结事项和资料缺口。
         """
+    static let metricGuidance = "项目有明确量化进展时，正文或进度字段可按「[期间] 指标 = 数值 单位」分行，保留历史期间与原始证据。缺项不猜，无需重排旧卡。"
     static var schema: String {
-        MemoryCategory.allCases.map { category in
+        metricGuidance + "\n" + MemoryCategory.allCases.map { category in
             category.rawValue + " states=" + category.states.map { $0.0 }.joined(separator: ",") + " fields="
                 + category.prompts.map { $0.0 }.joined(separator: ",")
         }.joined(separator: "\n")
@@ -912,9 +917,9 @@ extension DreamPass {
                 // An on-time transcript may also go offline between the
                 // incremental commit and the evening pass.
                 let lateRecordings = Set((deltaIndex?.deltas ?? []).lazy.filter {
-                    $0.isLate && $0.source == "just-press-record"
+                    $0.isLate && RecordingSync.isRecordingSource($0.source)
                 }.map(\.ref))
-                let recordings = page.filter { $0.source == "just-press-record" && !lateRecordings.contains($0.ref) }
+                let recordings = page.filter { RecordingSync.isRecordingSource($0.source) && !lateRecordings.contains($0.ref) }
                 if !recordings.isEmpty { current.enqueueLate(recordings) }
             }
             try current.save(desk.home)

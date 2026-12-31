@@ -110,7 +110,7 @@ struct ConnectorInfo: Identifiable, Sendable {
     var wechatLatest: Date? { wechatInventory?.latest }
     var wechatDreaming = false
     var readOnlyArchive = false
-    var dreamEnabled: Bool { enabled && (id != "wechat" || (wechatDreaming && wechatPackage != nil && !issue)) }
+    var dreamEnabled: Bool { capabilities.enrolled }
     var skippedRecordings=0
     var recordingInterrupted = false
     var recordingRunning = false
@@ -122,7 +122,7 @@ struct ConnectorInfo: Identifiable, Sendable {
     var zoomChat = false
     var tencentActivity = false
     var tencentCalendar = false
-    var enabled: Bool { connected && selected && !paused && !readOnlyArchive && (id != "orca" || timing.orcaLink == true) }
+    var enabled: Bool { capabilities.enabled }
     func title(_ english: Bool) -> String { english ? en : zh }
     func scope(_ english: Bool) -> String { english ? enScope : zhScope }
     init(_ id: String, _ zh: String, _ en: String, _ zhScope: String, _ enScope: String) {
@@ -134,7 +134,7 @@ struct ConnectorInfo: Identifiable, Sendable {
     }
 
     // Source IDs remain stable for tracking, app activity and the user's individual switches.
-    static let managedSources = Set(catalog.map(\.id)).union(legacyCatalog.map(\.id))
+    static let managedSources = Set(allCatalog.map(\.id))
     // Internal destination for shared schedule and permissions, never a data source.
     static let syncSettings = ConnectorInfo(
         "oddot", "同步与权限", "Sync & permissions",
@@ -744,7 +744,7 @@ final class ConnectorHub: ObservableObject {
         // Scheduled sync may run outside perform(). Scans only wake the queue.
         guard lastRefresh != nil else { return }
         let hasNewSync = items.contains { item in
-            guard let id = MultimodalConfigStore.canonicalID(item.id), !kickedMediaSources.contains(id),
+            guard let id = item.capabilities.mediaID, !kickedMediaSources.contains(id),
                   item.connected, !item.issue, let date = item.lastSync else { return false }
             return date > (previous.first { $0.id == item.id }?.lastSync ?? .distantPast)
         }
@@ -873,7 +873,7 @@ final class ConnectorHub: ObservableObject {
     }
 
     private func updateDigests() {
-        let sources = items.filter { $0.enabled && !$0.issue }
+        let sources = items.filter(\.capabilities.healthy)
         let allowed = Set(sources.map(\.id))
         recent.removeAll { !allowed.contains($0.id) }
         revision += 1

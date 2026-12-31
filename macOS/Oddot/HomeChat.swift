@@ -170,9 +170,8 @@ struct HomeChat: Sendable {
     }
     func memoryArguments() throws -> [String] {
         guard access != .selected else { return [] }
-        let known = Set(ConnectorInfo.allCatalog.map(\.id)).union(access == .full ? ExtraSource.ids.union(["wechat"]) : [])
         let ids = workFeedback == nil && !memoryOnly ? Set(sources).filter {
-            known.contains($0) || ConnectorAccount($0) != nil || (access == .full && OpenConnector.isValidRuntimeID($0))
+            ConnectorCapabilities.cache(for: $0).permitsQuery(includePrivate: access == .full)
         }.sorted() : []
         var server = ["--memory-mcp", "--sources=" + ids.joined(separator: ",")]
         if memoryOnly { server.append("--memory-only") }

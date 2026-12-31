@@ -10,6 +10,48 @@ struct WorkSourceScope: Equatable, Sendable {
     let exclusions: Int
     let kinds: [String]
 
+    // Per-turn pins use only local metadata. A missing reference preserves
+    // legacy profiles. No token or CLI profile names enter a model response.
+    static func bindings(_ ids: Set<String>, root: URL) -> [String: String] {
+        var result = [String: String]()
+        for id in ids { result[id] = bindingStamp(id, root: root) }
+        return result
+    }
+
+    static func bindingStamp(_ id: String, root: URL, includeReference: Bool = true) -> String? {
+        let slot = ConnectorAccount(id)
+        let provider = slot?.provider ?? id
+        guard ConnectorAccount.providers.contains(provider) || provider == "imap" else { return "" }
+        guard slot?.safe(root) != false else { return nil }
+        let profile = slot?.directory(root) ?? root
+        let folder = profile.appendingPathComponent(provider)
+        let fm = FileManager.default
+        if provider == "feishu" {
+            var info = stat()
+            guard lstat(folder.appendingPathComponent("cli-disconnected").path, &info) != 0, errno == ENOENT else { return nil }
+            // Token authorization supersedes an obsolete CLI marker.
+            if !fm.fileExists(atPath: folder.appendingPathComponent("use-token").path) {
+                let file = folder.appendingPathComponent("global-cli.json")
+                if lstat(file.path, &info) != 0 { return errno == ENOENT ? "" : nil }
+                guard let data = try? LocalConnector.read(file, max: 65_536),
+                      let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let name = record["profile"] as? String, !name.isEmpty, !name.hasPrefix("-"),
+                      name.unicodeScalars.allSatisfy({ $0.value >= 32 }),
+                      ["app", "user"].allSatisfy({ (record[$0] as? String)?.isEmpty == false }),
+                      let stable = try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys) else { return nil }
+                return WorkLaunch.digest(["feishu-cli", stable.base64EncodedString()])
+            }
+        } else if provider == "github", !fm.fileExists(atPath: folder.appendingPathComponent("use-token").path) {
+            return ""
+        }
+        guard ConnectorBridge.binding(profile, provider, legacy: slot == nil) else { return nil }
+        let file = profile.appendingPathComponent("connectors/connections/\(provider):default.ref")
+        // Keep the pre-existing persisted Work fingerprint for token accounts.
+        guard includeReference, fm.fileExists(atPath: file.path) else { return "" }
+        guard let reference = try? LocalConnector.read(file, max: 64) else { return nil }
+        return WorkLaunch.digest([id, reference.base64EncodedString()])
+    }
+
     // Ignore only recognized rolling cache windows in Dreaming. A changed account,
     // include/exclude set, custom date range or provider setting still revokes a run.
     // Work grants keep their original exact snapshot semantics.
@@ -34,7 +76,8 @@ struct WorkSourceScope: Equatable, Sendable {
         return visible
     }
     static func snapshot(_ selected: Set<String>, root: URL, dreaming:Bool = false) -> [String: Self] {
-        let authorized = selected.intersection(ConnectorInfo.managedSources.union(["wechat"]))
+        // Account slots are resolved below, under their own roots.
+        let authorized = selected.filter { ConnectorAccount($0) == nil && ConnectorCapabilities.cache(for: $0).supportsWork }
         let cloud = authorized.filter { MemoryTools.projection($0)?.file == "connectors/records" }
         var subscriptions = [String: [String]]()
         if !cloud.isEmpty {
@@ -90,7 +133,12 @@ struct WorkSourceScope: Equatable, Sendable {
             let dynamic =
                 config["all"] as? Bool == true || config["scope"] as? String == "all"
                 || (chosen as? [String]) == ["*"]
-            let fingerprint = WorkLaunch.digest([source, account, stable.base64EncodedString()])
+            var fields = [source, account, stable.base64EncodedString()]
+            if source == "feishu" {
+                guard let binding = bindingStamp(source, root: root, includeReference: false) else { continue }
+                if !binding.isEmpty { fields.append(binding) }
+            }
+            let fingerprint = WorkLaunch.digest(fields)
             let publicID = account.isEmpty ? "" : String(WorkLaunch.digest([source, account]).prefix(6))
             result[source] = Self(
                 signature: fingerprint, account: publicID, count: chosen?.count, all: dynamic,

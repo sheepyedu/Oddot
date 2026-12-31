@@ -70,7 +70,7 @@ final class HomeSyncedSources: Sendable {
     private let hub: ConnectorHub
     private let app: OddotStore
     private let active: @MainActor () -> Bool
-    private var granted: Set<String>?
+    private var granted: [String:String]?
     private var job: UUID?
     private var requested = [String]()
     private var retried = Set<String>()
@@ -82,7 +82,7 @@ final class HomeSyncedSources: Sendable {
         self.hub = hub
         self.app = app
         self.active = active
-        if hub.lastRefresh != nil { granted = Self.authorized(hub.items) }
+        if hub.lastRefresh != nil { granted = authorized() }
     }
 
     private var valid: Bool {
@@ -90,25 +90,14 @@ final class HomeSyncedSources: Sendable {
     }
     func cancel() { task?.cancel() }
 
-    private static func authorized(_ items:[ConnectorInfo]) -> Set<String> {
-        Set(items.filter { $0.enabled && ($0.id != "wechat" || ($0.wechatDreaming && $0.wechatPackage != nil)) }.map(\.id))
+    private func authorized() -> [String:String] {
+        let ids = Set(hub.items.filter(\.capabilities.homeAuthorized).map(\.id))
+        return WorkSourceScope.bindings(ids, root: hub.root)
     }
 
-    private static func block(_ item:ConnectorInfo) -> String? {
-        guard item.connected else { return "not_connected" }
-        if item.readOnlyArchive || item.id == "x" || item.id == "oddot" { return "manual_import" }
-        if item.paused { return "paused" }
-        guard item.enabled, item.timing.enabled else { return "disabled" }
-        if item.id == "wechat", !item.wechatDreaming || item.wechatPackage == nil { return "wechat_access_required" }
-        if item.awaitingSelection || item.needsSyncLocation { return "setup_required" }
-        // Never read arbitrary clipboard data or initiate a transcription purchase.
-        if item.openConnector?.manifest.runtime.kind == "clipboard" || RecordingSync.isRecordingSource(item.id) {
-            return "interactive_only"
-        }
-        if item.local != nil || (item.id == "eml" && item.timing.file == nil) { return "manual_import" }
-        if item.openConnector != nil || ExtraSource.info(item.id) != nil
-            || item.id == "eml" || item.manualSyncArguments != nil { return nil }
-        return "manual_import"
+    private func stillGranted(_ id: String) -> Bool {
+        guard let pin = granted?[id] else { return false }
+        return WorkSourceScope.bindingStamp(id, root: hub.root) == pin
     }
 
     private func item(_ id:String) -> ConnectorInfo? {
@@ -117,7 +106,7 @@ final class HomeSyncedSources: Sendable {
     }
 
     private func describe(_ row:ConnectorInfo) -> Object {
-        let reason = Self.block(row) ?? (granted?.contains(row.id) == true ? nil : "new_turn_required")
+        let reason = row.capabilities.homeSync.reason ?? (stillGranted(row.id) ? nil : "new_turn_required")
         var entry:Object = ["id":row.id, "can_sync":reason == nil, "issue":row.issue]
         entry["last_sync"] = row.lastSync.map(MemoryTools.iso) ?? NSNull() as Any
         if row.local == nil && row.openConnector == nil { entry["name"] = row.title(app.english) }
@@ -131,7 +120,7 @@ final class HomeSyncedSources: Sendable {
         if granted == nil {
             if hub.lastRefresh == nil { await hub.refreshAndWait() }
             guard valid else { throw MemoryTools.Issue.unavailable }
-            granted = Self.authorized(hub.items)
+            granted = authorized()
         }
         switch request {
         case .list(let offset):
@@ -169,7 +158,7 @@ final class HomeSyncedSources: Sendable {
                 return running ? ["id":id,"status":"pending"] : ["id":id,"status":"failed","reason":"cancelled"]
             }
             if result["status"] as? String == "synced",
-               current[id] != pins[id] || item(id).map({ Self.block($0) == nil && !$0.issue }) != true {
+               current[id] != pins[id] || item(id).map({ $0.capabilities.homeSync == .onDemand && !$0.issue }) != true {
                 return ["id":id,"status":"failed","reason":"access_changed"]
             }
             return result
@@ -185,7 +174,7 @@ final class HomeSyncedSources: Sendable {
     private func run(_ ids:[String]) async {
         defer { task = nil }
         let root = hub.root
-        let allowed = ids.filter { granted?.contains($0) == true }
+        let allowed = ids.filter { stillGranted($0) }
         let pins = await Task.detached { Self.snapshot(allowed, root:root) }.value
         for id in ids {
             guard valid else { return }
@@ -198,15 +187,15 @@ final class HomeSyncedSources: Sendable {
     private func refresh(_ id:String, scope:String?) async -> Object {
         func failed(_ reason:String) -> Object { ["id":id, "status":"failed", "reason":reason] }
         guard let row = item(id) else { return failed("not_connected") }
-        if let reason = Self.block(row) { return failed(reason) }
-        guard granted?.contains(id) == true else { return failed("new_turn_required") }
+        if let reason = row.capabilities.homeSync.reason { return failed(reason) }
+        guard stillGranted(id) else { return failed("new_turn_required") }
         guard let scope, scopes[id] == nil || scopes[id] == scope else { return failed("access_changed") }
         scopes[id] = scope
         let root = hub.root
         let began = Date()
         let error = await hub.withHomeRefresh(id) {
             let (before, file) = await Task.detached { (Self.scope(id, root:root), Self.receiptFile(id, root)) }.value
-            guard before == scope, valid, let current = item(id), Self.block(current) == nil else { return "access_changed" }
+            guard before == scope, valid, let current = item(id), current.capabilities.homeSync == .onDemand else { return "access_changed" }
             let issue:String?
             do {
                 #if ODDOT_MEMORY_TEST
@@ -220,7 +209,7 @@ final class HomeSyncedSources: Sendable {
             } catch { issue = "sync_failed" }
             await hub.refreshAndWait()
             let (latest, updated) = await Task.detached { (Self.scope(id, root:root), Self.receiptFile(id, root)) }.value
-            guard valid, latest == scope, let after = item(id), Self.block(after) == nil else { return "access_changed" }
+            guard valid, latest == scope, let after = item(id), after.capabilities.homeSync == .onDemand else { return "access_changed" }
             if let issue, issue != "sync_failed" || updated == file { return issue }
             if issue != nil || after.issue {
                 if id == "wechat", let code = after.wechatError, let failure = WeChatQuery.Failure(rawValue:code) {
@@ -260,21 +249,19 @@ final class HomeSyncedSources: Sendable {
     // No credentials or user-defined options enter the model response.
     nonisolated static func scope(_ id:String, root:URL) -> String? {
         guard let rules = try? ConnectorTiming.load(root), rules[id]?.enabled != false,
-              ConnectorAccount(id)?.readable(root) != false else { return nil }
+              id != "orca" || rules[id]?.orcaLink == true, ConnectorAccount(id)?.readable(root) != false,
+              let binding = WorkSourceScope.bindingStamp(id, root: root) else { return nil }
         if id == "wechat", !WeChatSnapshot.permitted(root) { return nil }
         if id == "feishu" || id == "github" {
             let folder = root.appendingPathComponent(id)
             let fm = FileManager.default
             guard fm.fileExists(atPath:folder.appendingPathComponent("settings.json").path),
-                  !fm.fileExists(atPath:folder.appendingPathComponent("paused").path),
-                  !fm.fileExists(atPath:folder.appendingPathComponent("use-token").path)
-                    || ConnectorBridge.binding(root,id,legacy:true) else { return nil }
+                  !fm.fileExists(atPath:folder.appendingPathComponent("paused").path) else { return nil }
         }
         let selection = WorkSourceScope.snapshot([id],root:root,dreaming:true)[id]?.signature
-        if ConnectorInfo.managedSources.contains(id) || id == "wechat" || ConnectorAccount(id) != nil {
+        if ConnectorCapabilities.cache(for: id).supportsWork {
             guard selection != nil else { return nil }
         }
-        if ["gmail","imap","notion"].contains(id), !ConnectorBridge.binding(root,id,legacy:true) { return nil }
         let extra = ExtraSource.info(id)?.receipt(root)?.scope
         let chat = WeChatImportScope.dreamScope(id,root:root)
         guard chat != "unreadable" else { return nil }
@@ -285,13 +272,7 @@ final class HomeSyncedSources: Sendable {
             guard let open = OpenConnector.load(slug:slug, root:root), let config = try? encoder.encode(open.config) else { return nil }
             fields.append(config.base64EncodedString())
         }
-        let account = ConnectorAccount(id)
-        let binding = (account?.directory(root) ?? root)
-            .appendingPathComponent("connectors/connections/\(account?.provider ?? id):default.ref")
-        if FileManager.default.fileExists(atPath:binding.path) {
-            guard let ref = try? LocalConnector.read(binding,max:64) else { return nil }
-            fields.append(ref.base64EncodedString())
-        }
+        if !binding.isEmpty { fields.append(binding) }
         return WorkLaunch.digest(fields)
     }
 

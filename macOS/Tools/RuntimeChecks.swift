@@ -108,6 +108,8 @@ enum RuntimeChecks {
         for age in [1, 7, 9] {
             try await interruptedRecording(base.appendingPathComponent("recording-\(age)"), age: age)
         }
+        try recordingScope(base.appendingPathComponent("recorder-grants"))
+        try await interruptedRecording(base.appendingPathComponent("pulse-only"), age: 9, source: RecordingSync.pulseID)
         try await interruptedRecording(base.appendingPathComponent("deleted-recording"), age: 9, change: .deleted)
         try await interruptedRecording(base.appendingPathComponent("new-recording"), age: 7, change: .added)
         try await interruptedRecording(base.appendingPathComponent("other-correction"), age: 3, change: .note)
@@ -152,11 +154,76 @@ enum RuntimeChecks {
         }
     }
 
+    private static func recordingScope(_ root: URL) throws {
+        let fm = FileManager.default, jpr = RecordingSync.id, pulse = RecordingSync.pulseID
+        func execute(_ id: String, _ sql: String) throws {
+            let folder = root.appendingPathComponent(id)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            var db: OpaquePointer?
+            defer { sqlite3_close(db) }
+            guard sqlite3_open(folder.appendingPathComponent("events.sqlite3").path, &db) == SQLITE_OK,
+                  sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw MemoryTools.Issue.unavailable }
+        }
+        for id in RecordingSync.allIDs {
+            try execute(id, """
+                CREATE TABLE recordings(id TEXT PRIMARY KEY,done INTEGER,basis TEXT);
+                CREATE TABLE lines(id TEXT PRIMARY KEY,recording TEXT,ts INTEGER,start REAL,speaker TEXT,kind TEXT,body TEXT);
+                INSERT INTO recordings VALUES ('r',1,'filename');
+                INSERT INTO lines VALUES ('a','r',1700000000000,0,'A','test','same');
+                """)
+        }
+        func stamp(_ selected: Set<String>) -> String? {
+            DreamInputs.recordingSignature(root: root, sources: selected).revision
+        }
+        let first = stamp([jpr])
+        precondition(first != nil && first != stamp([pulse]) && first != stamp(RecordingSync.allIDs))
+        for id in RecordingSync.allIDs {
+            let rows = try DreamInputs.earlierRecordings(root: root, sources: [id], before: .distantFuture)
+            precondition(rows.map(\.source) == [id])
+        }
+        let rows = try DreamInputs.earlierRecordings(root: root, sources: RecordingSync.allIDs, before: .distantFuture)
+        let day = Calendar.current.startOfDay(for: rows[0].date)
+        var history = DreamHistory()
+        for row in rows { history.seen[row.ref] = history.stamp(for: row) }
+        history.enqueueLate(rows.filter { $0.source == pulse })
+        let bytes = try JSONEncoder().encode(history)
+        history = try JSONDecoder().decode(DreamHistory.self, from: bytes)
+        precondition(history.recordingSources(for: [day])[day] == [pulse])
+        var previous = history
+        previous.pendingRecorderIDs = nil
+        let legacy = try JSONEncoder().encode(previous)
+        previous = try JSONDecoder().decode(DreamHistory.self, from: legacy)
+        precondition(previous.recordingSources(for: [day])[day] == [jpr])
+        previous.enqueueLate(rows.filter { $0.source == pulse })
+        precondition(previous.recordingSources(for: [day])[day] == RecordingSync.allIDs)
+        history.enqueueLate(rows.filter { $0.source == jpr })
+        history.finishDay(day, deferringRecording: true)
+        precondition(history.recordingSources(for: [day])[day] == RecordingSync.allIDs)
+        history.finishDay(day, deferringRecording: false)
+        precondition(history.pendingRecorderIDs?[day] == nil)
+        try ConnectorTiming.save([pulse: .init(enabled: false)], root: root)
+        try execute(pulse, "UPDATE lines SET body='changed'")
+        precondition(stamp(RecordingSync.allIDs) == first && stamp([pulse]) == nil)
+        let blocked = try? DreamInputs.earlierRecordings(root: root, sources: [pulse], before: .distantFuture)
+        precondition(blocked == nil)
+        try ConnectorTiming.save([:], root: root)
+        for marker in ["disabled", "paused"] {
+            let file = root.appendingPathComponent(pulse + "/" + marker)
+            try Data().write(to: file)
+            precondition(stamp(RecordingSync.allIDs) == first)
+            precondition(MemoryTools.readableProjection(pulse, root: root) == nil)
+            try fm.removeItem(at: file)
+        }
+        try Data("broken".utf8).write(to: root.appendingPathComponent(ConnectorTiming.path))
+        precondition(stamp(RecordingSync.allIDs) == nil)
+        print("PASS recording grants, distinct single-source stamps, paused and revoked historical snapshots")
+    }
+
     private enum RecordingChange { case unchanged, deleted, added, note, legacyNote, review }
 
-    private static func interruptedRecording(_ root: URL, age: Int, change: RecordingChange = .unchanged) async throws {
+    private static func interruptedRecording(_ root: URL, age: Int, change: RecordingChange = .unchanged,
+                                             source: String = RecordingSync.id) async throws {
         let p = try Profile(root: root, cursor: time(8))
-        let source = "just-press-record"
         p.sources = [source]
         let folder = root.appendingPathComponent(source)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -197,7 +264,9 @@ enum RuntimeChecks {
         } catch FixtureError.interrupted {}
         let partial = try DreamHistory.read(p.app.home)
         precondition(partial.entries.map(\.stage) == [.late] && partial.pendingDays == [day])
-        precondition(partial.recordingRevision == "1.1" && partial.cursor == time(8))
+        let expectedStamp = source == RecordingSync.id ? "1.1" : RecordingSync.pulseID + ":1.1"
+        precondition(partial.recordingRevision == expectedStamp && partial.cursor == time(8))
+        precondition(partial.recordingSources(for: [day])[day] == [source])
         if change == .deleted {
             try execute("DELETE FROM lines")
             p.restart()

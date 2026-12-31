@@ -46,7 +46,7 @@ enum OddotModel {
         self.answer = answer
         self.loadSources =
             sources ?? {
-                Set(ConnectorHub.shared.items.filter{ $0.dreamEnabled && $0.local == nil }.map(\.id)).union(["audio"])
+                Set(ConnectorHub.shared.items.filter(\.capabilities.dreaming).map(\.id)).union(["audio"])
             }
     }
 
