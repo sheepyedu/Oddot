@@ -2,7 +2,6 @@
 
 import argparse
 import csv
-import hashlib
 import io
 import json
 import re
@@ -182,15 +181,6 @@ def _register_member(members, entry):
         members[mid] = name
 
 
-def _context(row, title, peer, ts, sender, mine):
-    identity = ("id:" + str(peer)) if peer else ("name:" + str(title or ""))
-    key = next((row[k] for k in ("platformMessageId", "serverId", "server_id", "MsgSvrID",
-                                 "id", "localId", "local_id") if row.get(k)), row)
-    ref = hashlib.sha256(json.dumps([identity, ts, key], sort_keys=True).encode()).hexdigest()[:32]
-    return {"source_ref": ref, "message_time_ms": int(ts * 1000), "scope_key": identity,
-                "chat_title": title, "sender": sender, "mine": mine}
-
-
 def weflow(header, zone, media):
     """One exported conversation, with its own direction flags and native type codes."""
     from .wechat_content import field, kind_of, render
@@ -211,13 +201,12 @@ def weflow(header, zone, media):
         sent = obj.get("isSend")
         sender = field(obj, "senderDisplayName", "accountName")
         mine = bool(sent) if sent in (0, 1) else None
-        peer = field(talker, "username", "id") if isinstance(talker, dict) else talker
         yield {
             "sender": sender,
             "group_name": title,
             "time": datetime.fromtimestamp(ts, zone).isoformat(timespec="seconds"),
             "precision": "second",
-            "body": render(obj, media=media, context=_context(obj, title, peer, ts, sender, mine)),
+            "body": render(obj, media=media),
             "mine": mine,
         }
 
@@ -301,9 +290,7 @@ def chatlab(text, lines, zone, media=None, *, title=""):
             if not kind_of(obj, True):
                 continue
             reply = replies.get(str(obj.get("replyToMessageId") or ""), "")
-            context = _context(obj, meta.get("name"), obj.get("chat_id") or meta.get("groupId"),
-                               ts, account_name, mine)
-            body = render(obj, chatlab=True, media=media, quoted=reply, context=context)
+            body = render(obj, chatlab=True, media=media, quoted=reply)
             if obj.get("platformMessageId"):
                 replies[str(obj["platformMessageId"])] = body[:512]
             account_name = clean(account_name, 100)
@@ -338,18 +325,19 @@ def _generic(rows, zone, media, title):
             if not dt.tzinfo:
                 dt = dt.replace(tzinfo=zone)
         chat = field(row, "chat", "title", "Remark", "NickName", "会话") or title
-        peer = field(row, "chat_id", "session", "talker", "TalkerId", "groupId")
         sender = field(row, "senderDisplayName", "accountName", "sender", "Sender")
         sent = str(row.get("mine", row.get("isSend", row.get("IsSender", "")))).lower()
         mine = sent in ("1", "true") if sent in ("0", "1", "true", "false") else None
-        context = _context(row, chat, peer, dt.timestamp(), sender, mine)
-        body = render(row, media=media, context=context)
+        body = render(row, media=media)
         if body:
             yield {"sender": sender, "group_name": chat, "time": dt.isoformat(timespec="seconds"),
                        "precision": "second", "body": body, "mine": mine}
 
 
-def read(path, timezone="Asia/Shanghai"):
+def read(path, timezone="Asia/Shanghai", *, persist_queue=False):
+    """One-off inspection has no import grant. Only the scoped export adapter may publish."""
+    if persist_queue:
+        raise ValueError("archive_read_only")
     if __package__:
         from .wechat_media import export_files
         files = export_files(path)
@@ -365,7 +353,7 @@ def _read_file(path, timezone):
         raise ValueError("unsupported_file")
     limit = 64 * 1024 * 1024 if ext == ".zip" else MAX_TEXT
     if __package__:
-        from .wechat_media import DirectoryMediaLoader, QueuedMedia, regular
+        from .wechat_media import DirectoryMediaLoader, regular
 
         data = regular(path, limit)
     else:
@@ -384,12 +372,7 @@ def _read_file(path, timezone):
         text = data.decode("gb18030")
     zone = ZoneInfo(timezone)
     loader = (archive or DirectoryMediaLoader(path.parent)) if __package__ else None
-    media = QueuedMedia("wechat", loader) if __package__ else None
-    try:
-        yield from _messages(path, text, zone, ext, archive, loader, media)
-    finally:
-        if media is not None:
-            media.close()
+    yield from _messages(path, text, zone, ext, archive, loader, None)
 
 
 def _messages(path, text, zone, ext, archive, loader, media):
@@ -430,8 +413,6 @@ def _messages(path, text, zone, ext, archive, loader, media):
                             "attachment": attachment,
                         },
                         media=media,
-                        context=_context({"id": seq}, path.stem, "", datetime.fromisoformat(msg["time"]).timestamp(),
-                                         msg["sender"], None),
                     )
                     msg["attachment"] = clean(attachment, 240)
                 else:
@@ -543,9 +524,9 @@ def main(argv=None):
     if not 1 <= a.limit <= 1000 or a.offset < 0:
         parser.error("limit 1..1000, offset >= 0")
     if a.action == "db":
-        from .wechat_db import daily
-
         try:
+            from .wechat_db import daily
+
             result = daily(
                 a.path,
                 peers=a.peer,

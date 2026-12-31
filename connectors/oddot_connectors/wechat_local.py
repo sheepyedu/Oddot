@@ -271,7 +271,7 @@ def _media_ref(msg, session, ts):
 
 
 def _rows(items, limit, chat="", session=""):
-    with closing(wechat_content.QueuedMedia("wechat")) as media:
+    with closing(wechat_content.QueuedMedia("wechat", transient=True)) as media:
         return _render_rows(items, limit, chat, session, media)
 
 
@@ -306,10 +306,11 @@ def _render_rows(items, limit, chat, session, media):
     return {"ok": True, "rows": rows}
 
 
-def _import_scope():
+def _import_scope(state=None):
     """Apply the desktop selection to CLI lookups as well as local searches."""
-    path = STATE / "import-scope.json"
-    if STATE.is_symlink():
+    state = STATE if state is None else state
+    path = state / "import-scope.json"
+    if state.is_symlink():
         raise ReaderError("storage_error")
     try:
         info = path.lstat()

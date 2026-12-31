@@ -57,6 +57,22 @@ CREATE TABLE IF NOT EXISTS results (
     PRIMARY KEY (source, source_ref, pack)
 );
 CREATE INDEX IF NOT EXISTS idx_results_source_committed ON results(source, committed_batch_id, message_time_ms);
+CREATE TABLE IF NOT EXISTS staged_results (
+    source TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    pack TEXT NOT NULL,
+    media_kind TEXT NOT NULL,
+    message_time_ms INTEGER NOT NULL,
+    chat_title TEXT NOT NULL DEFAULT '',
+    sender TEXT NOT NULL DEFAULT '',
+    mine INTEGER,
+    direct_key TEXT,
+    scope_key TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL,
+    extracted_text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (source, source_ref, pack)
+);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 PACK_KINDS = {
@@ -77,6 +93,8 @@ LOCATORS = {
         "local",
         "time",
         "local_type",
+        "media_hint",
+        "file_name",
     },
     "feishu_im": {
         "message_id",
@@ -141,6 +159,10 @@ def connect(data_home=None):
 
 @contextmanager
 def _write(db):
+    if db.in_transaction:
+        # Snapshot reconciliation owns the surrounding transaction.
+        yield
+        return
     with db:
         db.execute("BEGIN IMMEDIATE")
         yield
@@ -151,7 +173,7 @@ def _locator(source, locator):
     allowed = {
         "feishu": ("feishu_im",),
         "feishu-workspace": ("local_file", "feishu_drive_media"),
-        "wechat": ("wechat_snapshot", "local_file", "wechat_archive_entry"),
+        "wechat": ("wechat_snapshot",),
         "wechat-export": ("local_file", "wechat_archive_entry"),
     }
     if (
@@ -160,8 +182,36 @@ def _locator(source, locator):
         or any(type(v) not in (str, int, float) for v in locator.values())
     ):
         raise ValueError("invalid_locator")
+    if kind == "wechat_snapshot":
+        if (
+            not all(type(locator.get(k)) is int for k in ("server", "local", "time"))
+            or not all(
+                isinstance(locator.get(k), str) and locator[k]
+                for k in ("base", "shard", "table", "peer")
+            )
+            or not re.fullmatch(r"Msg_[a-f0-9]{32}", locator["table"])
+            or not re.fullmatch(r"message_[0-9]+\.db", locator["shard"])
+            or len(locator["peer"]) > 512
+            or ("local_type" in locator and type(locator["local_type"]) is not int)
+        ):
+            raise ValueError("invalid_locator")
+        for key in ("media_hint", "file_name"):
+            hint = locator.get(key, "")
+            if (
+                not isinstance(hint, str)
+                or len(hint) > 255
+                or "/" in hint
+                or "\\" in hint
+                or "data:" in hint.lower()
+                or re.fullmatch(r"[A-Za-z0-9+]{64,}={0,2}", hint)
+            ):
+                raise ValueError("invalid_locator")
     encoded = json.dumps(
-        locator, sort_keys=True, separators=(",", ":"), allow_nan=False
+        locator,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
     )
     if len(encoded) > 16384 or any(
         isinstance(v, str) and "\0" in v for v in locator.values()
@@ -186,7 +236,8 @@ def enqueue(
     data_home=None,
     db=None,
 ):
-    """Return the cached text for this exact revision, or schedule it once."""
+    """Schedule a pointer and return only its identity and state, never its content."""
+    source = media.canonical_source(source)
     if pack not in PACK_KINDS or not source_ref or "\0" in source_ref:
         raise ValueError("invalid_job")
     encoded = _locator(source, locator)
@@ -195,22 +246,23 @@ def enqueue(
     with connection as conn, _write(conn):
         current = conn.execute(
             """
-            SELECT j.status,r.extracted_text,j.error FROM jobs j LEFT JOIN results r
-            USING(source,source_ref,pack) WHERE j.job_id=? AND j.scope_key=?
+            SELECT status FROM jobs WHERE job_id=? AND scope_key=?
         """,
             (job_id, scope_key),
         ).fetchone()
         if current:
-            if current[0] == "done" and current[1] is not None:
-                return current[1]
-            if current[0] not in ("done", "skipped") or current[2] == "empty":
-                return None
-        # An old in-flight worker must not overwrite a newer locator.
-        for table in ("jobs", "results"):
+            return {"job_id": job_id, "status": current[0], "pack": pack}
+        # Fence any obsolete claim and discard only its unpublished revision.
+        # A published row remains visible until an atomic replacement or revocation.
+        for table in ("jobs", "staged_results"):
             conn.execute(
                 f"DELETE FROM {table} WHERE source=? AND source_ref=? AND pack=?",
                 (source, source_ref, pack),
             )
+        conn.execute(
+            "DELETE FROM results WHERE source=? AND source_ref=? AND pack=? AND committed_batch_id IS NULL",
+            (source, source_ref, pack),
+        )
         conn.execute(
             """
             INSERT INTO jobs(job_id,source,source_ref,pack,media_kind,locator_json,message_time_ms,
@@ -233,11 +285,49 @@ def enqueue(
                 _now(),
             ),
         )
-    return None
+    return {"job_id": job_id, "status": "pending", "pack": pack}
+
+
+def get_committed_text(source, source_ref, pack=None, data_home=None):
+    """Explicit transient display only. Do not create a store or read staged rows."""
+    source = media.canonical_source(source)
+    if not media.multimodal_enabled(source, data_home):
+        return None
+    path = queue_path(data_home)
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            info = Path(str(path) + suffix).lstat()
+        except FileNotFoundError:
+            if not suffix:
+                return None
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("unsafe_queue")
+    with closing(
+        sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.3)
+    ) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        rows = db.execute(
+            """
+            SELECT extracted_text FROM results WHERE source=? AND source_ref=?
+            AND committed_batch_id IS NOT NULL AND (? IS NULL OR pack=?) ORDER BY pack
+        """,
+            (source, source_ref, pack, pack),
+        )
+        return "\n".join(text for (text,) in rows) or None
 
 
 def _meta(db, key, value):
     db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, str(value)))
+
+
+def _bump(db, source):
+    db.execute(
+        """INSERT INTO meta(key,value) VALUES(?, '1') ON CONFLICT(key)
+                  DO UPDATE SET value=CAST(meta.value AS INTEGER)+1""",
+        ("source_gen:" + source,),
+    )
 
 
 def _status(db):
@@ -255,7 +345,8 @@ def _status(db):
         "total_pending": sum(p["pending"] for p in packs.values()),
         "total_processing": sum(p["processing"] for p in packs.values()),
         "staged_results": db.execute(
-            "SELECT count(*) FROM results WHERE committed_batch_id IS NULL"
+            "SELECT (SELECT count(*) FROM staged_results) + "
+            "(SELECT count(*) FROM results WHERE committed_batch_id IS NULL)"
         ).fetchone()[0],
         **{
             k: int(meta.get(k, 0))
@@ -275,41 +366,103 @@ def commit_batch(data_home=None):
         row = db.execute("SELECT value FROM meta WHERE key='last_batch_id'").fetchone()
         batch = int(row[0]) if row else 0
         now = _now()
-        count = db.execute(
-            """
-            UPDATE results SET committed_batch_id=?,committed_at=? WHERE committed_batch_id IS NULL
-        """,
-            (batch + 1, now),
-        ).rowcount
+        counts = dict(
+            db.execute("""
+            SELECT source,count(*) FROM (
+                SELECT source,source_ref,pack FROM staged_results
+                UNION SELECT source,source_ref,pack FROM results WHERE committed_batch_id IS NULL
+            ) GROUP BY source
+        """)
+        )
+        count = sum(counts.values())
         if count:
             batch += 1
+            db.execute(
+                "UPDATE results SET committed_batch_id=?,committed_at=? WHERE committed_batch_id IS NULL",
+                (batch, now),
+            )
+            db.execute(
+                """
+                INSERT OR REPLACE INTO results(source,source_ref,pack,media_kind,message_time_ms,
+                    chat_title,sender,mine,direct_key,scope_key,content_hash,extracted_text,created_at,
+                    committed_batch_id,committed_at)
+                SELECT source,source_ref,pack,media_kind,message_time_ms,chat_title,sender,mine,
+                    direct_key,scope_key,content_hash,extracted_text,created_at,?,? FROM staged_results
+            """,
+                (batch, now),
+            )
+            db.execute("DELETE FROM staged_results")
+            for source in counts:
+                _bump(db, source)
             _meta(db, "last_batch_id", batch)
             _meta(db, "last_batch_at", now)
         return {"batch_id": batch, "committed": count}
 
 
 def clear_source(source, data_home=None):
-    media.provider(source)
+    source = media.canonical_source(source)
     with closing(connect(data_home)) as db, _write(db):
+        _bump(db, source)
         return {
             table: db.execute(f"DELETE FROM {table} WHERE source=?", (source,)).rowcount
-            for table in ("jobs", "results")
+            for table in ("jobs", "staged_results", "results")
         }
 
 
-def revoke_messages(db, source, message_ids, *, keep=()):
-    """Include post-image references as well as the enclosing message."""
-    with _write(db):
-        for mid in message_ids:
-            refs = db.execute(
-                """SELECT source_ref FROM jobs WHERE source=?
-                AND (source_ref=? OR instr(source_ref, ? || ':img:')=1)""",
-                (source, mid, mid),
+def reconcile(source, candidates, *, retain=None, data_home=None):
+    """Publish a fully validated snapshot and revoke removed references in one write.
+
+    retain(ref, pack, scope) protects untouched records in incremental IM syncs.
+    A removed claim cannot later stage text, even if a decoder is still running.
+    """
+    source = media.canonical_source(source)
+    candidates = list(candidates)
+    if not candidates and not queue_path(data_home).exists():
+        return
+    with closing(connect(data_home)) as db, _write(db):
+        current = {(j["source_ref"], j["pack"]) for j in candidates}
+        removed = set()
+        published_keys = set()
+        for table in ("jobs", "staged_results", "results"):
+            published = "committed_batch_id IS NOT NULL" if table == "results" else "0"
+            for ref, pack, scope, committed in db.execute(
+                f"SELECT source_ref,pack,scope_key,{published} FROM {table} WHERE source=?",
+                (source,),
+            ):
+                if committed:
+                    published_keys.add((source, ref, pack))
+                if (ref, pack) not in current and not (
+                    retain and retain(ref, pack, scope)
+                ):
+                    removed.add((source, ref, pack))
+        for table in ("jobs", "staged_results", "results"):
+            db.executemany(
+                f"DELETE FROM {table} WHERE source=? AND source_ref=? AND pack=?",
+                removed,
             )
-            removed = [(source, ref) for (ref,) in refs if ref not in keep]
-            for table in ("jobs", "results"):
-                db.executemany(
-                    f"DELETE FROM {table} WHERE source=? AND source_ref=?", removed
+        if not published_keys.isdisjoint(removed):
+            _bump(db, source)
+        if candidates and media.multimodal_enabled(source, data_home):
+            for job in candidates:
+                enqueue(source, **job, db=db)
+
+
+def _recover_skipped(db, source, pack, data_home):
+    with _write(db):
+        pairs = db.execute(
+            """
+            SELECT DISTINCT source,pack FROM jobs WHERE status='skipped' AND error IS NULL
+            AND (? IS NULL OR source=?) AND (? IS NULL OR pack=?)
+        """,
+            (source, source, pack, pack),
+        ).fetchall()
+        for key, operation in pairs:
+            if operation in media.available_packs(key, data_home):
+                db.execute(
+                    """UPDATE jobs SET status='pending',attempts=0,started_at=NULL,
+                              finished_at=NULL,retry_at=0 WHERE source=? AND pack=?
+                              AND status='skipped' AND error IS NULL""",
+                    (key, operation),
                 )
 
 
@@ -521,6 +674,22 @@ def _load(job, home):
 def _extract(job, home, packs):
     from .feishu import content
 
+    if job["source"] == "wechat":
+        from . import wechat_media as wm
+        from .wechat_local import _import_scope, _included
+
+        loc = json.loads(job["locator_json"])
+        _locator("wechat", loc)
+        peer = loc["peer"]
+        expected = ("group:id:" if peer.endswith("@chatroom") else "direct:id:") + peer
+        if (
+            job["scope_key"] != expected
+            or (home / "wechat/paused").exists()
+            or not _included(_import_scope(home / "wechat"), peer)
+        ):
+            raise PermissionError
+        if recognized := wm.snapshot_recognition(loc, job["pack"]):
+            return recognized
     raw, suffix = _load(job, home)
     kind = PACK_KINDS[job["pack"]]
     if kind == "file" and suffix in content.TEXT_FILES:
@@ -595,7 +764,7 @@ def _finish(db, job, state, text="", error=None):
         if state == "done":
             db.execute(
                 """
-                INSERT OR REPLACE INTO results(source,source_ref,pack,media_kind,message_time_ms,
+                INSERT OR REPLACE INTO staged_results(source,source_ref,pack,media_kind,message_time_ms,
                     chat_title,sender,mine,direct_key,scope_key,content_hash,extracted_text,created_at)
                 SELECT source,source_ref,pack,media_kind,message_time_ms,chat_title,sender,mine,
                     direct_key,scope_key,?,?,? FROM jobs WHERE job_id=?
@@ -612,8 +781,11 @@ def drain(data_home=None, *, limit=1, source=None, pack=None):
     from .feishu.transport import Problem
 
     home = Path(data_home) if data_home is not None else media.data_home()
+    if source is not None:
+        source = media.canonical_source(source)
     items = []
     with closing(connect(home)) as db:
+        _recover_skipped(db, source, pack, data_home)
         for _ in range(limit):
             job = _claim(db, source, pack)
             if not job:
@@ -685,6 +857,11 @@ def main(argv=None):
             result = media.set_multimodal_enabled(
                 args.source, args.enabled == "true", home
             )
+            if args.enabled == "true" and queue_path(home).exists():
+                with closing(connect(home)) as db:
+                    _recover_skipped(
+                        db, media.canonical_source(args.source), None, home
+                    )
     except (ValueError, sqlite3.Error, OSError):
         print(json.dumps({"error": "media_storage"}))
         return 1

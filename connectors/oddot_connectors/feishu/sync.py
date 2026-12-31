@@ -8,13 +8,18 @@ import os
 import sqlite3
 import tempfile
 import time
+from importlib.util import find_spec
 from pathlib import Path
 
-from .. import accounts, filter_gate, media_queue
+from .. import accounts, filter_gate, media
 from .content import Enrichment
 from .extra import supplement
 from .query import Reader
 from .transport import DEFAULT_HOME, OfficialCLI, Problem, Transport
+
+# Legacy detached reader.pyz packages only the text reader and media.py.
+# Never fall back to an interpreter or modules outside that isolated payload.
+HAS_QUEUE = find_spec("oddot_connectors.media_queue") is not None
 
 
 def atomic(path, value):
@@ -113,9 +118,9 @@ class FeishuConnector(Reader):
     def __init__(self, home=DEFAULT_HOME, transport: Transport | None = None, *, source=None):
         super().__init__(home)
         slot = self.home.parent.name
-        self.source = source or (slot if accounts.batch_provider(slot) == "feishu" else None) or (
+        self.source = media.canonical_source(source or (slot if accounts.batch_provider(slot) == "feishu" else None) or (
             accounts.active if accounts.provider == "feishu" else "feishu"
-        )
+        ))
         if transport is None and (self.home/"use-token").exists():
             from ..auth import load
             from .oauth import get_token
@@ -185,10 +190,14 @@ class FeishuConnector(Reader):
                     db.execute("UPDATE chats SET active=0")
                     db.commit()
             atomic(old, cfg)
+            selected = (ids if all_chats else set(include)) - set(exclude)
+            if HAS_QUEUE and self.db.exists():
+                from .. import media_queue
+                media_queue.reconcile(self.source, (), retain=lambda ref, pack, scope: scope in selected)
             return {
                 "connected": True,
                 "scope": cfg["scope"],
-                "selected": len((ids if all_chats else set(include)) - set(exclude)),
+                "selected": len(selected),
             }
 
     def sync(self, full=False):
@@ -224,6 +233,8 @@ class FeishuConnector(Reader):
         if not uid or uid != cfg["user"] or app != cfg["app"]:
             raise Problem("wrong_profile")
         self.enrichment = Enrichment(self.transport, source=self.source, home=self.home)
+        if not HAS_QUEUE:
+            self.enrichment.capabilities = set()
         end = int(time.time())
         self.db.touch(mode=0o600, exist_ok=True)
         with contextlib.closing(sqlite3.connect(self.db, timeout=30)) as db:
@@ -320,12 +331,15 @@ class FeishuConnector(Reader):
                 if (full or cid == audit_id) and not errs:
                     db.execute("INSERT OR REPLACE INTO audits VALUES(?,?)", (cid, end))
             db.commit()
+            errors = extra + [e for _, es in result for e in es]
+            if HAS_QUEUE and not errors:
+                self.enrichment.publish(db)
             total = db.execute("SELECT count(*) FROM messages").fetchone()[0]
             return {
                 "chats": len(chats),
                 "seen": sum(n for n, _ in result),
                 "new": total - before,
-                "errors": extra + [e for _, es in result for e in es],
+                "errors": errors,
                 "total": total,
             }
 
@@ -357,20 +371,11 @@ class FeishuConnector(Reader):
                            ((key, key) for key in dropped))
             db.executemany("DELETE FROM media_pending WHERE id=?", ((key,) for key in dropped))
             db.executemany("DELETE FROM checked WHERE id=?", ((key,) for key in dropped))
-        revoked = dropped | {m["message_id"] for m in kept if m.get("deleted")}
-        enqueue = self.enrichment.capabilities and any(
-            m["msg_type"] in ("audio", "image", "media", "video", "file", "post") for m in kept
-        )
-        need_queue = enqueue or (revoked and media_queue.queue_path().exists())
-        with (contextlib.closing(media_queue.connect()) if need_queue else contextlib.nullcontext()) as queue:
-            if queue is not None and revoked:
-                media_queue.revoke_messages(queue, self.source, revoked)
-            for m in kept:
-                if enqueue and not m.get("deleted"):
-                    texts = self.enrichment.schedule(originals[m["message_id"]], db, queue, uid)
-                    if texts:
-                        m = dict(m, body=m["body"] + "\n[本机提取] " + "\n".join(texts))
-                save(db, m, cid, uid)
+        for m in kept:
+            save(db, m, cid, uid)
+            if (self.enrichment.capabilities and not m.get("deleted")
+                    and m["msg_type"] in ("audio", "image", "media", "video", "file", "post")):
+                self.enrichment.collect(originals[m["message_id"]], db, uid)
 
     def pull(self, c, uid, end, full, shared=None):
         cid = c["chat_id"]

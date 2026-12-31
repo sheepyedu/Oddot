@@ -257,45 +257,62 @@ class Enrichment:
     def __init__(self, transport, *, source=None, home=None):
         self.resource = getattr(transport, "resource", None)
         self.lock = threading.Lock()
-        self.source = source
+        self.source = media.canonical_source(source) if source else None
         self.home = home
+        self.pending = {}
         self.capabilities = media.available_packs(source)
         self.remaining = 24
         self.deadline = time.monotonic() + 75
 
-    def schedule(self, message, db, queue, uid):
-        """Called only for messages retained by the privacy filter."""
-        from .. import media_queue
-
+    def collect(self, message, db, uid):
+        """Hold pointers until every chat worker and the privacy filter have succeeded."""
         cid, mid = message["chat_id"], message["message_id"]
         rev = int(message.get("update_time") or message["create_time"])
         row = db.execute("SELECT updated,deleted FROM messages WHERE id=? AND chat=?", (mid, cid)).fetchone()
-        if row and (row[1] or row[0] > rev):
-            return []
-        items = list(attachments(message))
-        if row and row[0] < rev:
-            media_queue.revoke_messages(queue, self.source, [mid], keep={item[0] for item in items})
-        if not items:
-            return []
+        if not row or row[1] or row[0] != rev:
+            return
         title, mode = db.execute("SELECT name,mode FROM chats WHERE id=?", (cid,)).fetchone()
         author = message.get("sender")
         sender = author.get("id") if isinstance(author, dict) else None
         person = db.execute("SELECT name FROM people WHERE id=?", (sender,)).fetchone()
         direct = hashlib.sha256(f"{self.source}:{cid}".encode()).hexdigest() if mode == "p2p" else None
-        cached = []
-        for ref, kind, pack, locator in items:
+        candidates = []
+        for ref, kind, pack, locator in attachments(message):
             if pack not in self.capabilities:
                 continue
-            text = media_queue.enqueue(
-                self.source, ref, pack, kind, dict(locator, account_dir=str(self.home)),
-                int(message["create_time"]), chat_title=redact(title or ""),
-                sender=redact(person[0]) if person else "", mine=int(sender == uid) if sender else None,
-                direct_key=direct, scope_key=cid, db=queue,
-            )
-            if text:
-                cached.append(text)
+            candidates.append({
+                "source_ref": ref, "pack": pack, "media_kind": kind,
+                "locator": dict(locator, account_dir=str(self.home)),
+                "message_time_ms": int(message["create_time"]), "chat_title": redact(title or ""),
+                "sender": redact(person[0]) if person else "", "mine": int(sender == uid) if sender else None,
+                "direct_key": direct, "scope_key": cid,
+            })
+        with self.lock:
+            self.pending[mid] = (rev, candidates)
         db.execute("DELETE FROM media_pending WHERE id=?", (mid,))
-        return cached
+
+    def publish(self, db):
+        from .. import media_queue
+
+        if not self.pending and not media_queue.queue_path().exists():
+            return
+        # The IM store is incremental. Keep existing, unvisited media only if
+        # the parent is still present, active, and not recalled or filtered out.
+        active = {mid: (chat, rev) for mid, chat, rev in db.execute("""
+            SELECT m.id,m.chat,m.updated FROM messages m JOIN chats c ON c.id=m.chat
+            WHERE c.active AND NOT m.deleted AND m.sender NOT IN ('','unknown')
+            AND m.kind IN ('audio','image','media','video','file','post')
+        """)}
+        accepted = {mid: items for mid, (rev, items) in self.pending.items()
+                    if mid in active and active[mid][1] == rev}
+
+        def retain(ref, pack, scope):
+            mid = ref.partition(":img:")[0]
+            return (mid in active and active[mid][0] == scope
+                    and (mid not in accepted or pack not in self.capabilities))
+
+        media_queue.reconcile(self.source, (job for items in accepted.values() for job in items),
+                              retain=retain)
 
     def render(self, message, db=None):
         base = body(message)

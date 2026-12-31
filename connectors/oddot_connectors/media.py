@@ -22,12 +22,18 @@ KINDS = {"image":"ocr", "video":"frames", "media":"frames", "audio":"transcribe"
 MULTIMODAL_SOURCES = ("feishu", "feishu-workspace", "wechat", "wechat-export")
 
 
-def provider(source: str) -> str:
+def canonical_source(source: str) -> str:
     if source in MULTIMODAL_SOURCES:
         return source
-    if re.fullmatch(r"(?:feishu@|account-feishu-)[1-9][0-9]{0,8}", source):
-        return "feishu"
+    match = re.fullmatch(r"(?:feishu@|account-feishu-)([2-9]|[1-9][0-9]{1,8})", source)
+    if match:
+        return "account-feishu-" + match[1]
     raise ValueError("unsupported_source")
+
+
+def provider(source: str) -> str:
+    key = canonical_source(source)
+    return "feishu" if key.startswith("account-feishu-") else key
 
 
 def private_folder(root=None, *, create=False):
@@ -63,23 +69,29 @@ def _sources(path):
         if not stat.S_ISREG(info.st_mode) or info.st_size > 65536 or info.st_nlink != 1:
             raise ValueError("unsafe_media_config")
         config = json.loads(stream.read(65537))
-    if (not isinstance(config, dict) or config.get("version") != 1
-            or not isinstance(config.get("sources"), dict)):
+    if (not isinstance(config, dict) or type(config.get("version")) is not int or config["version"] != 1
+            or not isinstance(config.get("sources"), dict)
+            or any(type(value) is not bool for value in config["sources"].values())):
         raise ValueError("invalid_media_config")
-    return config["sources"]
+    sources = config["sources"]
+    for key in list(sources):
+        if key.startswith("feishu@"):
+            # An explicit canonical grant (including False) wins over the legacy alias.
+            sources.setdefault(canonical_source(key), sources.pop(key))
+    return sources
 
 
 def multimodal_enabled(source: str, data_home: Path | None = None) -> bool:
     try:
-        base = provider(source)
+        key = canonical_source(source)
         sources = _sources(multimodal_config_path(data_home))
-        return sources.get(source, sources.get(base)) is True
+        return sources.get(key) is True
     except (OSError, ValueError, TypeError, RecursionError):
         return False
 
 
 def set_multimodal_enabled(source: str, enabled: bool, data_home: Path | None = None) -> dict:
-    provider(source)
+    source = canonical_source(source)
     if type(enabled) is not bool:
         raise ValueError("invalid_media_setting")
     folder = private_folder(data_home, create=True)

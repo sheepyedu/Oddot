@@ -118,11 +118,10 @@ def test_enrichment_is_gated_cached_and_revoked(tmp_path, monkeypatch, request):
         ("d", "file_d", "file"),
     ]
     payload = json.dumps(gateway.calls, ensure_ascii=False)
+    for mid, term in zip("abcd", ("语音转写", "截图识别", "视频关键帧", "说明书")):
+        assert term in payload and not c.search(keyword=term)
+        assert term in media_queue.get_committed_text("feishu", mid)
     for term in (
-        "语音转写",
-        "截图识别",
-        "视频关键帧",
-        "说明书",
         "评审卡片",
         "评审通过",
         "报价确认",
@@ -141,6 +140,7 @@ def test_enrichment_is_gated_cached_and_revoked(tmp_path, monkeypatch, request):
     gateway.decide = lambda row: row["id"] not in ("c", "q")
     c.sync(full=True)
     assert not c.search(keyword="视频关键帧") and not c.search(keyword="报价确认")
+    assert not media_queue.get_committed_text("feishu", "c")
     api.items[0]["deleted"] = True
     c.sync()
     assert not c.search(keyword="语音转写")
@@ -403,16 +403,20 @@ def test_opt_in_embedded_images_and_local_recordings(tmp_path, monkeypatch):
     )
     assert "Body" in rows[0][4] and len(calls) == 3
     assert all("/download" not in uri for uri in calls)
+    assert media_queue.drain()["status"]["staged_results"] == 1
+    media_queue.commit_batch()
+    assert media_queue.get_committed_text("feishu-workspace", rows[0][0] + ":attachment:0") == "图中单价"
     (tmp_path / "minutes-demo.m4a").write_bytes(b"synthetic")
     (tmp_path / "vc-demo.mp4").write_bytes(b"synthetic2")
     (tmp_path / "unrelated.mp4").write_bytes(b"must not be opened")
     (tmp_path / "vc-symlink.mp4").symlink_to(tmp_path / "unrelated.mp4")
     rows = cs.feishu_workspace_sync("", str(tmp_path))
     assert len(rows) == 2 and "录音转写" not in str(rows) and "录制画面" not in str(rows)
-    assert media_queue.drain(limit=10)["status"]["staged_results"] == 3
+    assert media_queue.drain(limit=10)["status"]["staged_results"] == 2
+    media_queue.commit_batch()
     with closing(media_queue.connect()) as db:
         assert {row[0] for row in db.execute("SELECT extracted_text FROM results")} == {
-            "图中单价", "录音转写", "录制画面"
+            "录音转写", "录制画面"
         }
 
 

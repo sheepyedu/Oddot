@@ -70,25 +70,19 @@ def test_zip_media_and_deduplication(tmp_path, monkeypatch):
     )
     result = inspect_file(source, show=True)
     assert not calls
-    assert media_queue.status()["total_pending"] == 5
     inspect_file(source)
-    assert media_queue.drain(limit=10)["processed"] == 5
-    media_queue.commit_batch()
     result = inspect_file(source, show=True)
-    assert len(calls) == 2  # Distinct messages, each processed once across reads.
+    assert not calls and not media_queue.queue_path().exists()
     text = "\n".join(x["body"] for x in result["rows"])
     assert result["messages"] == 7
     for word in (
-        "opening time",
         "poster",
         "reservation",
-        "1 秒",
         "garden",
-        "visit on Sunday",
         "meeting",
     ):
         assert word in text
-    for word in ("wxid_", "@chatroom", "media/", "withdrawn", "sticker"):
+    for word in ("wxid_", "@chatroom", "media/", "withdrawn", "sticker", "opening time", "visit on Sunday"):
         assert word not in json.dumps(result)
     assert set(tmp_path.iterdir()) == {source, tmp_path / "home"}
 

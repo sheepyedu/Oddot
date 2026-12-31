@@ -430,7 +430,10 @@ def _snapshot(item, media):
             message["transcript"] = _protobuf_bytes(nested, 2).decode("utf-8")
         except (ValueError, IndexError):
             pass
-    return render(message, media=media, ref=item["ref"], context={
+    ref = item["ref"]
+    if ref and type(message.get("local_type")) is int:
+        ref = dict(ref, local_type=message["local_type"])
+    return render(message, media=media, ref=ref, context={
         "chat_title": item.get("chat", ""), "sender": item.get("sender", ""),
         "mine": item.get("mine") if type(item.get("mine")) is bool else None,
     })
@@ -447,7 +450,7 @@ def main():
         hits = []
         count = 0
         term = request["term"].casefold()
-        for row in read(Path(request["archive"])):
+        for row in read(Path(request["archive"]), persist_queue=False):
             count += 1
             text = row["body"] or ""
             index = text.casefold().find(term)

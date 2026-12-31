@@ -108,8 +108,10 @@ class DirectoryMediaLoader:
     def __init__(self, root):
         self.root = Path(root).expanduser().absolute()
 
-    def locator(self, name):
-        for relative in candidates(name):
+    def locator(self, name, *, siblings=True):
+        for index, relative in enumerate(candidates(name)):
+            if index and not siblings:
+                break
             path = self.root / relative
             try:
                 with _opened(path) as fd:
@@ -396,6 +398,82 @@ def _snapshot_voice(base, ref):
         db.close()
 
 
+def snapshot_message(ref, pack):
+    """Revalidate the scoped message and read bounded metadata only at drain time."""
+    table, shard, peer = ref["table"], ref["shard"], ref["peer"]
+    if (not isinstance(peer, str) or not peer or len(peer) > 512
+            or table != "Msg_" + hashlib.md5(peer.encode(), usedforsecurity=False).hexdigest()
+            or not re.fullmatch(r"message_[0-9]+\.db", shard)
+            or not all(type(ref.get(k)) is int for k in ("server", "local", "time"))):
+        raise PermissionError
+    path = Path(ref["base"]) / "message" / shard
+    if not path.is_absolute() or path.resolve() != path or not path.is_file():
+        raise PermissionError
+    db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=0.25)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA temp_store=MEMORY")
+        deadline = time.monotonic() + 1
+        db.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
+        columns = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+        if not {"local_type", "local_id", "server_id", "create_time"} <= columns:
+            raise PermissionError
+        bounded = [
+            f"CASE WHEN length(CAST({field} AS BLOB)) BETWEEN 1 AND {limit} THEN CAST({field} AS BLOB) END"
+            if field in columns else "NULL"
+            for field, limit in (("message_content", 256 * 1024), ("compress_content", 256 * 1024),
+                                 ("packed_info_data", 64 * 1024))
+        ]
+        rows = db.execute(
+            f"""SELECT local_type,{','.join(bounded)} FROM {table}
+                WHERE local_id=? AND coalesce(server_id,0)=? AND create_time=? LIMIT 2""",
+            (ref["local"], ref["server"], ref["time"]),
+        ).fetchall()
+    finally:
+        db.close()
+    if len(rows) != 1:
+        raise PermissionError
+    local_type, content, compressed, packed = rows[0]
+    code = local_type & 0xffffffff
+    if code not in {"ocr": (3,), "frames": (43, 62), "transcribe": (34,), "document": (49,)}[pack]:
+        raise PermissionError
+    if "local_type" in ref and (ref["local_type"] & 0xffffffff) != code:
+        raise PermissionError
+    return code, content, compressed, packed
+
+
+def snapshot_recognition(ref, pack):
+    """Use only embedded recognition fields. Never treat arbitrary message text as a path."""
+    from .wechat_content import _protobuf_bytes, _xml, clean
+
+    code, content, compressed, packed = snapshot_message(ref, pack)
+    if code == 34 and packed:
+        try:
+            transcript = _protobuf_bytes(_protobuf_bytes(packed, 5), 2).decode("utf-8")
+            if transcript.strip():
+                return clean(transcript)
+        except (ValueError, IndexError):
+            pass
+    if code == 49:
+        return ""
+    for raw in (compressed, content):
+        if not raw:
+            continue
+        if raw.startswith(b"\x28\xb5\x2f\xfd"):
+            raw = _run([_tool("zstd"), "-dcq"], raw, time.monotonic() + 1, 256 * 1024)
+        try:
+            xml = _xml(re.sub(r"^[^:\s]{1,128}:\r?\n(?=<)", "", raw.decode("utf-8"), count=1))
+        except UnicodeDecodeError:
+            continue
+        if xml is not None:
+            for node in xml.iter():
+                for field in ("transcript", "transtext", "voicetrans", "voicetext") if code == 34 else ("ocr", "ocr_text"):
+                    if value := node.get(field) or node.findtext(field):
+                        return clean(value)
+    return ""
+
+
 def snapshot_file(kind, ref):
     # Construct names from trusted SQLite row metadata, never from message text.
     if not re.fullmatch(r"Msg_[a-f0-9]{32}", ref["table"]) or not re.fullmatch(
@@ -422,11 +500,13 @@ def snapshot_data(kind, ref):
 
 
 class QueuedMedia:
-    """One lazy queue connection per import or search, with no decoder on the read path."""
+    """Buffer export jobs until validation, and never project extracted text into an event."""
 
-    def __init__(self, source, loader=None):
+    def __init__(self, source, loader=None, *, transient=False):
         self.source = source
         self.loader = loader
+        self.transient = transient
+        self.candidates = {}
         self.capabilities = shared.available_packs(source)
         self.db = None
 
@@ -438,6 +518,19 @@ class QueuedMedia:
     def __bool__(self):
         return bool(self.capabilities)
 
+    def publish(self, rows):
+        from importlib.util import find_spec
+        # The isolated archive probe can ship with only the text projection.
+        if find_spec("oddot_connectors.media_queue") is None:
+            return
+        from . import media_queue
+        accepted = {row[0] for row in rows}
+        jobs = (job for key, group in self.candidates.items() if key in accepted for job in group)
+        media_queue.reconcile(
+            self.source, jobs,
+            retain=lambda ref, pack, scope: pack not in self.capabilities and ref.split(":attachment:")[0] in accepted,
+        )
+
     def extract(self, kind, path, ref=None, *, source_ref="", message_time_ms=0, scope_key="",
                 chat_title="", sender="", mine=None, direct_key=None, index=0):
         pack = shared.KINDS.get(kind)
@@ -445,7 +538,7 @@ class QueuedMedia:
             return []
         from . import media_queue
         from .wechat_content import clean
-        if ref:
+        if ref and self.source == "wechat":
             fields = ("base", "shard", "table", "peer", "server", "local", "time")
             if (not all(type(ref.get(k)) is int for k in ("time", "server", "local"))
                     or not all(isinstance(ref.get(k), str) and ref[k] for k in fields[:4])
@@ -453,29 +546,41 @@ class QueuedMedia:
                     or not re.fullmatch(r"message_[0-9]+\.db", ref["shard"])):
                 return []
             loc = {"kind": "wechat_snapshot", **{k: ref[k] for k in fields}}
-            scope_key = ref["peer"]
+            if type(ref.get("local_type")) is int:
+                loc["local_type"] = ref["local_type"] & 0xffffffff
+            group = ref["peer"].endswith("@chatroom")
+            scope_key = ("group:id:" if group else "direct:id:") + ref["peer"]
             source_ref = ref["table"] + ":" + (
                 f"s{ref['server']}" if ref["server"] else f"{ref['shard']}:l{ref['local']}"
             )
             message_time_ms = ref["time"] * 1000
-            if not scope_key.endswith("@chatroom"):
+            if not group:
                 direct_key = hashlib.sha256(("wechat-peer\0" + ref["table"]).encode()).hexdigest()[:24]
-        elif self.loader and path and Path(path).suffix.lower()[1:] in EXTENSIONS[kind]:
+        elif self.source == "wechat-export" and self.loader and path and Path(path).suffix.lower()[1:] in EXTENSIONS[kind]:
             loc = self.loader.locator(path)
         else:
             return []
         if not loc or not source_ref:
             return []
+        parent = source_ref
         if index:
             source_ref += f":attachment:{index}"
+        job = {
+            "source_ref": source_ref, "pack": pack, "media_kind": media_queue.PACK_KINDS[pack],
+            "locator": loc, "message_time_ms": message_time_ms,
+            "chat_title": clean(chat_title, 100), "sender": clean(sender, 100),
+            "mine": mine, "direct_key": direct_key, "scope_key": scope_key,
+        }
+        if self.source == "wechat-export":
+            self.candidates.setdefault(parent, []).append(job)
+            return []
+        if self.transient:
+            text = media_queue.get_committed_text(self.source, source_ref, pack)
+            return [text] if text else []
         if self.db is None:
             self.db = media_queue.connect()
-        text = media_queue.enqueue(
-            self.source, source_ref, pack, media_queue.PACK_KINDS[pack], loc, message_time_ms,
-            chat_title=clean(chat_title, 100), sender=clean(sender, 100), mine=mine,
-            direct_key=direct_key, scope_key=scope_key, db=self.db,
-        )
-        return [text] if text else []
+        media_queue.enqueue(self.source, **job, db=self.db)
+        return []
 
 
 class Media:

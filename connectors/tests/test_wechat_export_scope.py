@@ -191,9 +191,10 @@ def test_weflow_media_scope_before_extraction_and_stable_keys(tmp_path, monkeypa
             "concert ticket",
             "video appointment",
             "voice appointment",
-            "letter contents",
         )
     )
+    assert media_queue.get_committed_text("wechat-export", rows[-1][0]) == "letter contents"
+    assert "letter contents" not in str(rows)
     assert all(
         word not in str(rows)
         for word in (
