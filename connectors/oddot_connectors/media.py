@@ -1,4 +1,6 @@
 """Oddot media v1. The host supplies bytes, never URLs, file names or credentials."""
+from __future__ import annotations
+
 import base64
 import fcntl
 import hashlib

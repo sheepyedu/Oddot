@@ -1,5 +1,7 @@
 """Deferred, opt-in attachment processing. The queue contains references and text only."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json

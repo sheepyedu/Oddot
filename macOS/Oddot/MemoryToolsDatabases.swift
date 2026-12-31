@@ -247,8 +247,11 @@ extension MemoryTools {
                 return false
             }
             if ExtraSource.ids.contains(source) {
-                guard includePrivate, !memoryOnly, let feed=ExtraSource.info(source),feed.installed(root),feed.receipt(root) != nil,
-                    (try? ConnectorTiming.load(root)[source]?.enabled) != false else {return false}
+                guard includePrivate, !memoryOnly, let feed = ExtraSource.info(source), feed.installed(root),
+                    feed.receipt(root) != nil,
+                    let timingRules = try? ConnectorTiming.load(root),
+                    timingRules[source]?.enabled != false
+                else { return false }
             }
             if let slug = OpenConnector.slug(fromRuntimeID: source) {
                 let openBase = OpenConnector.baseFolder(root: root)

@@ -380,7 +380,20 @@ struct DreamInputs {
     private mutating func database(_ source: String, allowed: Set<String>) throws {
         if source == "feishu-workspace" {
             guard let workspace = ExtraSource.info(source), workspace.installed(root),
-                  workspace.receipt(root) != nil, (try? ConnectorTiming.load(root)[source]?.enabled) != false
+                  workspace.receipt(root) != nil,
+                  let timingRules = try? ConnectorTiming.load(root),
+                  timingRules[source]?.enabled != false
+            else { throw MemoryTools.Issue.unavailable }
+        }
+        if let slug = OpenConnector.slug(fromRuntimeID: source) {
+            let openBase = OpenConnector.baseFolder(root: root)
+            let openDir = OpenConnector.folder(root: root, slug: slug)
+            guard (try? openBase.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+                  (try? openDir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+                  let connector = OpenConnector.load(slug: slug, root: root),
+                  connector.receipt != nil,
+                  let timingRules = try? ConnectorTiming.load(root),
+                  timingRules[source]?.enabled != false
             else { throw MemoryTools.Issue.unavailable }
         }
         if source == "wecom", FileManager.default.fileExists(atPath: root.appendingPathComponent("wecom/failure").path) {
@@ -390,7 +403,14 @@ struct DreamInputs {
               let projection = MemoryTools.projection(source, scopeStart: 3, allowed: allowed) else {
             throw MemoryTools.Issue.unavailable
         }
-        let folder = projection.file == "local_agents/refs" ? "local_agents" : ConnectorAccount.folder(source)
+        let folder: String
+        if let slug = OpenConnector.slug(fromRuntimeID: source) {
+            folder = "open-connectors/\(slug)"
+        } else if projection.file == "local_agents/refs" {
+            folder = "local_agents"
+        } else {
+            folder = ConnectorAccount.folder(source)
+        }
         guard !FileManager.default.fileExists(atPath: root.appendingPathComponent(folder + "/paused").path) else {
             throw MemoryTools.Issue.unavailable
         }

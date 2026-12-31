@@ -468,8 +468,11 @@ def main():
         if not count:
             raise ValueError("empty_transcript")
         return {"ok": True, "rows": hits}
+    batch = request["batch"]
+    if not any(item.get("ref") for item in batch):
+        return [_snapshot(item, None) for item in batch]
     with closing(QueuedMedia("wechat")) as media:
-        return [_snapshot(item, media) for item in request["batch"]]
+        return [_snapshot(item, media) for item in batch]
 
 
 if __name__ == "__main__":
