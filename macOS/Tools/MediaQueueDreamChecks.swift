@@ -386,6 +386,9 @@ import SQLite3
         var lock: OpaquePointer?
         precondition(sqlite3_open(queue(root).path, &lock) == SQLITE_OK)
         defer { sqlite3_close(lock) }
+        // Wait for the previous drain to release its short writer transaction
+        // before simulating contention. The clear must still be blocked below.
+        precondition(sqlite3_busy_timeout(lock, 5000) == SQLITE_OK)
         precondition(sqlite3_exec(lock, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
         NotificationCenter.default.post(name: .init("oddot.mediaQueue.clearSource"), object: nil, userInfo: ["source": "feishu"])
         try await Task.sleep(for: .milliseconds(100))
