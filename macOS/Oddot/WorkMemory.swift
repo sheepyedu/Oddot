@@ -86,8 +86,14 @@ struct WorkMemoryScope: Codable, Hashable, Sendable {
 }
 
 @MainActor final class WorkMemoryGrant {
+    // Mirror the source families covered by WorkSourceScope.snapshot. The
+    // grant still checks account, scope and revocation at read time.
+    nonisolated static func canSelect(_ item: ConnectorInfo) -> Bool {
+        item.dreamEnabled && (item.id == "wechat" || ConnectorInfo.managedSources.contains(item.provider))
+    }
+
     static var enabled: Set<String> {
-        Set(ConnectorHub.shared.items.filter(\.dreamEnabled).map(\.id))
+        Set(ConnectorHub.shared.items.filter(WorkMemoryGrant.canSelect).map(\.id))
     }
     weak var app: OddotStore?
     let scope: WorkMemoryScope
@@ -192,7 +198,7 @@ struct WorkMemoryMenu: View {
             ForEach(WorkMemoryScope.Mode.allCases, id: \.self) { mode in
                 if mode == .selected {
                     Menu {
-                        let enabled = hub.items.filter(\.dreamEnabled)
+                        let enabled = hub.items.filter(WorkMemoryGrant.canSelect)
                         if enabled.isEmpty { Text(en ? "No authorized connectors" : "暂无已授权连接器") }
                         ForEach(enabled) { source in
                             Toggle(
@@ -241,10 +247,10 @@ struct WorkMemoryMenu: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .task(
-            id: hub.items.filter(\.dreamEnabled).map(\.id).sorted().joined(separator: ",")
+            id: hub.items.filter(WorkMemoryGrant.canSelect).map(\.id).sorted().joined(separator: ",")
                 + String(hub.lastRefresh?.timeIntervalSince1970 ?? 0)
         ) {
-            let sources = Set(hub.items.filter(\.dreamEnabled).map(\.id))
+            let sources = Set(hub.items.filter(WorkMemoryGrant.canSelect).map(\.id))
             let root = work.memoryApp?.home.deletingLastPathComponent() ?? ConnectorBridge.home
             let reads = await Task.detached(priority: .utility) { WorkSourceScope.snapshot(sources, root: root) }
                 .value
