@@ -29,15 +29,20 @@ enum DreamRemoteCodexInputs {
 
     // An edited desktop folder takes effect for offline reads immediately, before
     // the next probe or the next timer has had a chance to reconcile SQLite.
-    private struct Subscription: Decodable, Equatable {
+    struct Subscription: Decodable, Equatable {
         let id: String
         let codexDataDir: String
         let sshEnabled: Bool
         let syncRemoteCodex: Bool
 
         static func load(_ root: URL) throws -> [String: Self] {
+            try loadIfPresent(root) ?? [:]
+        }
+
+        // The connector card distinguishes a CLI-only install from a saved empty list.
+        static func loadIfPresent(_ root: URL) throws -> [String: Self]? {
             let url = root.appendingPathComponent("remote/hosts-v1.json")
-            guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
             guard url.resolvingSymlinksInPath() == root.resolvingSymlinksInPath().appendingPathComponent("remote/hosts-v1.json")
             else { throw MemoryTools.Issue.unavailable }
             let hosts = try JSONDecoder().decode([Self].self, from: Data(contentsOf: url))

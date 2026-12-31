@@ -50,7 +50,7 @@ struct RemoteCodexConnectorCard: View {
                 .font(.caption).foregroundStyle(Aizuri.secondary)
             } else {
                 ForEach(store.profiles) { profile in
-                    let receipt = servers[profile.id]
+                    let receipt = profile.syncRemoteCodex ? servers[profile.id] : nil
                     let status = receipt?.directory == profile.codexDataDir ? receipt : nil
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
