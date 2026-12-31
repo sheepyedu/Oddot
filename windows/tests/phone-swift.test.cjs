@@ -14,14 +14,7 @@ if (process.platform === 'darwin')
     async (t) => {
       const { root, phone, life, chats } = setup(t, true)
       const sources = path.resolve(__dirname, '../../ios/Packages/OddotMobileCore/Sources/OddotMobileCore')
-      const files = [
-        'PairingURI',
-        'MobileCrypto',
-        'MobileJSON',
-        'MobileModels',
-        'MobileCategories',
-        'MobileTransportProtocol',
-      ].map((s) => path.join(sources, s + '.swift'))
+      const files = require('./phone-core.cjs').transportFiles.map((name) => path.join(sources, name + '.swift'))
       const exe = path.join(root, 'iphone')
       execFileSync('swiftc', [
         '-parse-as-library',

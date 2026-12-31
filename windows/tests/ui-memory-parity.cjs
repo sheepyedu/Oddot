@@ -14,6 +14,7 @@ import {createRoot} from 'react-dom/client'
 import './base.css'
 import {Shell} from './Shared'
 import Life from './Life'
+import Tour from './Tour'
 import './DesktopParity.css'
 import './MemoryParity.css'
 const events={}
@@ -25,11 +26,18 @@ window.jarvis={
 function App(){
   const [language,set]=useState('zh')
   const [initial,go]=useState(null)
+  const [active,setActive]=useState(true)
+  const [tour,setTour]=useState(false)
+  const [homeScope,setScope]=useState('all')
+  window.setActive=setActive
+  window.setTour=setTour
+  window.setScope=setScope
   window.go=go
   window.lang=set
-  return <Shell.Provider value={{t:(zh,en)=>language==='zh'?zh:en,boot:{settings:{lang:language}}}}>
+  return <Shell.Provider value={{t:(zh,en)=>language==='zh'?zh:en,boot:{settings:{lang:language,homeScope}}}}>
     <main data-view="memory" style={{position:'absolute',inset:0}}>
-      <Life page="memory" lang={language} initial={initial}/>
+      <Life page="memory" active={active} lang={language} initial={initial}/>
+      {tour && <Tour page="memory"/>}
     </main>
   </Shell.Provider>
 }
@@ -72,11 +80,20 @@ async function main() {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.setDefaultTimeout(4500)
+  const turns = []
+  let finish
   const life = createLife({
     root,
     sandbox: true,
     autoTick: false,
-    agents: {},
+    agents: {
+      run: async (request) => {
+        turns.push(request)
+        if (request.prompt === 'wait') await new Promise((resolve) => { finish = resolve })
+        return { text: 'Reply ' + turns.length }
+      },
+      cancel: () => finish?.(),
+    },
     emit: (key, data) =>
       page.evaluate(([key, data]) => window.emit?.(key, data), [key, data]).catch(() => {}),
   })
@@ -84,6 +101,7 @@ async function main() {
   try {
     await page.exposeFunction('invoke', async (name, p = {}) => {
       calls.push(name)
+      if (name === 'preferences') return { data: true }
       if (!name.startsWith('life.')) return { error: 'fixture only' }
       try {
         return { data: await life.handle(name.slice(5), p) }
@@ -92,9 +110,11 @@ async function main() {
       }
     })
     await page.route('**/*', (route) => route.abort())
-    await page.setContent(
-      '<html><head><meta charset="UTF-8"></head><body style="margin:0"><div id="root"></div></body></html>',
-    )
+    await page.route('https://fixture.invalid/', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: '<html><head><meta charset="UTF-8"></head><body style="margin:0"><div id="root"></div></body></html>',
+    }))
+    await page.goto('https://fixture.invalid/')
     await page.addStyleTag({ content: outputFiles.find((f) => f.path.endsWith('.css')).text })
     await page.addScriptTag({ content: outputFiles.find((f) => f.path.endsWith('.js')).text })
     const panel = page.getByTestId('life-memory')
@@ -145,6 +165,7 @@ async function main() {
     await shot('empty-dark')
     for (const [name, key] of categories) {
       await choose(name)
+      if (key === 'people') await b('隐藏示例').click()
       await artwork('[data-hero=' + key + ']', 885)
       await shot('empty-' + key)
       await panel.locator('.mp-welcome .lf-row button').last().click()
@@ -160,6 +181,7 @@ async function main() {
     console.log('PASS artwork · five native motifs, light/dark welcome and typed drafts')
     await b('查看示例').click()
     await panel.locator('.lf-cell').nth(14).waitFor()
+    assert.equal(await page.getByTestId('life-memory-ask').count(), 0)
     await shot('sample-dark')
     await panel.locator('.lf-cell').first().click()
     await modal.getByText('仅供预览，不会保存到记忆库。').waitFor()
@@ -182,10 +204,12 @@ async function main() {
     await panel.locator('.lf-person').nth(4).waitFor()
     await artwork('.lf-person [data-portrait]')
     await shot('sample-people')
-    await b('家人 · 3').click()
+    await b('亲人 · 3').click()
     assert.equal(await panel.locator('.lf-person').count(), 3)
     await panel.locator('.lf-person').first().click()
-    await detail.getByText('家人', { exact: true }).waitFor()
+    await panel.getByTestId('people-profile').getByText('亲人', { exact: true }).waitFor()
+    await b('查看详情').click()
+    await detail.getByText('亲人', { exact: true }).waitFor()
     await close()
     assert.equal(await panel.getByTestId('people-import-open').count(), 0)
     for (const [title, key, kind, n] of [
@@ -351,13 +375,130 @@ async function main() {
     await close()
     await choose('总览')
     await panel.locator('.lf-cell').nth(32).waitFor()
-    const prompt = panel.locator('.mp-agent textarea')
+    const ask = panel.getByTestId('life-memory-ask')
+    const chat = page.getByTestId('life-memory-chat')
+    const prompt = chat.locator('textarea')
+    const button = (name) => chat.getByRole('button', { name, exact: true })
+    const options = () => button('对话选项').click()
+    const focused = (locator) => locator.evaluate((el) => el === document.activeElement)
+    assert.equal(await panel.locator('.lf-agent, textarea').count(), 0)
+    await page.evaluate(() => window.setTour(true))
+    const tour = page.locator('.j-tour:popover-open')
+    await tour.getByText('询问记忆', { exact: true }).waitFor()
+    assert.ok(await ask.evaluate((el) => el.classList.contains('j-target')))
+    await tour.locator('[data-qa=next]').click()
+    await tour.getByText('让记忆更准确', { exact: true }).waitFor()
+    assert.ok(await ask.evaluate((el) => el.classList.contains('j-target')))
+    await ask.press('Enter')
+    await prompt.waitFor()
+    await tour.waitFor({ state: 'hidden' })
+    assert.ok(await focused(prompt))
+    await shot('ask-light')
+    await options()
+    assert.ok(await chat.getByTestId('life-allow-manual-once').isDisabled())
+    await close()
     await prompt.fill('暂存的对话草稿')
+    await prompt.press('Shift+Enter')
+    assert.equal(await prompt.inputValue(), '暂存的对话草稿\n')
+    await prompt.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+    await prompt.press('Control+Enter')
+    await close()
+    await chat.waitFor({ state: 'hidden' })
+    assert.ok(await focused(ask))
+    await tour.waitFor()
+    await page.evaluate(() => window.setTour(false))
     await choose('人物')
     await panel.locator('.lf-person').nth(23).waitFor()
-    await b('与奇异点对话').click()
-    assert.equal(await prompt.inputValue(), '暂存的对话草稿')
-    await b('与奇异点对话').click()
+    assert.equal(await ask.count(), 0)
+    await choose('总览')
+    await ask.click()
+    assert.equal(await prompt.inputValue(), '暂存的对话草稿\n')
+    await options()
+    await button('只读检索').click()
+    assert.equal(await prompt.inputValue(), '')
+    await prompt.fill('只读查询')
+    await prompt.press('Enter')
+    await chat.getByText('Reply 1').waitFor()
+    assert.ok(!turns[0].dynamicTools.some((it) => it.name === 'memory_update'))
+    await options()
+    assert.equal(await chat.getByTestId('life-allow-manual-once').count(), 0)
+    await button('搜索与整理').click()
+    assert.equal(await prompt.inputValue(), '暂存的对话草稿\n')
+    assert.equal(await chat.getByText('Reply 1').count(), 0)
+    await prompt.fill('仅本次修改指定记录')
+    const direct = chat.getByTestId('life-allow-manual-once')
+    await options()
+    await direct.click()
+    await modal.getByText('仅本次修改指定记录').waitFor()
+    await close()
+    await page.getByRole('dialog', { name: '本次允许直接编辑手动记忆？' }).waitFor({ state: 'hidden' })
+    assert.ok(await focused(prompt))
+    assert.equal(turns.length, 1)
+    await options()
+    await direct.click()
+    await modal.getByRole('button', { name: '仅本次允许并发送' }).click()
+    await chat.getByText('Reply 2').waitFor()
+    assert.doesNotMatch(turns[1].system, /protected by default/)
+    assert.equal(turns[1].history.length, 0)
+    await prompt.fill('wait')
+    await prompt.press('Enter')
+    await button('停止').waitFor()
+    await button('完成').click()
+    await ask.click()
+    await button('停止').waitFor()
+    assert.match(turns[2].system, /protected by default/)
+    await button('停止').click()
+    await chat.getByText('已停止。').waitFor()
+    await prompt.fill('受保护草稿')
+    await options()
+    await direct.click()
+    await page.evaluate(() => window.setScope('none'))
+    await chat.getByText(/记忆检索已关闭。/).waitFor()
+    assert.equal(await page.locator('dialog[open]').count(), 1)
+    assert.equal(await chat.locator('textarea,.lf-msg').count(), 0)
+    assert.equal(turns.length, 3)
+    await page.evaluate(() => window.setScope('all'))
+    await chat.getByText('Reply 2').waitFor()
+    assert.equal(await prompt.inputValue(), '受保护草稿')
+    await button('新对话').click()
+    assert.equal(await prompt.inputValue(), '')
+    await prompt.fill('新对话草稿')
+    await button('历史记录').click()
+    await modal.getByRole('button', { name: '仅本次修改指定记录' }).click()
+    assert.equal(await prompt.inputValue(), '受保护草稿')
+    await button('新对话').click()
+    assert.equal(await prompt.inputValue(), '新对话草稿')
+    await button('清空输入').click()
+    assert.ok(await focused(prompt))
+    await prompt.fill('wait')
+    await prompt.press('Enter')
+    await button('停止').waitFor()
+    await button('完成').click()
+    finish()
+    await page.waitForFunction(() => !document.querySelector('[data-testid=life-memory-ask] .lucide-message-circle'))
+    assert.equal(await chat.count(), 0)
+    await ask.click()
+    await chat.getByText('Reply 4').waitFor()
+    await prompt.fill('wait')
+    await prompt.press('Enter')
+    await button('停止').waitFor()
+    await page.evaluate(() => window.setScope('work'))
+    await chat.getByText(/工作记忆（非私密）/).waitFor()
+    assert.equal(await chat.locator('.lf-msg').count(), 0)
+    await page.evaluate(() => window.setScope('all'))
+    await chat.getByText('已停止。').waitFor()
+    await button('历史记录').click()
+    await modal.getByRole('button', { name: '仅本次修改指定记录' }).click()
+    assert.equal(await prompt.inputValue(), '受保护草稿')
+    await page.evaluate(() => window.setActive(false))
+    await chat.waitFor({ state: 'hidden' })
+    await page.evaluate(() => window.setActive(true))
+    await ask.click()
+    assert.equal(await prompt.inputValue(), '受保护草稿')
+    await button('完成').click()
+    await choose('人物')
+    await panel.locator('.lf-person').nth(23).waitFor()
+    console.log('PASS Ask Memory · tour, IME, focus, scope isolation, drafts, one-time approval, background and stop')
     await page.waitForFunction(() => document.querySelector('.lf-flow')?.dataset.motion === 'reduced')
     await page.evaluate(
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
@@ -388,7 +529,26 @@ async function main() {
     await page.evaluate(() => window.lang('en'))
     await page.setViewportSize({ width: 640, height: 570 })
     await panel.getByPlaceholder('Search memories').waitFor()
+    for (const width of [560, 624, 626, 700, 720, 762, 812, 840, 930, 640]) {
+      await page.setViewportSize({ width, height: 570 })
+      const clipped = await panel.locator('.lf-kind > button:first-child > span').evaluateAll((labels) =>
+        labels.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent),
+      )
+      assert.deepEqual(clipped, [], 'English memory labels at ' + width)
+    }
     await shot('overview-en-compact')
+    await page.evaluate(() => document.documentElement.classList.remove('light'))
+    await b('Ask Memory').click()
+    await button('Chat options').click()
+    assert.ok(await chat.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    assert.ok(await direct.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return r.left > 0 && r.right <= innerWidth && r.bottom <= innerHeight
+    }))
+    await shot('ask-en-dark-compact')
+    await close()
+    await button('Done').click()
+    await page.evaluate(() => document.documentElement.classList.add('light'))
     await openProject()
     await detail.getByRole('button', { name: 'Edit' }).waitFor()
     assert.ok(

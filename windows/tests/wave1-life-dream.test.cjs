@@ -790,3 +790,47 @@ test('UI & CSS parity guards: no cyan dot, capsule segmented pills, softDeadline
   // P1-6: Cascade delete warning text in MemoryDetail/MemoryEditor
   assert.match(tsx, /及其同步的待办将一并删除，所属项目会保留/)
 })
+
+test('memory chat isolates legacy histories and revokes live text, tools and stop results', async (t) => {
+  let scope = 'all'
+  const requests = []
+  const f = lifeFixture(t, {
+    homeScope: () => scope,
+    agents: {
+      run: (request, emit) => new Promise((resolve) => requests.push({ request, emit, resolve })),
+      cancel() {},
+    },
+  })
+  const db = createStore(f.root, f.getAt)
+  try {
+    for (const readOnly of [true, false]) {
+      const id = readOnly ? 'public' : 'protected'
+      db.put('thread', id, {
+        id, page: 'memory', readOnly, title: id, updated: f.getAt(),
+        entries: [{ id, role: 'assistant', text: id + ' fixture' }],
+      })
+    }
+  } finally {
+    db.db.close()
+  }
+  const list = (scope) => f.rpc('chat.list', { page: 'memory', scope })
+  const send = (scope) => f.rpc('chat.send', { page: 'memory', id: 'protected', scope, text: 'verify' })
+  assert.deepEqual((await list('combined')).map((r) => r.id), ['public'])
+  assert.deepEqual((await list('all')).map((r) => r.id), ['protected'])
+  await assert.rejects(send('combined'), /invalid_scope/)
+  assert.equal(requests.length, 0)
+  await send('all')
+  const first = requests[0]
+  first.emit({ type: 'delta', text: 'allowed' })
+  scope = 'combined'
+  first.emit({ type: 'delta', text: 'revoked' })
+  assert.deepEqual(f.events.filter((e) => e.name === 'life.chat').map((e) => e.data.text), ['allowed'])
+  await assert.rejects(first.request.onTool('memory_lookup', {}), /session_closed/)
+  assert.equal(await f.rpc('chat.stop', { id: 'protected' }), true)
+  first.resolve({ text: 'late response' })
+  await assert.rejects(send('all'), /invalid_scope/)
+  scope = 'none'
+  assert.deepEqual(await list('all'), [])
+  scope = 'all'
+  assert.ok(!(await list('all'))[0].entries.some((e) => e.text === 'late response'))
+})

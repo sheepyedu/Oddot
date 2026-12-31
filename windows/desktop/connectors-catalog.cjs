@@ -365,4 +365,15 @@ function catalog(base) {
   )
   return providers
 }
-module.exports = { catalog, observations }
+// Windows uses an account UUID and one enabled bit for both selection and
+// pause. A failed refresh retains a committed snapshot for Dreaming, but
+// must not surface stale content as a new Home summary.
+function accountCapabilities(account) {
+  const enabled = !!account?.enabled && !account.needsSync
+  return {
+    enabled,
+    home: enabled && !!account.lastSync && !account.error && account.source !== 'jarvis',
+    dreaming: enabled,
+  }
+}
+module.exports = { catalog, observations, accountCapabilities }

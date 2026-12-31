@@ -443,14 +443,7 @@ if (process.platform === 'darwin')
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-iphone-handoff-'))
       t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
       const core = path.resolve(__dirname, '../../ios/Packages/OddotMobileCore/Sources/OddotMobileCore')
-      const files = [
-        'PairingURI',
-        'MobileCrypto',
-        'MobileJSON',
-        'MobileModels',
-        'MobileCategories',
-        'MobileTransportProtocol',
-      ].map((name) => path.join(core, name + '.swift'))
+      const files = require('./phone-core.cjs').transportFiles.map((name) => path.join(core, name + '.swift'))
       const exe = path.join(dir, 'check')
       execFileSync(
         'swiftc',

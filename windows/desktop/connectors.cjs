@@ -3,7 +3,7 @@ const { DatabaseSync } = require('node:sqlite')
 const { randomUUID } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const { catalog, observations } = require('./connectors-catalog.cjs')
+const { catalog, observations, accountCapabilities } = require('./connectors-catalog.cjs')
 const { gateway, initial, DEFAULT_PORT } = require('./connectors-filter.cjs')
 const adapters = require('./connectors-process.cjs')
 const kits = require('./connectors-import.cjs')
@@ -19,6 +19,7 @@ const epoch = (ts) => {
   return number
 }
 const iso = (n) => new Date(n).toISOString()
+const snapshotID = (row) => hash(JSON.stringify([row.generation, row.visible]))
 const int = (n, min, max) => {
   check(
     (typeof n === 'number' || (typeof n === 'string' && /^\d+$/.test(n))) &&
@@ -401,7 +402,7 @@ function createConnectors(options) {
           lastSync: r.synced ? iso(r.synced) : null,
           lastOk: config.lastOk || (r.synced ? iso(r.synced) : null),
           resolvedDir: config.resolvedDir || null,
-          ...(snapshot ? { snapshot: hash(JSON.stringify([r.generation, r.visible])) } : {}),
+          ...(snapshot ? { snapshot: snapshotID(r) } : {}),
           error: r.error,
           busy: inFlight.has(r.id),
           needsSync: !r.visible,
@@ -1389,7 +1390,14 @@ function createConnectors(options) {
     check(!closed, 'closed')
     switch (method) {
       case 'recentSummary':
-        return q("SELECT source,label,synced FROM accounts WHERE enabled=1 AND visible=1 AND synced>0 AND source<>'jarvis' ORDER BY synced DESC LIMIT 12").all()
+        return q(
+          'SELECT id,source,label,synced AS lastSync,enabled,visible,visible=0 AS needsSync,generation,error FROM accounts ORDER BY synced DESC',
+        ).all()
+          .filter((a) => accountCapabilities(a).home)
+          .slice(0, 12)
+          .map((a) => ({
+            id: a.id, source: a.source, label: a.label, synced: a.lastSync, snapshot: snapshotID(a),
+          }))
       case 'orbit':
         // The welcome surface needs neither account/config details nor a
         // provider refresh. One enabled account is enough for each icon.

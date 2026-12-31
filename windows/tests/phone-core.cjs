@@ -48,22 +48,27 @@ async function serve(t) {
   await phone.handle('configure', { enabled: true, name: 'QA Windows' })
   return phone
 }
+// MobileModels exposes VoiceEngine from MobileVoicePipeline. Keep the
+// transport and business test clients on the same core dependency list.
+const transportFiles = [
+  'PairingURI',
+  'MobileCrypto',
+  'MobileJSON',
+  'MobileModels',
+  'MobileCategories',
+  'MobileTransportProtocol',
+  'AdaptiveJitterBuffer',
+  'MobileVoicePipeline',
+]
 function build(root) {
   assert.equal(process.platform, 'darwin')
   const src = path.resolve(__dirname, '../../ios/Packages/OddotMobileCore/Sources/OddotMobileCore')
   const files = [
-    'PairingURI',
-    'MobileCrypto',
-    'MobileJSON',
-    'MobileModels',
-    'MobileCategories',
-    'MobileTransportProtocol',
+    ...transportFiles,
     'RelayTransportClient',
     'SyncOutboxEngine',
     'SyncProjection',
     'MobilePreviewCache',
-    'AdaptiveJitterBuffer',
-    'MobileVoicePipeline',
   ]
   const binary = path.join(root, 'phone-business')
   execFileSync(
@@ -153,4 +158,4 @@ if (require.main === module)
     console.error('Interop failed. Check the isolated host, forwarding port and local Swift build.')
     process.exitCode = 1
   })
-module.exports = { cases, serve, build, verify }
+module.exports = { cases, serve, build, verify, transportFiles }

@@ -2,7 +2,8 @@
 const { mkdirSync } = require('node:fs')
 const { join } = require('node:path')
 const { createTools, privatePrompt } = require('./life-tools.cjs')
-const { id, assert, text, day, dayKey, localDay, strings, hash, normalize, retry, failure } = require('./life-store.cjs')
+const { id, assert, text, day, dayKey, localDay, strings, hash, timelineAccount, normalize, retry, failure } = require('./life-store.cjs')
+const { accountCapabilities } = require('./connectors-catalog.cjs')
 const firstRun = require('./life-first.cjs')
 const reports = require('./life-reports.cjs')
 const editions = require('./life-sections.cjs')
@@ -296,7 +297,7 @@ function createDream(deps) {
       ],
     ])
     for (const p of catalog.providers || []) {
-      const accounts = (catalog.accounts || []).filter((a) => a.source === p.id && a.enabled)
+      const accounts = (catalog.accounts || []).filter((a) => a.source === p.id && accountCapabilities(a).dreaming)
       map.set(p.id, {
         id: p.id,
         name: p.name || p.id,
@@ -311,6 +312,14 @@ function createDream(deps) {
   }
   function accountSignature(linked) {
     return hash(JSON.stringify(linked.map((r) => [r.id, r.count, r.lastSync, r.error, r.snapshot])))
+  }
+  // Pin each approved account independently. Foreground collectors can
+  // append to an existing generation, so the sync stamp matters too.
+  function accountVersions(source, linked) {
+    return Object.fromEntries(linked.map((a) => [
+      timelineAccount(source, a.id),
+      { snapshot: a.snapshot, synced: Date.parse(a.lastSync) },
+    ]))
   }
   // Rebuild only changed connector snapshots. Swap a complete filtered snapshot
   // in one SQLite transaction so a failed/short page cannot erase prior records.
@@ -328,7 +337,7 @@ function createDream(deps) {
     const accounts = catalog.accounts || []
     for (const source of selected) {
       check()
-      const linked = accounts.filter((a) => a.source === source && a.enabled)
+      const linked = accounts.filter((a) => a.source === source && accountCapabilities(a).dreaming)
       const saved = db.get('source', source)
       const progressScope = db.get('progress-scope', source)
       if (!linked.length) {
@@ -345,8 +354,13 @@ function createDream(deps) {
         saved?.signature === signature &&
         saved.scope === scopeOf(source) &&
         linked.every((a) => a.lastSync)
-      )
+      ) {
+        // Existing projections can adopt version pins only after a full
+        // match with the original account signature, without re-importing.
+        if (!saved.accountVersions)
+          db.put('source', source, { ...saved, accountVersions: accountVersions(source, linked) })
         continue
+      }
       const sourceAccess = sourceVisibility([source]),
         sourceScope = scopeOf(source),
         epoch = jarvisEpoch
@@ -394,7 +408,7 @@ function createDream(deps) {
             (source !== 'jarvis' || epoch === jarvisEpoch),
           'unverified_source',
         )
-        const current = (latest.accounts || []).filter((a) => a.source === source && a.enabled)
+        const current = (latest.accounts || []).filter((a) => a.source === source && accountCapabilities(a).dreaming)
         assert(accountSignature(current) === signature, 'source_unavailable')
         db.atomic(() => {
           db.db
@@ -420,6 +434,7 @@ function createDream(deps) {
             id: source,
             scope: sourceScope,
             signature,
+            accountVersions: accountVersions(source, linked),
             total,
             visibility: sourceAccess,
             unavailable: linked.some((a) => a.error || a.needsSync),
