@@ -3,6 +3,75 @@ import Darwin
 import Foundation
 import SwiftUI
 
+// Never traverse links at the profile root, in the media directories, or at a
+// file being replaced. Keep directory descriptors open until the operation ends.
+private enum MediaStorage {
+    static func directory(_ root: URL, packs: Bool = false, create: Bool = false) throws -> Int32 {
+        if create {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        let parent = open(root.path, flags)
+        guard parent >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        defer { close(parent) }
+
+        func child(_ name: String, in fd: Int32) throws -> Int32 {
+            if create, mkdirat(fd, name, 0o700) != 0, errno != EEXIST {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let dir = openat(fd, name, flags)
+            var info = stat()
+            guard dir >= 0, fstat(dir, &info) == 0, info.st_uid == geteuid(),
+                  !create || fchmod(dir, 0o700) == 0 else {
+                if dir >= 0 { close(dir) }
+                throw CocoaError(.fileReadNoPermission)
+            }
+            return dir
+        }
+        let dir = try child("oddot", in: parent)
+        guard packs else { return dir }
+        defer { close(dir) }
+        return try child("media-v1", in: dir)
+    }
+
+    static func regular(_ name: String, in dir: Int32, allowMissing: Bool = false) -> Bool {
+        var info = stat()
+        if fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) != 0 { return allowMissing && errno == ENOENT }
+        return info.st_mode & S_IFMT == S_IFREG && info.st_uid == geteuid() && info.st_nlink == 1
+    }
+
+    static func read(_ name: String, in dir: Int32, limit: Int, privateFile: Bool = false) throws -> Data? {
+        let fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        if fd == -1 && errno == ENOENT { return nil }
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+              info.st_nlink == 1, !privateFile || info.st_mode & 0o777 == 0o600, info.st_size <= limit,
+              let bytes = try handle.read(upToCount: limit + 1), bytes.count == info.st_size else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return bytes
+    }
+
+    static func write(_ bytes: Data, name: String, in dir: Int32) throws {
+        let temp = "." + UUID().uuidString
+        let fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        defer { unlinkat(dir, temp, 0) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard fchmod(fd, 0o600) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+        try handle.write(contentsOf: bytes)
+        try handle.synchronize()
+        try handle.close()
+        guard regular(name, in: dir, allowMissing: true), renameat(dir, temp, dir, name) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+}
+
 // Only signed app code runs. Downloadable profiles contain data and limits.
 // These same bytes are verified again by the background connector runtime.
 enum MediaPack: String, CaseIterable, Identifiable, Sendable {
@@ -24,13 +93,24 @@ enum MediaPack: String, CaseIterable, Identifiable, Sendable {
         case .document: "e23838fb89d49dd1bd2ee1ee3067560fbe372d68ef91a3f1c6f16180ab7b729f"
         }
     }
-    private var directory: URL { OddotEdition.appSupportURL.appendingPathComponent("oddot/media-v1") }
-    var file: URL { directory.appendingPathComponent(rawValue + ".json") }
-    var installed: Bool {
-        guard let data = try? LocalConnector.read(file, max: 4096) else { return false }
+    private var filename: String { rawValue + ".json" }
+
+    func installed(root: URL) -> Bool {
+        guard let dir = try? MediaStorage.directory(root, packs: true) else { return false }
+        defer { close(dir) }
+        guard let data = try? MediaStorage.read(filename, in: dir, limit: 4096) else { return false }
         return ExchangePackage.digest(data) == pin
     }
-    func enable() async throws {
+
+    func disable(root: URL) throws {
+        let dir = try MediaStorage.directory(root, packs: true)
+        defer { close(dir) }
+        guard MediaStorage.regular(filename, in: dir), unlinkat(dir, filename, 0) == 0 else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+    }
+
+    func enable(root: URL) async throws {
         let url = URL(string: "https://raw.githubusercontent.com/sheepyedu/Oddot-connectors/main/connectors/open-platform/media/\(rawValue).json")!
         let data = try await ExchangePackage.transfer(url, post: nil, direct: false, timeout: 25)
         guard data.count <= 4096, ExchangePackage.digest(data) == pin else { throw URLError(.cannotDecodeContentData) }
@@ -51,14 +131,9 @@ enum MediaPack: String, CaseIterable, Identifiable, Sendable {
         }
         guard task.terminationStatus == 0 else { throw CocoaError(.featureUnsupported) }
         try Task.checkCancellation()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
-        for path in [directory.deletingLastPathComponent(), directory] {
-            guard try path.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
-                throw CocoaError(.fileWriteNoPermission)
-            }
-        }
-        try data.write(to: file, options: .atomic)
+        let dir = try MediaStorage.directory(root, packs: true, create: true)
+        defer { close(dir) }
+        try MediaStorage.write(data, name: filename, in: dir)
     }
 }
 
@@ -73,81 +148,68 @@ enum MultimodalConfigStore {
         var sources = Dictionary(uniqueKeysWithValues: MultimodalConfigStore.sources.map { ($0, false) })
     }
 
-    static func supports(_ sourceID: String) -> Bool {
-        sources.contains(ConnectorAccount.provider(sourceID))
+    static func canonicalID(_ sourceID: String) -> String? {
+        if sources.contains(sourceID) { return sourceID }
+        let prefix = "feishu@"
+        let id = sourceID.hasPrefix(prefix) ? "account-feishu-" + sourceID.dropFirst(prefix.count) : sourceID
+        guard let account = ConnectorAccount(id), account.provider == "feishu" else { return nil }
+        return account.id
+    }
+
+    static func supports(_ sourceID: String) -> Bool { canonicalID(sourceID) != nil }
+
+    private static func legacyID(_ canonical: String) -> String? {
+        ConnectorAccount(canonical).map { "feishu@\($0.number)" }
     }
 
     static func isEnabled(_ sourceID: String, root: URL = OddotEdition.appSupportURL) -> Bool {
-        guard supports(sourceID), let dir = try? directory(root, create: false) else { return false }
+        guard let id = canonicalID(sourceID), let dir = try? MediaStorage.directory(root) else { return false }
         defer { close(dir) }
-        return (try? load(dir).sources[sourceID]) == true
+        guard let config = try? load(dir) else { return false }
+        // An explicit canonical false wins over an older true alias.
+        return config.sources[id] ?? legacyID(id).flatMap { config.sources[$0] } ?? false
     }
 
     static func setEnabled(_ enabled: Bool, for sourceID: String, root: URL = OddotEdition.appSupportURL) throws {
-        guard supports(sourceID) else { throw CocoaError(.fileWriteInvalidFileName) }
-        try update(enabled, sourceID: sourceID, root: root)
+        guard let id = canonicalID(sourceID) else { throw CocoaError(.fileWriteInvalidFileName) }
+        try update(enabled, id: id, root: root, disconnect: false)
+        notify(id, enabled: enabled)
+    }
+
+    static func revoke(_ sourceID: String, root: URL) throws {
+        guard let id = canonicalID(sourceID) else { return }
+        try update(false, id: id, root: root, disconnect: true)
+        notify(id, enabled: false)
+    }
+
+    private static func notify(_ id: String, enabled: Bool) {
         NotificationCenter.default.post(name: Notification.Name("oddot.multimodal.changed"), object: nil,
-                                        userInfo: ["source": sourceID, "enabled": enabled])
+                                        userInfo: ["source": id, "enabled": enabled])
         if enabled { NotificationCenter.default.post(name: Notification.Name("oddot.mediaQueue.kick"), object: nil) }
     }
 
-    // Pin both directories and stage replacements in the same directory. A missing file
-    // is the only reason to start over with defaults, even for a dangling symlink.
-    private static func directory(_ root: URL, create: Bool) throws -> Int32 {
-        if create {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-        }
-        let parent = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard parent >= 0 else { throw CocoaError(.fileReadNoPermission) }
-        defer { close(parent) }
-        if create, mkdirat(parent, "oddot", 0o700) != 0, errno != EEXIST {
-            throw CocoaError(.fileWriteNoPermission)
-        }
-        let dir = openat(parent, "oddot", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        var info = stat()
-        guard dir >= 0, fstat(dir, &info) == 0, info.st_uid == geteuid(),
-              !create || (fchmod(dir, 0o700) == 0 && flock(dir, LOCK_EX | LOCK_NB) == 0) else {
-            if dir >= 0 { close(dir) }
-            throw CocoaError(.fileReadNoPermission)
-        }
-        return dir
-    }
-
     private static func load(_ dir: Int32) throws -> Config {
-        let fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        if fd == -1 && errno == ENOENT { return Config() }
-        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
-              info.st_nlink == 1, info.st_mode & 0o777 == 0o600, info.st_size <= limit,
-              let bytes = try handle.read(upToCount: limit + 1), bytes.count == info.st_size else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
+        guard let bytes = try MediaStorage.read(name, in: dir, limit: limit, privateFile: true) else { return Config() }
         let config = try JSONDecoder().decode(Config.self, from: bytes)
         guard config.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
         return config
     }
 
-    private static func update(_ enabled: Bool, sourceID: String, root: URL) throws {
-        let dir = try directory(root, create: true)
+    private static func update(_ enabled: Bool, id: String, root: URL, disconnect: Bool) throws {
+        let dir = try MediaStorage.directory(root, create: true)
         defer { close(dir) }
+        guard flock(dir, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileWriteNoPermission) }
         var config = try load(dir)
-        config.sources[sourceID] = enabled
+        if let legacy = legacyID(id) {
+            config.sources.removeValue(forKey: legacy)
+            if disconnect { config.sources.removeValue(forKey: id) }
+            else { config.sources[id] = enabled }
+        } else {
+            config.sources[id] = enabled
+        }
         let bytes = try JSONEncoder().encode(config)
         guard bytes.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
-        let temp = "." + UUID().uuidString
-        let fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-        defer { unlinkat(dir, temp, 0) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        guard fchmod(fd, 0o600) == 0 else { throw CocoaError(.fileWriteNoPermission) }
-        try handle.write(contentsOf: bytes)
-        try handle.synchronize()
-        try handle.close()
-        guard renameat(dir, temp, dir, name) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        try MediaStorage.write(bytes, name: name, in: dir)
     }
 }
 
@@ -162,12 +224,13 @@ struct PackQueueStats: Equatable, Sendable {
     static let shared = MediaQueueObserver()
     @Published private(set) var stats: [MediaPack: PackQueueStats] = [:]
     @Published private(set) var totalPending = 0
-    private var root = OddotEdition.appSupportURL
+    private var root: URL
     private var reading = false
     private var requested = false
     private var updates: AnyCancellable?
 
-    init() {
+    init(root: URL = OddotEdition.appSupportURL) {
+        self.root = root
         updates = NotificationCenter.default.publisher(for: Notification.Name("oddot.mediaQueue.updated"))
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -198,13 +261,19 @@ struct PackQueueStats: Equatable, Sendable {
 
     nonisolated static func read(root: URL) -> [MediaPack: PackQueueStats] {
         var result = Dictionary(uniqueKeysWithValues: MediaPack.allCases.map { ($0, PackQueueStats()) })
-        let dir = root.appendingPathComponent("oddot")
-        let file = dir.appendingPathComponent("media-queue-v1.sqlite3")
-        guard (try? dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
-              let attributes = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-              attributes.isRegularFile == true, attributes.isSymbolicLink == false else { return result }
-        // ConnectorBridge.rows opens an existing database with SQLITE_OPEN_READONLY and query_only.
-        for row in ConnectorBridge.rows(file, "SELECT pack, status, COUNT(*) FROM jobs GROUP BY pack, status") {
+        guard let dir = try? MediaStorage.directory(root) else { return result }
+        defer { close(dir) }
+        let name = "media-queue-v1.sqlite3"
+        guard MediaStorage.regular(name, in: dir),
+              ["-wal", "-shm", "-journal"].allSatisfy({ MediaStorage.regular(name + $0, in: dir, allowMissing: true) })
+        else { return result }
+        // Use the verified directory's real path (including the system /var alias)
+        // so SQLite can also reject symlinks in its own read-only open.
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(dir, F_GETPATH, &path) == 0 else { return result }
+        let file = URL(fileURLWithPath: String(cString: path)).appendingPathComponent(name)
+        let query = "SELECT pack, status, COUNT(*) FROM jobs GROUP BY pack, status"
+        for row in ConnectorBridge.rows(file, query, noFollow: true) {
             guard row.count == 3, let pack = MediaPack(rawValue: row[0]), let count = Int(row[2]) else { continue }
             switch row[1] {
             case "pending": result[pack]?.pending = count
@@ -222,38 +291,66 @@ struct PackQueueStats: Equatable, Sendable {
 // installer or lose the original source while speech resources are prepared.
 @MainActor final class MediaNavigationBridge: ObservableObject {
     static let shared = MediaNavigationBridge()
+    let root: URL
     @Published var openMediaTab = false
-    @Published var pendingAutoDownload: [MediaPack] = []
-    @Published var pendingEnableSource: String? = nil
+    @Published private(set) var pendingAutoDownload: [MediaPack] = []
+    @Published private(set) var pendingEnableSource: String?
+    @Published private(set) var pendingRequestID: UUID?
 
     enum Result: Equatable {
-        case enabled(String), downloadFailed, disableFailed, configFailed
+        case enabled(String), downloadFailed(MediaPack), cancelled, disableFailed, configFailed
     }
-    @Published private(set) var ready = Set(MediaPack.allCases.filter(\.installed))
+    enum Outcome { case verified, failed, cancelled }
+    @Published private(set) var ready = Set<MediaPack>()
     @Published private(set) var busy: MediaPack?
     @Published private(set) var result: Result?
+    private(set) var outcomes = [MediaPack: Outcome]()
     private(set) var step = 0
     private(set) var count = 0
     private let prepare: (MediaPack) async throws -> Void
+    private var task: Task<Void, Never>?
 
-    init(prepare: @escaping (MediaPack) async throws -> Void = { try await $0.enable() }) {
-        self.prepare = prepare
+    init(root: URL = OddotEdition.appSupportURL, prepare: ((MediaPack) async throws -> Void)? = nil) {
+        self.root = root
+        self.prepare = prepare ?? { try await $0.enable(root: root) }
     }
 
     func reload() {
-        ready = Set(MediaPack.allCases.filter(\.installed))
+        ready = Set(MediaPack.allCases.filter { $0.installed(root: root) })
     }
 
-    func cancelEnable(_ id: String) {
-        if pendingEnableSource == id { pendingEnableSource = nil }
+    @discardableResult
+    func requestDownload(_ packs: [MediaPack], for source: String) -> Bool {
+        guard task == nil, pendingRequestID == nil, !packs.isEmpty,
+              let id = MultimodalConfigStore.canonicalID(source) else { return false }
+        pendingRequestID = UUID()
+        pendingEnableSource = id
+        pendingAutoDownload = packs
+        openMediaTab = true
+        return true
+    }
+
+    private func clearRequest() {
+        pendingRequestID = nil
+        pendingEnableSource = nil
+        pendingAutoDownload = []
+    }
+
+    func cancelEnable(_ source: String) {
+        guard let id = MultimodalConfigStore.canonicalID(source) else { return }
+        if pendingEnableSource == id {
+            task?.cancel()
+            clearRequest()
+            openMediaTab = false
+            result = .cancelled
+        }
         if result == .enabled(id) { result = nil }
     }
 
     func disable(_ pack: MediaPack) {
-        guard busy == nil else { return }
+        guard task == nil, pendingRequestID == nil else { return }
         do {
-            try FileManager.default.removeItem(at: pack.file)
-            pendingEnableSource = nil
+            try pack.disable(root: root)
             result = nil
         } catch {
             result = .disableFailed
@@ -261,68 +358,93 @@ struct PackQueueStats: Equatable, Sendable {
         reload()
     }
 
-    func consumeRequest(root: URL, onEnabled: @escaping (String) -> Void) {
-        guard !pendingAutoDownload.isEmpty, busy == nil else { return }
+    func consumeRequest(onEnabled: @escaping (String) -> Void) {
+        guard task == nil, let token = pendingRequestID, let source = pendingEnableSource,
+              !pendingAutoDownload.isEmpty else { return }
         let packs = pendingAutoDownload
         pendingAutoDownload = []
-        download(packs, root: root, onEnabled: onEnabled)
+        start(packs, consent: (token, source), onEnabled: onEnabled)
     }
 
-    func download(_ packs: [MediaPack], root: URL, onEnabled: @escaping (String) -> Void) {
-        guard busy == nil else { return }
-        let missing = packs.filter { !$0.installed }
+    // A manual install never consumes consent, even after a failed automatic install.
+    func download(_ packs: [MediaPack]) {
+        guard task == nil, pendingRequestID == nil else { return }
+        start(packs, consent: nil, onEnabled: { _ in })
+    }
+
+    private func start(_ packs: [MediaPack], consent: (token: UUID, source: String)?,
+                       onEnabled: @escaping (String) -> Void) {
+        let missing = packs.filter { !$0.installed(root: root) }
         result = nil
+        outcomes = [:]
         count = missing.count
         step = 1
         busy = missing.first
-        Task {
-            await install(missing, root: root, onEnabled: onEnabled)
-            consumeRequest(root: root, onEnabled: onEnabled)
-        }
-    }
-
-    private func install(_ packs: [MediaPack], root: URL, onEnabled: (String) -> Void) async {
-        defer { busy = nil }
-        for (index, pack) in packs.enumerated() {
-            step = index + 1
-            busy = pack
-            do {
-                try await prepare(pack)
-                guard pack.installed else { throw CocoaError(.fileReadCorruptFile) }
-            } catch {
-                result = .downloadFailed
+        task = Task {
+            defer {
+                if let consent, pendingRequestID == consent.token { clearRequest() }
+                busy = nil
+                task = nil
+            }
+            for (index, pack) in missing.enumerated() {
+                step = index + 1
+                busy = pack
+                do {
+                    try Task.checkCancellation()
+                    try await prepare(pack)
+                    try Task.checkCancellation()
+                    guard pack.installed(root: root) else { throw CocoaError(.fileReadCorruptFile) }
+                    outcomes[pack] = .verified
+                } catch {
+                    let cancelled = Task.isCancelled || error is CancellationError
+                    outcomes[pack] = cancelled ? .cancelled : .failed
+                    result = cancelled ? .cancelled : .downloadFailed(pack)
+                    reload()
+                    return
+                }
+                reload()
             }
             reload()
-        }
-        if packs.isEmpty { reload() }
-        guard ready.count == MediaPack.allCases.count, let source = pendingEnableSource else { return }
-        pendingEnableSource = nil
-        do {
-            try MultimodalConfigStore.setEnabled(true, for: source, root: root)
-            result = .enabled(source)
-            onEnabled(source)
-        } catch {
-            result = .configFailed
+            guard let consent, !Task.isCancelled, pendingRequestID == consent.token,
+                  pendingEnableSource == consent.source, missing.allSatisfy({ outcomes[$0] == .verified }) else { return }
+            if let missingPack = MediaPack.allCases.first(where: { !ready.contains($0) }) {
+                result = .downloadFailed(missingPack)
+                return
+            }
+            clearRequest()
+            do {
+                try MultimodalConfigStore.setEnabled(true, for: consent.source, root: root)
+                result = .enabled(consent.source)
+                onEnabled(consent.source)
+            } catch {
+                result = .configFailed
+            }
         }
     }
 }
 
 struct MultimodalToggleCard: View {
     @EnvironmentObject private var app: OddotStore
-    @ObservedObject private var bridge = MediaNavigationBridge.shared
+    @ObservedObject private var bridge: MediaNavigationBridge
     let sourceID: String
-    var dismissParent: (() -> Void)? = nil
+    var dismissParent: (() -> Void)?
+
+    init(sourceID: String, hub: ConnectorHub? = nil, dismissParent: (() -> Void)? = nil) {
+        self.sourceID = MultimodalConfigStore.canonicalID(sourceID) ?? sourceID
+        self.dismissParent = dismissParent
+        _bridge = ObservedObject(wrappedValue: (hub ?? .shared).mediaBridge)
+    }
     @State private var enabled = false
     @State private var missing: [MediaPack] = []
     @State private var saveFailed = false
 
     private func toggle() {
         saveFailed = false
-        missing = enabled ? [] : MediaPack.allCases.filter { !$0.installed }
+        missing = enabled ? [] : MediaPack.allCases.filter { !$0.installed(root: bridge.root) }
         guard missing.isEmpty else { return }
         do {
             let next = !enabled
-            try MultimodalConfigStore.setEnabled(next, for: sourceID)
+            try MultimodalConfigStore.setEnabled(next, for: sourceID, root: bridge.root)
             enabled = next
             bridge.cancelEnable(sourceID)
         } catch {
@@ -361,10 +483,7 @@ struct MultimodalToggleCard: View {
                     .font(.callout).foregroundStyle(Aizuri.secondary)
                 HStack {
                     Button(app.t("开始下载", "Start download")) {
-                        bridge.pendingAutoDownload = missing
-                        bridge.pendingEnableSource = sourceID
-                        bridge.openMediaTab = true
-                        dismissParent?()
+                        if bridge.requestDownload(missing, for: sourceID) { dismissParent?() }
                     }.buttonStyle(SheetPrimary()).disabled(bridge.busy != nil)
                         .accessibilityIdentifier("multimodal.download." + sourceID)
                     Button(app.t("取消", "Cancel")) { missing = [] }.buttonStyle(QuietPill(compact: true))
@@ -380,13 +499,14 @@ struct MultimodalToggleCard: View {
         }
         .padding(14).printSurface(Aizuri.field, radius: app.visualStyle == .flow ? 16 : 7)
         .onChange(of: sourceID, initial: true) { _, id in
-            enabled = MultimodalConfigStore.isEnabled(id)
+            enabled = MultimodalConfigStore.isEnabled(id, root: bridge.root)
             missing = []
             saveFailed = false
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("oddot.multimodal.changed"))) { note in
-            guard note.userInfo?["source"] as? String == sourceID else { return }
-            enabled = MultimodalConfigStore.isEnabled(sourceID)
+            guard let id = note.userInfo?["source"] as? String,
+                  MultimodalConfigStore.canonicalID(id) == sourceID else { return }
+            enabled = MultimodalConfigStore.isEnabled(sourceID, root: bridge.root)
             missing = []
         }
     }
@@ -394,9 +514,16 @@ struct MultimodalToggleCard: View {
 
 struct MediaProcessingTabView: View {
     @EnvironmentObject private var app: OddotStore
-    @ObservedObject private var bridge = MediaNavigationBridge.shared
-    @ObservedObject private var queue = MediaQueueObserver.shared
-    var root = OddotEdition.appSupportURL
+    @ObservedObject private var hub: ConnectorHub
+    @ObservedObject private var bridge: MediaNavigationBridge
+    @ObservedObject private var queue: MediaQueueObserver
+
+    init(hub: ConnectorHub? = nil) {
+        let hub = hub ?? .shared
+        _hub = ObservedObject(wrappedValue: hub)
+        _bridge = ObservedObject(wrappedValue: hub.mediaBridge)
+        _queue = ObservedObject(wrappedValue: hub.mediaQueue)
+    }
 
     private var radius: CGFloat { app.visualStyle == .flow ? 16 : 8 }
 
@@ -416,7 +543,7 @@ struct MediaProcessingTabView: View {
     }
 
     private func enabledMessage(_ id: String) -> String {
-        let name = ConnectorHub.shared.items.first { $0.id == id }?.title(app.english) ?? id
+        let name = hub.items.first { $0.id == id }?.title(app.english) ?? id
         return app.t("\(name) 已开启多模态", "Multimodal enabled for \(name)")
     }
 
@@ -438,25 +565,29 @@ struct MediaProcessingTabView: View {
                                "\(bridge.step) / \(bridge.count) · Checking \(pack.name.1)")).font(.callout)
                 } else if installed < count {
                     Button(app.t("一键下载全部缺失包", "Download all missing packs")) {
-                        bridge.download(MediaPack.allCases, root: root, onEnabled: flashEnabled)
+                        bridge.download(MediaPack.allCases)
                     }.buttonStyle(SheetPrimary()).accessibilityIdentifier("media.downloadAll")
                 }
             }
             .monospacedDigit()
             if let source = bridge.pendingEnableSource {
-                let name = ConnectorHub.shared.items.first { $0.id == source }?.title(app.english) ?? source
+                let name = hub.items.first { $0.id == source }?.title(app.english) ?? source
                 HStack {
                     Text(app.t("全部就绪后将为\(name)开启多模态。", "Multimodal will turn on for \(name) when all packs are ready."))
                     Spacer()
-                    Button(app.t("取消自动开启", "Cancel auto-enable")) { bridge.cancelEnable(source) }.buttonStyle(.link)
+                    Button(app.t("取消下载和自动开启", "Cancel download and auto-enable")) { bridge.cancelEnable(source) }.buttonStyle(.link)
                 }.font(.callout)
             }
             switch bridge.result {
             case .enabled(let id):
                 Label(enabledMessage(id), systemImage: "checkmark.circle.fill").foregroundStyle(Aizuri.jade)
-            case .downloadFailed:
-                Text(app.t("部分处理包未就绪。请检查网络和系统语言资源后重试，文字同步不受影响。",
-                           "Some packs are still missing. Check your network and system language resources, then retry. Text sync is unaffected."))
+            case .downloadFailed(let pack):
+                Text(app.t("「\(pack.name.0)」下载或检查失败，已停止自动开启。请检查网络和系统语言资源，回到来源重新点击「开启多模态」。",
+                           "Download or verification failed for \(pack.name.1). Auto-enable stopped. Check your network and system language resources, then select Enable multimodal again in the source."))
+                    .foregroundStyle(Aizuri.warning)
+            case .cancelled:
+                Text(app.t("下载已取消。若要重试，请回到来源重新点击「开启多模态」。",
+                           "Download cancelled. To retry, select Enable multimodal again in the source."))
                     .foregroundStyle(Aizuri.warning)
             case .disableFailed:
                 Text(app.t("无法停用处理包，请检查文件权限。", "Could not disable the pack. Check file permissions."))
@@ -515,7 +646,7 @@ struct MediaProcessingTabView: View {
             if bridge.busy == pack { ProgressView().controlSize(.small) }
             Button(ready ? app.t("已就绪 · 停用", "Ready · Disable") : app.t("下载并检查", "Download & check")) {
                 if ready { bridge.disable(pack) }
-                else { bridge.download([pack], root: root, onEnabled: flashEnabled) }
+                else { bridge.download([pack]) }
             }
             .buttonStyle(QuietPill(compact: true)).fixedSize().disabled(bridge.busy != nil)
             .accessibilityIdentifier("media." + pack.rawValue)
@@ -535,11 +666,11 @@ struct MediaProcessingTabView: View {
         }
         .onAppear { bridge.reload() }
         .onChange(of: bridge.pendingAutoDownload, initial: true) { _, _ in
-            bridge.consumeRequest(root: root, onEnabled: flashEnabled)
+            bridge.consumeRequest(onEnabled: flashEnabled)
         }
-        .task(id: root) {
+        .task(id: hub.root) {
             while !Task.isCancelled {
-                queue.refresh(root: root)
+                queue.refresh(root: hub.root)
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }

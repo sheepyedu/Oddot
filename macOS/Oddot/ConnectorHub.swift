@@ -118,7 +118,7 @@ struct ConnectorInfo: Identifiable, Sendable {
     var zoomChat = false
     var tencentActivity = false
     var tencentCalendar = false
-    var enabled: Bool { connected && selected && !paused && (id != "orca" || timing.orcaLink == true) }
+    var enabled: Bool { connected && selected && !paused && !readOnlyArchive && (id != "orca" || timing.orcaLink == true) }
     func title(_ english: Bool) -> String { english ? en : zh }
     func scope(_ english: Bool) -> String { english ? enScope : zhScope }
     init(_ id: String, _ zh: String, _ en: String, _ zhScope: String, _ enScope: String) {
@@ -210,14 +210,15 @@ enum ConnectorBridge {
     static let scheduleLabel = OddotEdition.launchdPrefix + ".connector.sync"
     private static let agentSources: Set<String> = ["orca", "antigravity", "claude"]
 
-    static func rows(_ path: URL, _ query: String) -> [[String]] {
+    static func rows(_ path: URL, _ query: String, noFollow: Bool = false) -> [[String]] {
         guard file.fileExists(atPath: path.path) else { return [] }
         var db: OpaquePointer?
-        let rc = sqlite3_open_v2(path.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | (noFollow ? SQLITE_OPEN_NOFOLLOW : 0)
+        let rc = sqlite3_open_v2(path.path, &db, flags, nil)
         defer { if let db { sqlite3_close(db) } }
         guard rc == SQLITE_OK, let db else { return [] }
         sqlite3_busy_timeout(db, 500)
-        sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON", nil, nil, nil)
+        guard sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON", nil, nil, nil) == SQLITE_OK else { return [] }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
         defer { sqlite3_finalize(stmt) }
@@ -618,6 +619,8 @@ enum ConnectorBridge {
 @MainActor
 final class ConnectorHub: ObservableObject {
     static let shared = ConnectorHub(defaults: .standard, root: ConnectorBridge.home)
+    lazy var mediaBridge: MediaNavigationBridge = root == OddotEdition.appSupportURL ? .shared : MediaNavigationBridge(root: root)
+    lazy var mediaQueue: MediaQueueObserver = root == OddotEdition.appSupportURL ? .shared : MediaQueueObserver(root: root)
     @Published private(set) var items = ConnectorInfo.catalog
     var members: [ConnectorInfo] {
         items.filter { ConnectorInfo.managedSources.contains($0.provider) }
@@ -687,35 +690,29 @@ final class ConnectorHub: ObservableObject {
     // Manual sync can finish twice within one receipt timestamp. Send its kick
     // immediately, then avoid repeating it when the receipt is published.
     private var kickedMediaSources = Set<String>()
-    func mediaSyncFinished(_ id: String) {
-        guard MultimodalConfigStore.supports(id) else { return }
+    func mediaSyncFinished(_ source: String) {
+        guard let id = MultimodalConfigStore.canonicalID(source) else { return }
         kickedMediaSources.insert(id)
         NotificationCenter.default.post(name: Notification.Name("oddot.mediaQueue.kick"), object: nil)
     }
 
-    func mediaSourceDisconnected(_ id: String) {
-        guard MultimodalConfigStore.supports(id) else { return }
-        MediaNavigationBridge.shared.cancelEnable(id)
-        if MultimodalConfigStore.isEnabled(id, root: root) {
-            do { try MultimodalConfigStore.setEnabled(false, for: id, root: root) }
-            catch { notice = OddotLanguage.text("无法关闭多模态，请检查文件权限。", "Could not disable multimodal. Check file permissions.") }
-        }
+    // Only confirmed removal actions may call this. Discovery can lose a row
+    // temporarily when a directory or credential marker cannot be read.
+    func mediaSourceDisconnected(_ source: String) {
+        guard let id = MultimodalConfigStore.canonicalID(source) else { return }
+        mediaBridge.cancelEnable(id)
+        do { try MultimodalConfigStore.revoke(id, root: root) }
+        catch { notice = OddotLanguage.text("无法关闭多模态，请检查文件权限。", "Could not disable multimodal. Check file permissions.") }
         NotificationCenter.default.post(name: Notification.Name("oddot.mediaQueue.clearSource"), object: nil,
                                         userInfo: ["source": id])
     }
 
     private func updateMediaQueue(from previous: [ConnectorInfo]) {
         defer { kickedMediaSources.removeAll() }
-        // Credential removal and scheduled sync run outside perform(). Only a
-        // lost connection clears work. Pause and Use in Oddot keep the cache.
-        for item in previous where item.connected && item.provider == "feishu" {
-            if !items.contains(where: { $0.id == item.id && $0.connected }) {
-                mediaSourceDisconnected(item.id)
-            }
-        }
+        // Scheduled sync may run outside perform(). Scans only wake the queue.
         guard lastRefresh != nil else { return }
         let hasNewSync = items.contains { item in
-            guard MultimodalConfigStore.supports(item.id), !kickedMediaSources.contains(item.id),
+            guard let id = MultimodalConfigStore.canonicalID(item.id), !kickedMediaSources.contains(id),
                   item.connected, !item.issue, let date = item.lastSync else { return false }
             return date > (previous.first { $0.id == item.id }?.lastSync ?? .distantPast)
         }

@@ -7,11 +7,12 @@ import UniformTypeIdentifiers
 
 // MARK: - Local File Scanner, Smart Paste & Loopback Discovery Helpers
 
-private enum LocalImportHelper {
+enum LocalImportHelper {
+    static let wechatFiles = ["csv", "json", "jsonl", "ndjson", "txt", "zip"]
+    static let recordings = ["m4a", "ogg", "wav", "mp3", "aac", "flac", "mp4", "mov", "m4v", "webm"]
     static let feishuFiles = [
-        "json", "jsonl", "ndjson", "m4a", "ogg", "wav", "mp3", "mp4", "mov",
-        "png", "jpg", "jpeg", "webp", "heic", "pdf", "docx",
-    ]
+        "json", "jsonl", "ndjson", "png", "jpg", "jpeg", "webp", "heic", "pdf", "docx", "xlsx", "pptx",
+    ] + recordings
     static let downloadsScanIDs: Set<String> = [
         "cn-bills", "cn-invoices", "health-phr", "huawei-health", "keep-fitness",
         "state-grid", "flomo", "air-china", "china-southern",
@@ -28,13 +29,42 @@ private enum LocalImportHelper {
         "sf-express", "cainiao", "xiaoyuzhou-podcast",
     ]
 
-    static func importDirectory(for sourceID: String) -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/Oddot-Imports/\(sourceID)", isDirectory: true)
+    static func home(for root: URL) -> URL {
+        if root == OddotEdition.appSupportURL { return FileManager.default.homeDirectoryForCurrentUser }
+        let library = root.deletingLastPathComponent().deletingLastPathComponent()
+        return library.lastPathComponent == "Library" ? library.deletingLastPathComponent() : root
+    }
+
+    static func importDirectory(for sourceID: String, root: URL = OddotEdition.appSupportURL) -> URL {
+        home(for: root).appendingPathComponent("Documents/Oddot-Imports/\(sourceID)", isDirectory: true)
+    }
+
+    // Match the readers: WeChat takes root-level transcripts, never files in
+    // media/. Feishu also accepts one level of subfolders and named recordings.
+    static func detect(_ id: String, in dir: URL, extensions: [String]) -> (files: [URL], target: URL) {
+        let wechat = id == "wechat-export"
+        let feishu = id == "feishu-workspace"
+        let files = collectSafeFiles(in: dir, allowedExtensions: extensions,
+                                     maxDepth: wechat ? 0 : (feishu ? 1 : 2), strict: wechat || feishu)
+        if wechat {
+            let transcripts = files.filter { $0.pathExtension.lowercased() != "zip" }
+            if !transcripts.isEmpty { return (transcripts, dir) }
+            // ZIP is a single-file input. Never silently choose one of several archives.
+            if files.count != 1 { return ([], dir) }
+        }
+        if files.count == 1 { return (files, files[0]) }
+        if feishu {
+            let inputs = files.prefix(200).filter {
+                let stem = $0.deletingPathExtension().lastPathComponent.lowercased()
+                return !recordings.contains($0.pathExtension.lowercased()) || stem.hasPrefix("minutes-") || stem.hasPrefix("vc-")
+            }
+            return (inputs, dir)
+        }
+        return (files, dir)
     }
 
     /// Recursively scans up to `maxDepth` (default 2) levels inside `dir`, skipping symlinks and hidden files.
-    static func collectSafeFiles(in dir: URL, allowedExtensions: [String], maxDepth: Int = 2) -> [URL] {
+    static func collectSafeFiles(in dir: URL, allowedExtensions: [String], maxDepth: Int = 2, strict: Bool = false) -> [URL] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue,
@@ -52,13 +82,13 @@ private enum LocalImportHelper {
                       options: [.skipsHiddenFiles]
                   )
             else { return }
-            for url in entries {
+            for url in strict ? entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) : entries {
                 guard allRegular.count < 500,
                       let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]),
                       vals.isSymbolicLink != true
                 else { continue }
                 if vals.isRegularFile == true {
-                    allRegular.append(url)
+                    if !strict || allowed.contains(url.pathExtension.lowercased()) { allRegular.append(url) }
                 } else if vals.isDirectory == true, depth < maxDepth {
                     walk(url, depth: depth + 1)
                 }
@@ -153,7 +183,7 @@ private enum LocalImportHelper {
         case "umetrip": return ["ics", "json", "jsonl", "csv"]
         case "air-china", "china-southern": return ["ofd", "xml", "eml", "json", "jsonl", "csv", "txt"]
         case "keep-fitness": return ["gpx", "json", "jsonl", "csv"]
-        case "wechat-export": return ["csv", "json", "jsonl", "ndjson", "txt", "zip"]
+        case "wechat-export": return wechatFiles
         default: return nil
         }
     }
@@ -448,11 +478,12 @@ private struct LocalImportBar: View {
     let allowedExtensions: [String]
     var allowDirectories: Bool = true
     var showKitLink: Bool = true
+    var root = OddotEdition.appSupportURL
 
     private func t(_ zh: String, _ en: String) -> String { english ? en : zh }
 
     private var importDirectoryURL: URL {
-        LocalImportHelper.importDirectory(for: source.id)
+        LocalImportHelper.importDirectory(for: source.id, root: root)
     }
 
     private var isLocalPathSelected: Bool {
@@ -471,13 +502,11 @@ private struct LocalImportBar: View {
     private func autoDetect() {
         let fm = FileManager.default
         let dir = importDirectoryURL
-        let matched = LocalImportHelper.collectSafeFiles(in: dir, allowedExtensions: allowedExtensions, maxDepth: 2)
+        let (matched, target) = LocalImportHelper.detect(source.id, in: dir, extensions: allowedExtensions)
         if !matched.isEmpty {
             let targetPath: String
-            if matched.count == 1 {
-                targetPath = matched[0].path
-            } else if allowDirectories {
-                targetPath = dir.path
+            if allowDirectories || matched.count == 1 {
+                targetPath = target.path
             } else {
                 let newest = matched.max { a, b in
                     let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -660,7 +689,7 @@ private struct LocalImportBar: View {
 
 struct ExtraSourcePanel: View {
     @EnvironmentObject private var app: OddotStore
-    @ObservedObject private var hub = ConnectorHub.shared
+    @ObservedObject var hub = ConnectorHub.shared
     @ObservedObject private var refresh = SourceRefresh.shared
     @Environment(\.dismiss) private var dismiss
     let source: ExtraSource
@@ -708,6 +737,7 @@ struct ExtraSourcePanel: View {
 
     // Auto-detect, Drag-and-Drop, Loopback Auto-Discovery & Umetrip Calendar Scan
     @State private var autoDetectedFilesCount = 0
+    @State private var detectedPath = ""
     @State private var dropTargeted = false
     @State private var discoveredLocalServices: [LocalPortProbe.Target] = []
     @State private var scanningUmetripCalendar = false
@@ -761,6 +791,8 @@ struct ExtraSourcePanel: View {
 
     private var disabledReason: String? {
         if working { return nil }
+        if item.readOnlyArchive { return t("只读", "Read only") }
+        if item.paused { return t("已暂停", "Paused") }
         if source.id == "wecom" && !wecomConfigured {
             return t("请先完成企业微信扫码", "Scan with WeCom first")
         }
@@ -1034,8 +1066,8 @@ struct ExtraSourcePanel: View {
                 if item.connected {
                     Toggle(
                         t("用于奇异点", "Use in Oddot"),
-                        isOn: Binding(get: { item.selected }, set: { hub.setSelected(item.id, $0) })
-                    ).toggleStyle(.switch)
+                        isOn: Binding(get: { item.enabled }, set: { hub.setSelected(item.id, $0) })
+                    ).toggleStyle(.switch).disabled(!item.canEditUsage)
                 }
                 Button(t("关闭", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -1043,10 +1075,11 @@ struct ExtraSourcePanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if ["wechat-export", "feishu-workspace"].contains(source.id) {
-                        MultimodalToggleCard(sourceID: source.id, dismissParent: { dismiss() })
+                        MultimodalToggleCard(sourceID: source.id, hub: hub, dismissParent: { dismiss() })
+                            .disabled(!item.canEditUsage)
                     }
                     if item.connected {
-                        TimingControl(hub: hub, item: item)
+                        TimingControl(hub: hub, item: item).disabled(!item.canEditUsage)
                         if let rec = source.receipt(hub.root) {
                             Label(
                                 "\(rec.count) " + t("条记录", "records") + " · " + rec.date.formatted(),
@@ -1077,6 +1110,7 @@ struct ExtraSourcePanel: View {
                         }
                     }
                     let showAutoDetectedBanner = autoDetectedFilesCount > 0
+                        && (!MultimodalConfigStore.supports(source.id) || detectedPath == scope)
                         && !(source.id == "dingtalk" && dingtalkMode != 1)
                         && !(source.id == "wps365" && wpsMode != 2)
                     if showAutoDetectedBanner {
@@ -1093,7 +1127,7 @@ struct ExtraSourcePanel: View {
                         .padding(.horizontal, 9)
                         .background(Aizuri.jade.opacity(0.09), in: .rect(cornerRadius: 6))
                     }
-                    fields.disabled(working).onChange(of: scope) { _, _ in consent = false }
+                    fields.disabled(working || !item.canEditUsage).onChange(of: scope) { _, _ in consent = false }
                     if source.thirdParty {
                         Toggle(
                             t("我已核对第三方来源和读取范围。", "I verified the third-party source and access scope."),
@@ -1263,11 +1297,12 @@ struct ExtraSourcePanel: View {
                 }
                 // Auto-detect pre-populated ~/Documents/Oddot-Imports/<id>/ folder on open (cuts 2 clicks!).
                 if trimmedScope.isEmpty, let exts = LocalImportHelper.defaultExtensions(for: source.id) {
-                    let dir = LocalImportHelper.importDirectory(for: source.id)
-                    let found = LocalImportHelper.collectSafeFiles(in: dir, allowedExtensions: exts, maxDepth: 2)
+                    let dir = LocalImportHelper.importDirectory(for: source.id, root: hub.root)
+                    let (found, target) = LocalImportHelper.detect(source.id, in: dir, extensions: exts)
                     if !found.isEmpty {
                         autoDetectedFilesCount = found.count
-                        let resolved = found.count == 1 ? found[0].path : dir.path
+                        let resolved = target.path
+                        detectedPath = resolved
                         if source.id == "douban-community" {
                             doubanLocalPath = resolved
                             syncDoubanScope()
@@ -2003,7 +2038,7 @@ struct ExtraSourcePanel: View {
                 }
                 LocalImportBar(
                     source: source, scope: $scope, consent: $consent, result: $result,
-                    english: app.english, allowedExtensions: meta.exts, allowDirectories: true, showKitLink: false
+                    english: app.english, allowedExtensions: meta.exts, allowDirectories: true, showKitLink: false, root: hub.root
                 )
                 Text(t(meta.noteZh, meta.noteEn))
                     .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
@@ -2414,7 +2449,7 @@ struct ExtraSourcePanel: View {
                 )).font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button(t("使用桥接文件", "Use bridge file")) {
-                        let bridge = FileManager.default.homeDirectoryForCurrentUser
+                        let bridge = LocalImportHelper.home(for: hub.root)
                             .appendingPathComponent(".local/share/oddot-wechat-bridge/messages.jsonl").path
                         if FileManager.default.fileExists(atPath: bridge) {
                             scope = bridge
@@ -2427,7 +2462,7 @@ struct ExtraSourcePanel: View {
                 }
                 LocalImportBar(
                     source: source, scope: $scope, consent: $consent, result: $result,
-                    english: app.english, allowedExtensions: ["csv", "json", "jsonl", "ndjson", "txt", "zip"], allowDirectories: true
+                    english: app.english, allowedExtensions: LocalImportHelper.wechatFiles, allowDirectories: true, root: hub.root
                 )
                 HStack(spacing: 14) {
                     Link(t("浏览连接器市场", "Open connector catalog"), destination: ConnectorMarket.oddot.base)
