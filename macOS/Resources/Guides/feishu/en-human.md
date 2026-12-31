@@ -30,7 +30,13 @@ Choose Feishu direct and group chats to review decisions and follow-ups. Built-i
 
 ## Access and limits
 
-Only selected chats visible to you are synced, including cards, forwarded quotes and attachments. Text from images, sampled video frames, speech and supported files is extracted locally. File details and captions remain if resources are too large, inaccessible or missing a speech model. Browser OAuth renews automatically via refresh_token (reauthorize if revoked in Feishu); temporary tokens and existing CLI logins remain available as fallbacks.
+Only selected chats visible to this account are synced. Multimodal is off by default. Text, cards and forwarded quotes sync without any media packs. If browser access is revoked, authorize again. Temporary tokens and existing CLI logins are also supported.
+
+To process attachments and embedded images in rich-text messages (`post`), choose Enable multimodal in the Feishu panel. Oddot checks four local packs under Connectors → Media (Media processing). These are Text recognition (OCR), Video frames, Transcription and Rich messages & files. If any are missing, click Start download to open Media and download them. Processing starts automatically when all four are ready. Choose Disable multimodal to return to text-only sync.
+
+Your Mac processes one item at a time. Media shows a live pending count for each pack. By default, Oddot saves only redacted extracted text and keeps no original images, audio or video in app storage. Completed results are added in batches as new records for search and Dreaming, subject to your permissions. Existing captions remain available for oversized or unreadable files.
+
+Turning off Use in Oddot leaves the connection in place under In use with its switch off. Turn it back on there to resume. There is no separate Connected tab.
 
 ## Verification
 

@@ -42,3 +42,14 @@ enum GuidePackFA0CAAE7Index {
         "en-agent.md": 13924..<14742,
     ]
 }
+
+// Retain the exact pre-multimodal package for existing imports and grants.
+enum GuidePack7396E620Index {
+    static let sha256 = "7396e62057d3c8732476d26fd165acec5be57929c36824b8af610bc8e2d2ceb1"
+    static let guides = [
+        "zh-Hans-human.md": 1838..<8135,
+        "zh-Hans-agent.md": 8181..<9118,
+        "en-human.md": 9159..<15312,
+        "en-agent.md": 15353..<16210,
+    ]
+}

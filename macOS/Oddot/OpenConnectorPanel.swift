@@ -547,8 +547,8 @@ struct OpenConnectorPermissionReview: View {
                 if !diff.expanded {
                     Label(
                         t(
-                            "无新增权限，可 1 键安全热更新（100% 保留原有密钥、配置、同步计划与本地历史记录）。",
-                            "No new permissions requested. Safe 1-click hot-update (preserves credentials, config, schedule and local records)."
+                            "无新增权限。保留兼容的配置、密钥、同步计划与本地记录。新版不再使用的密钥会被清除。",
+                            "No new permissions. Compatible settings, credentials, schedule and records are kept. Retired credentials are removed."
                         ),
                         systemImage: "checkmark.shield.fill"
                     )
@@ -664,13 +664,48 @@ struct OpenConnectorPermissionReview: View {
 
 // MARK: - Smart Paste & Port Probe Utilities
 
-private enum OpenSmartPaste {
+enum OpenSmartPaste {
     struct Parsed {
         var secret: String?
         var endpoint: String?
     }
 
-    static func parse(_ raw: String) -> Parsed {
+    private static let credentialNames: Set<String> = [
+        "key", "ak", "access_token", "token", "api_key", "apikey", "api-key", "password", "secret", "auth", "authorization"
+    ]
+
+    static func hasCredentials(in value: String, queryKey: String? = nil) -> Bool {
+        guard let url = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        return url.user != nil || url.password != nil || (url.queryItems ?? []).contains {
+            credentialNames.contains($0.name.lowercased()) || $0.name.lowercased() == queryKey?.lowercased()
+        }
+    }
+
+    static func parse(_ raw: String, queryKey: String? = nil) -> Parsed {
+        var result = extract(raw)
+        guard let endpoint = result.endpoint, var url = URLComponents(string: endpoint),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil, url.user == nil, url.password == nil else {
+            return Parsed(secret: result.secret)
+        }
+        // Never copy query credentials into the visible URL, persisted scope or receipt.
+        let items = url.queryItems ?? []
+        let publicItems = items.filter { item in
+            let name = item.name.lowercased()
+            guard credentialNames.contains(name) || name == queryKey?.lowercased() else { return true }
+            if result.secret == nil { result.secret = item.value }
+            return false
+        }
+        if publicItems.count != items.count {
+            url.queryItems = publicItems.isEmpty ? nil : publicItems
+        }
+        url.fragment = nil
+        result.endpoint = url.string
+        return result
+    }
+
+    private static func extract(_ raw: String) -> Parsed {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Parsed() }
 
@@ -714,7 +749,6 @@ private enum OpenSmartPaste {
                 }
             }
             scan(obj)
-            if let u = foundURL, foundSecret == nil, let q = querySecret(from: u) { foundSecret = q }
             if foundSecret != nil || foundURL != nil { return Parsed(secret: foundSecret, endpoint: foundURL) }
         }
 
@@ -739,12 +773,11 @@ private enum OpenSmartPaste {
                     foundURL = ns.substring(with: m.range)
                 }
             }
-            if let u = foundURL, foundSecret == nil, let q = querySecret(from: u) { foundSecret = q }
             if foundSecret != nil || foundURL != nil { return Parsed(secret: foundSecret, endpoint: foundURL) }
         }
 
         if let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-            return Parsed(secret: querySecret(from: trimmed), endpoint: trimmed)
+            return Parsed(endpoint: trimmed)
         }
 
         let firstLine = trimmed.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? trimmed
@@ -759,15 +792,6 @@ private enum OpenSmartPaste {
         return t
     }
 
-    private static func querySecret(from rawURL: String) -> String? {
-        guard let comps = URLComponents(string: rawURL), let items = comps.queryItems else { return nil }
-        for key in ["key", "ak", "access_token", "token", "api_key", "apikey"] {
-            if let v = items.first(where: { $0.name.lowercased() == key })?.value, !v.isEmpty {
-                return v
-            }
-        }
-        return nil
-    }
 }
 
 private enum OpenPortProbe {
@@ -946,6 +970,8 @@ struct OpenConnectorPanel: View {
     @State private var statusMessage = ""
     @State private var removing = false
     @State private var disconnecting = false
+    @State private var testing = false
+    @State private var deletingKey: String?
     @State private var dropTargeted = false
     @State private var visualGuide: OpenConnectorVisualGuideContent?
 
@@ -961,7 +987,7 @@ struct OpenConnectorPanel: View {
 
     private var manifest: OpenConnectorManifest { connector.manifest }
     private var packageDir: URL { OpenConnector.packageURL(root: hub.root, slug: connector.slug) }
-    private var working: Bool { refresh.active.contains(connector.id) }
+    private var working: Bool { testing || refresh.active.contains(connector.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -991,7 +1017,7 @@ struct OpenConnectorPanel: View {
                         .font(.callout).foregroundStyle(Aizuri.secondary).lineLimit(1)
                 }
                 Spacer()
-                if item.connected {
+                if item.connected || !item.selected {
                     Toggle(
                         t("用于奇异点", "Use in Oddot"),
                         isOn: Binding(get: { item.selected }, set: { hub.setSelected(item.id, $0) })
@@ -1019,7 +1045,7 @@ struct OpenConnectorPanel: View {
             Picker(t("面板分页", "Panel tabs"), selection: $tab) {
                 Text(t("配置与指南", "Setup & guide")).tag(0)
                 Text(t("Agent / 工具", "Agent & tools")).tag(1)
-                Text(t("本机记录", "Records")).tag(2)
+                if item.enabled { Text(t("本机记录", "Records")).tag(2) }
                 Text(t("同步计划", "Schedule")).tag(3)
             }
             .pickerStyle(.segmented)
@@ -1069,11 +1095,18 @@ struct OpenConnectorPanel: View {
                     ProgressView().controlSize(.small)
                 }
 
-                Button(item.connected ? t("立即同步", "Sync now") : t("继续同步", "Continue sync")) {
+                Button(t("测试连接", "Test connection")) {
+                    Task { await testConnection() }
+                }
+                .disabled(working || !item.selected)
+                .help(t("按当前权限运行连接器，包括已授权的本机命令。本次配置、密钥和快照不会保存。",
+                        "Runs the connector with its granted permissions, including approved local commands. Settings, credentials and snapshots are not saved."))
+
+                Button(item.connected ? t("保存并同步", "Save & sync") : t("连接并同步", "Connect and sync")) {
                     Task { await runSync() }
                 }
                 .buttonStyle(SheetPrimary())
-                .disabled(working)
+                .disabled(working || !item.selected)
             }
             .sheetControls()
         }
@@ -1092,6 +1125,27 @@ struct OpenConnectorPanel: View {
         }
         .onAppear {
             loadState()
+        }
+        .onChange(of: item.enabled) { _, enabled in
+            if !enabled && tab == 2 { tab = 0 }
+            loadPreview()
+        }
+        .alert(t("删除已存密钥？", "Delete saved credential?"), isPresented: Binding(
+            get: { deletingKey != nil }, set: { if !$0 { deletingKey = nil } }
+        ), presenting: deletingKey) { key in
+            Button(t("取消", "Cancel"), role: .cancel) {}
+            Button(t("删除", "Delete"), role: .destructive) {
+                do {
+                    try OpenConnector.secret(root: hub.root, slug: connector.slug, key: key, remove: true)
+                    secretInputs[key] = nil
+                    savedSecretKeys.remove(key)
+                    statusMessage = t("已从钥匙串删除密钥。", "Credential deleted from Keychain.")
+                } catch {
+                    statusMessage = OpenConnector.Problem.keychain.message(app.english)
+                }
+            }
+        } message: { _ in
+            Text(t("下次使用此凭据前需要重新输入。", "Enter this credential again before the next use."))
         }
         .sheet(item: $visualGuide) { guideContent in
             OpenConnectorVisualGuideSheet(content: guideContent).environmentObject(app)
@@ -1144,7 +1198,7 @@ struct OpenConnectorPanel: View {
     @ViewBuilder
     private var setupAndGuideTab: some View {
         quickConnectCard
-        dynamicConfigForm
+        dynamicConfigForm.disabled(working)
         let guideText = connector.readGuide(agent: false, english: app.english)
         if !guideText.isEmpty {
             Divider()
@@ -1246,6 +1300,8 @@ struct OpenConnectorPanel: View {
                         .padding(.vertical, 2)
                         .padding(.horizontal, 6)
                         .background(Aizuri.jade.opacity(0.10), in: .rect(cornerRadius: 4))
+                Button(t("删除密钥", "Delete credential"), role: .destructive) { deletingKey = field.id }
+                    .controlSize(.small)
                 }
                 Spacer()
                 if field.type == .toggle {
@@ -1586,31 +1642,49 @@ struct OpenConnectorPanel: View {
                field.type != .file,
                field.type != .directory,
                field.type != .clipboard,
-               vals[field.id] == nil,
-               let def = field.defaultValue {
-                vals[field.id] = def
+               vals[field.id] == nil {
+                vals[field.id] = field.defaultValue
+                    ?? (field.type == .select ? field.options?.first?.value : nil)
+                    ?? (field.type == .toggle ? "false" : nil)
             }
         }
         fieldValues = vals
         savedSecretKeys = Set(OpenConnector.allSecrets(root: hub.root, manifest: manifest).keys)
-        recentEvents = connector.readRecentEvents(limit: 20)
-        syncedTools = LiveMCP.loadSnapshotTools(root: hub.root, connector: connector.id)
+        loadPreview()
         if let code = connector.failureCode {
             statusMessage = OpenConnector.Problem.syncFailed(code).message(app.english)
         }
     }
 
-    private func runSync() async {
-        statusMessage = ""
-        let effectiveScope: String
-        if !scopeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            effectiveScope = scopeText.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else if let primaryPath = manifest.userConfig.first(where: { $0.type == .file || $0.type == .directory || $0.type == .url || $0.type == .localPortProbe }),
-                  let val = fieldValues[primaryPath.id], !val.isEmpty {
-            effectiveScope = val
-        } else {
-            effectiveScope = ""
+    private func loadPreview() {
+        recentEvents = item.enabled ? connector.readRecentEvents(limit: 20) : []
+        syncedTools = item.enabled ? LiveMCP.loadSnapshotTools(root: hub.root, connector: connector.id) : []
+    }
+
+    private func testConnection() async {
+        guard !working, item.selected else { return }
+        testing = true
+        defer { testing = false }
+        let current = connector, values = fieldValues, secrets = secretInputs
+        let scope = current.editedScope(scopeText, values: values)
+        do {
+            let result = try await Task.detached(priority: .utility) {
+                try await current.sync(root: current.root, scope: scope, configValues: values,
+                                       newSecrets: secrets, testOnly: true)
+            }.value
+            statusMessage = t("测试成功，共 \(result.count) 条记录或工具。未保存更改。",
+                              "Test succeeded with \(result.count) records or tools. Changes were not saved.")
+        } catch let problem as OpenConnector.Problem {
+            statusMessage = problem.message(app.english)
+        } catch {
+            statusMessage = t("连接测试失败，请检查配置。", "Connection test failed. Check your settings.")
         }
+    }
+
+    private func runSync() async {
+        guard !working, item.selected else { return }
+        statusMessage = ""
+        let effectiveScope = connector.editedScope(scopeText, values: fieldValues)
         let ok = await refresh.sync(
             connector,
             root: hub.root,
@@ -1622,8 +1696,8 @@ struct OpenConnectorPanel: View {
             secretInputs = [:]
         }
         await hub.refreshAndWait()
-        loadState()
         if ok {
+            loadState()
             statusMessage = t("同步完成。", "Sync completed.")
         } else {
             let code = refresh.errors[connector.id] ?? "sync"
@@ -1638,7 +1712,7 @@ struct OpenConnectorPanel: View {
             statusMessage = t("剪贴板中没有文本。", "Clipboard has no text.")
             return
         }
-        let parsed = OpenSmartPaste.parse(raw)
+        let parsed = OpenSmartPaste.parse(raw, queryKey: manifest.runtime.auth?.queryParam)
         var extracted = false
         switch field.type {
         case .secret:
@@ -1664,8 +1738,7 @@ struct OpenConnectorPanel: View {
                 extracted = true
             }
         default:
-            let candidate = parsed.endpoint ?? parsed.secret
-            if let value = candidate, !value.isEmpty {
+            if let value = parsed.endpoint, !value.isEmpty {
                 fieldValues[field.id] = value
                 extracted = true
             }

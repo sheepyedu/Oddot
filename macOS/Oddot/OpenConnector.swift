@@ -702,7 +702,7 @@ struct OpenConnectorUserField: Codable, Sendable, Equatable, Identifiable {
             if let b = try? c.decode(Bool.self, forKey: key) { return b ? "true" : "false" }
             if let i = try? c.decode(Int.self, forKey: key) { return String(i) }
             if let d = try? c.decode(Double.self, forKey: key), d.isFinite {
-                return d.rounded() == d ? String(Int64(d)) : String(d)
+                return Int64(exactly: d).map(String.init) ?? String(d)
             }
             return nil
         }
@@ -1650,8 +1650,8 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
                     : "出于安全原因，连接器包内禁止包含符号链接。"
             case .sensitive:
                 return en
-                    ? "Hardcoded credentials or private keys were detected. Remove secrets before importing."
-                    : "检测到硬编码密钥或私钥。请先移除敏感凭据再导入。"
+                    ? "Remove credentials from the package, URL or plain text fields. Use a dedicated credential field."
+                    : "请移除包、地址或普通文本字段中的凭据，改用专用密钥字段。"
             case .unsafeHTML:
                 return en
                     ? "Bundled HTML guide failed static safety check (scripts, forms, iframes, external sources, or inline event handlers are forbidden)."
@@ -1844,10 +1844,8 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         let oldFS = Set(oldP.filesystem.map { $0.lowercased() })
         let newFS = Set(newP.filesystem.map { $0.lowercased() })
 
-        let oldSecrets = Set(oldP.secrets.map { $0.lowercased() })
-            .union(old.userConfig.filter { $0.sensitive || $0.type == .secret }.map { $0.id.lowercased() })
-        let newSecrets = Set(newP.secrets.map { $0.lowercased() })
-            .union(new.userConfig.filter { $0.sensitive || $0.type == .secret }.map { $0.id.lowercased() })
+        let oldSecrets = secretKeys(old)
+        let newSecrets = secretKeys(new)
         let addedSecrets = newSecrets.subtracting(oldSecrets).sorted()
 
         let oldRedaction = Set(oldP.redaction.map { $0.lowercased() })
@@ -2365,9 +2363,14 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
     )
 
     private static func validateManifest(_ manifest: OpenConnectorManifest, packageDir: URL) throws {
-        guard manifest.format == Self.format, isValidSlug(manifest.id) else {
+        guard manifest.format == Self.format, manifest.schemaVersion == 2, isValidSlug(manifest.id),
+              Set(manifest.userConfig.map(\.id)).count == manifest.userConfig.count,
+              manifest.userConfig.allSatisfy({ !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             throw Problem.invalid
         }
+        guard !manifest.userConfig.contains(where: {
+            ($0.type == .secret || $0.sensitive) && $0.defaultValue?.isEmpty == false
+        }) else { throw Problem.sensitive }
         for label in [manifest.nameZh, manifest.nameEn, manifest.scopeZh, manifest.scopeEn, manifest.version] {
             let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
@@ -3590,17 +3593,33 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         WorkLaunch.digest([root.standardizedFileURL.path, slug, key])
     }
 
+    #if ODDOT_MEMORY_TEST
+    // A temporary HOME does not isolate the login Keychain. Exercise the same
+    // account derivation and credential lifecycle without opening system UI.
+    private static var testCredentials = [String: String]()
+    #endif
+
     @discardableResult
     static func secret(
         root: URL,
         slug: String,
         key: String,
         value: String? = nil,
-        remove: Bool = false
+        remove: Bool = false,
+        allowMissing: Bool = false
     ) throws -> String {
         guard isValidSlug(slug), !key.isEmpty else { throw Problem.invalid }
         #if ODDOT_SANDBOX
         throw Problem.keychain
+        #elseif ODDOT_MEMORY_TEST
+        let account = keychainAccount(root: root, slug: slug, key: key)
+        return try overrideLock.withLock {
+            if remove { testCredentials[account] = nil; return "" }
+            if let value { testCredentials[account] = value; return value }
+            if let existing = testCredentials[account] { return existing }
+            if allowMissing { return "" }
+            throw Problem.keychain
+        }
         #else
         let account = keychainAccount(root: root, slug: slug, key: key)
         var query: [String: Any] = [
@@ -3624,21 +3643,26 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         }
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if allowMissing && status == errSecItemNotFound { return "" }
+        guard status == errSecSuccess,
               let data = result as? Data
         else { throw Problem.keychain }
         return String(decoding: data, as: UTF8.self)
         #endif
     }
 
-    static func allSecrets(root: URL, manifest: OpenConnectorManifest) -> [String: String] {
+    private static func secretKeys(_ manifest: OpenConnectorManifest) -> Set<String> {
         var keys = Set(manifest.userConfig.filter { $0.sensitive || $0.type == .secret }.map(\.id))
         keys.formUnion(manifest.permissions.secrets)
         if let authField = manifest.runtime.auth?.secretField, !authField.isEmpty { keys.insert(authField) }
         if let explicit = manifest.runtime.secretKey, !explicit.isEmpty { keys.insert(explicit) }
-        keys.insert("primary")
+        return keys
+    }
+
+    static func allSecrets(root: URL, manifest: OpenConnectorManifest) -> [String: String] {
         var result = [String: String]()
-        for k in keys {
+        for k in secretKeys(manifest).union(["primary"]) {
             if let value = try? secret(root: root, slug: manifest.id, key: k), !value.isEmpty {
                 result[k] = value
             }
@@ -3646,14 +3670,32 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         return result
     }
 
-    static func deleteAllSecrets(root: URL, manifest: OpenConnectorManifest) {
-        var keys = Set(manifest.userConfig.filter { $0.sensitive || $0.type == .secret }.map(\.id))
-        keys.formUnion(manifest.permissions.secrets)
-        if let authField = manifest.runtime.auth?.secretField, !authField.isEmpty { keys.insert(authField) }
-        if let explicit = manifest.runtime.secretKey, !explicit.isEmpty { keys.insert(explicit) }
-        keys.insert("primary")
-        for k in keys {
-            _ = try? secret(root: root, slug: manifest.id, key: k, remove: true)
+    private static func deleteAllSecrets(root: URL, manifest: OpenConnectorManifest) throws {
+        #if !ODDOT_SANDBOX
+        for k in secretKeys(manifest).union(["primary"]) {
+            try secret(root: root, slug: manifest.id, key: k, remove: true)
+        }
+        #endif
+    }
+
+    // A failed write must not silently pair new credentials with the old snapshot.
+    private static func withCredentialChanges(
+        root: URL, slug: String, changes: [String: String], publish: () throws -> Void
+    ) throws {
+        var previous = [String: String]()
+        do {
+            for (key, value) in changes {
+                let old = try secret(root: root, slug: slug, key: key, allowMissing: true)
+                guard old != value else { continue }
+                try secret(root: root, slug: slug, key: key, value: value, remove: value.isEmpty)
+                previous[key] = old
+            }
+            try publish()
+        } catch {
+            for (key, old) in previous {
+                _ = try? secret(root: root, slug: slug, key: key, value: old, remove: old.isEmpty)
+            }
+            throw error
         }
     }
 
@@ -3741,7 +3783,9 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         }
 
         let trustRaw = config.trust ?? receipt?.trust ?? OpenConnectorTrustLevel.localDeveloper.rawValue
-        let trust = OpenConnectorTrustLevel(flexibleRaw: trustRaw)
+        // No v2 installation path grants official trust, including legacy editable receipts.
+        let trust: OpenConnectorTrustLevel = OpenConnectorTrustLevel(flexibleRaw: trustRaw) == .communityReviewed
+            ? .communityReviewed : .localDeveloper
 
         let fail: String?
         if let failBytes = try? LocalConnector.read(failureURL(root: root, slug: slug), max: 128),
@@ -3764,13 +3808,8 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         )
     }
 
-    private static func sanitizedPersistedValues(_ values: [String: String], manifest: OpenConnectorManifest?) -> [String: String] {
-        guard let manifest else { return values }
-        let excludedKeys = Set(
-            manifest.userConfig
-                .filter { $0.sensitive || $0.type == .secret || $0.type == .clipboard }
-                .map(\.id)
-        )
+    private static func sanitizedPersistedValues(_ values: [String: String], manifest: OpenConnectorManifest) -> [String: String] {
+        let excludedKeys = secretKeys(manifest).union(manifest.userConfig.filter { $0.type == .clipboard }.map(\.id))
         return values.filter { !excludedKeys.contains($0.key) }
     }
 
@@ -3811,31 +3850,12 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
                 }
             }
 
-            // Migrate timing & sourcePath non-destructively from any matching upgrades_from v1 LocalConnector
-            var migratedScope = ""
-            if let upgrades = draft.manifest.upgradesFrom, !upgrades.isEmpty {
-                let candidateIDs = Set(upgrades.flatMap { [$0, "local-" + $0, "local-hub-" + $0] })
-                let locals = LocalConnector.list(root: root)
-                if let matched = locals.first(where: { candidateIDs.contains($0.id) }) {
-                    if let srcPath = matched.sourcePath, !srcPath.isEmpty {
-                        migratedScope = srcPath
-                        if let fileField = draft.manifest.userConfig.first(where: { $0.type == .file || $0.type == .directory }) {
-                            defaultValues[fileField.id] = srcPath
-                        }
-                    }
-                    if var rules = try? ConnectorTiming.load(root),
-                       let oldRule = rules[matched.id],
-                       rules[runtimeID(slug)] == nil {
-                        rules[runtimeID(slug)] = oldRule
-                        try? ConnectorTiming.save(rules, root: root)
-                    }
-                }
-            }
-
+            // A package's upgrades_from is a hint, never a file grant. Only the
+            // explicit upgradeFromLocal action may copy a v1 path and schedule.
             let effectiveTrust: OpenConnectorTrustLevel = draft.verifiedSignature
                 ? (draft.trust == .officialVerified ? .communityReviewed : draft.trust)
                 : .localDeveloper
-            let initialConfig = Config(scope: migratedScope, values: defaultValues, trust: effectiveTrust.rawValue)
+            let initialConfig = Config(values: defaultValues, trust: effectiveTrust.rawValue)
             try saveConfig(initialConfig, slug: slug, root: root, manifest: draft.manifest)
             draft.cleanup()
             guard let installed = load(slug: slug, root: root) else { throw Problem.missing }
@@ -3850,24 +3870,23 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
     /// Keychain secrets, `receipt.json`, `snapshot.sqlite3`, and `ConnectorTiming`.
     static func hotUpdate(_ draft: ImportDraft, root: URL) throws -> OpenConnector {
         let slug = draft.manifest.id
-        guard isValidSlug(slug), let existing = load(slug: slug, root: root) else {
-            throw Problem.missing
-        }
+        guard isValidSlug(slug) else { throw Problem.missing }
         guard draft.manifest.isCompatibleWithCurrentApp() else {
             throw Problem.incompatibleAppVersion
         }
         let fm = FileManager.default
         let base = baseFolder(root: root)
         let dir = folder(root: root, slug: slug)
+        try assertNotSymlink(base)
         let lock = try lockWriter(dir)
         defer { close(lock) }
+        guard let existing = load(slug: slug, root: root) else { throw Problem.missing }
         guard compareSemVer(existing.manifest.version, draft.manifest.version) < 0,
               existing.trust == .localDeveloper || draft.verifiedSignature else {
             throw Problem.permissionDenied
         }
         let currentPackage = packageURL(root: root, slug: slug)
         let currentManifest = manifestURL(root: root, slug: slug)
-        try assertNotSymlink(base)
         try assertNotSymlink(dir)
         try assertNotSymlink(currentPackage)
         try assertNotSymlink(currentManifest)
@@ -3880,9 +3899,13 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         let nextPackage = dir.appendingPathComponent(".package-next-\(token)", isDirectory: true)
         let backupPackage = dir.appendingPathComponent(".package-prev-\(token)", isDirectory: true)
         let nextManifest = dir.appendingPathComponent(".manifest-next-\(token).json")
+        let nextConfig = dir.appendingPathComponent(".config-next-\(token).json")
+        let backupManifest = dir.appendingPathComponent(".manifest-prev-\(token).json")
         defer {
             try? fm.removeItem(at: nextPackage)
             try? fm.removeItem(at: nextManifest)
+            try? fm.removeItem(at: nextConfig)
+            try? fm.removeItem(at: backupManifest)
         }
 
         try safeCopyDirectory(from: draft.stagingDir, to: nextPackage)
@@ -3890,8 +3913,19 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         guard fm.createFile(atPath: nextManifest.path, contents: manifestBytes, attributes: [.posixPermissions: 0o600]) else {
             throw Problem.missing
         }
+        // Even when trust is unchanged, a plain field may now be a credential
+        // or clipboard input. Never carry its old value into the new config.
+        var preserved = existing.config
+        preserved.trust = (draft.verifiedSignature && draft.trust != .localDeveloper
+            ? OpenConnectorTrustLevel.communityReviewed : .localDeveloper).rawValue
+        let configBytes = try encodedConfig(preserved, manifest: draft.manifest)
+        guard fm.createFile(atPath: nextConfig.path, contents: configBytes, attributes: [.posixPermissions: 0o600]) else {
+            throw Problem.missing
+        }
+        try fm.linkItem(at: currentManifest, to: backupManifest)
 
         var movedOld = false
+        var replacedManifest = false
         do {
             if fm.fileExists(atPath: currentPackage.path) {
                 try fm.moveItem(at: currentPackage, to: backupPackage)
@@ -3901,8 +3935,17 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
             guard rename(nextManifest.path, currentManifest.path) == 0 else {
                 throw Problem.missing
             }
+            replacedManifest = true
+            let retired = secretKeys(existing.manifest).subtracting(secretKeys(draft.manifest))
+            let removals = Dictionary(uniqueKeysWithValues: retired.map { ($0, "") })
+            try withCredentialChanges(root: root, slug: slug, changes: removals) {
+                guard rename(nextConfig.path, configURL(root: root, slug: slug).path) == 0 else {
+                    throw Problem.missing
+                }
+            }
             if movedOld { try? fm.removeItem(at: backupPackage) }
         } catch {
+            if replacedManifest { _ = rename(backupManifest.path, currentManifest.path) }
             if movedOld && fm.fileExists(atPath: backupPackage.path) {
                 try? fm.removeItem(at: currentPackage)
                 try? fm.moveItem(at: backupPackage, to: currentPackage)
@@ -3910,20 +3953,6 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
             throw error
         }
 
-        // Preserve config values & scope; NEVER let an unsigned/local import escalate existing.trust!
-        let nextTrust: OpenConnectorTrustLevel
-        if draft.verifiedSignature {
-            let capped = draft.trust == .officialVerified ? OpenConnectorTrustLevel.communityReviewed : draft.trust
-            nextTrust = capped
-        } else {
-            // Unverified/local import can never escalate trust above localDeveloper
-            nextTrust = .localDeveloper
-        }
-        var preservedConfig = existing.config
-        if existing.trust != nextTrust {
-            preservedConfig.trust = nextTrust.rawValue
-            try saveConfig(preservedConfig, slug: slug, root: root, manifest: draft.manifest)
-        }
         try? fm.removeItem(at: failureURL(root: root, slug: slug))
         draft.cleanup()
 
@@ -4087,14 +4116,27 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         try assertNotSymlink(dir)
         let path = configURL(root: root, slug: slug)
         try assertNotSymlink(path)
-        let effectiveManifest = manifest ?? load(slug: slug, root: root)?.manifest
+        guard let effectiveManifest = manifest ?? load(slug: slug, root: root)?.manifest,
+              effectiveManifest.id == slug else { throw Problem.missing }
+        let bytes = try encodedConfig(config, manifest: effectiveManifest)
+        try bytes.write(to: path, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+    }
+
+    private static func encodedConfig(_ config: Config, manifest: OpenConnectorManifest) throws -> Data {
         var cleaned = config
-        cleaned.values = sanitizedPersistedValues(config.values, manifest: effectiveManifest)
+        cleaned.values = sanitizedPersistedValues(config.values, manifest: manifest)
+        if manifest.runtime.kind == "clipboard" { cleaned.scope = "" }
+        for value in [cleaned.scope] + Array(cleaned.values.values) {
+            guard !containsSensitiveSecret(value),
+                  !OpenSmartPaste.hasCredentials(in: value, queryKey: manifest.runtime.auth?.queryParam)
+            else { throw Problem.sensitive }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let bytes = try encoder.encode(cleaned)
-        try bytes.write(to: path, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+        guard bytes.count <= 262_144 else { throw Problem.size }
+        return bytes
     }
 
     // One writer per installed source, including cross-process updates. Readers never
@@ -4120,9 +4162,8 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         try assertNotSymlink(dir)
         let lock = try lockWriter(dir)
         defer { close(lock) }
-        if let existing = load(slug: slug, root: root) {
-            deleteAllSecrets(root: root, manifest: existing.manifest)
-        }
+        guard let existing = load(slug: slug, root: root) else { throw Problem.missing }
+        try deleteAllSecrets(root: root, manifest: existing.manifest)
         let active = snapshotURL(root: root, slug: slug)
         let dormant = dir.appendingPathComponent("resume.sqlite3")
         if fm.fileExists(atPath: active.path) {
@@ -4146,8 +4187,11 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
         try assertNotSymlink(base)
         let lock = try lockWriter(dir)
         defer { close(lock) }
-        if let existing = load(slug: slug, root: root) {
-            deleteAllSecrets(root: root, manifest: existing.manifest)
+        guard let existing = load(slug: slug, root: root) else { throw Problem.missing }
+        try deleteAllSecrets(root: root, manifest: existing.manifest)
+        var rules = try ConnectorTiming.load(root)
+        if rules.removeValue(forKey: runtimeID(slug)) != nil {
+            try ConnectorTiming.save(rules, root: root)
         }
         if fm.fileExists(atPath: dir.path) {
             try assertNotSymlink(dir)
@@ -4567,13 +4611,23 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
 
     // MARK: - Sync Engine (Atomic Staging & Swap)
 
+    /// The form hides the previous scope when a path or URL field exists. A user
+    /// edit (including clearing an optional file) must take precedence over it.
+    func editedScope(_ fallback: String, values: [String: String]) -> String {
+        let fields = manifest.userConfig.filter { [.file, .directory, .url, .localPortProbe].contains($0.type) }
+        guard !fields.isEmpty else { return fallback.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return fields.compactMap { values[$0.id]?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+    }
+
     func sync(
         root: URL,
         scope: String,
         configValues: [String: String],
         newSecrets: [String: String] = [:],
         transport: any LiveMCP.Transport = LiveMCP.URLSessionTransport.shared,
-        persistSecrets: Bool = true
+        persistSecrets: Bool = true,
+        testOnly: Bool = false
     ) async throws -> Receipt {
         let fm = FileManager.default
         let dir = Self.folder(root: root, slug: slug)
@@ -4582,16 +4636,28 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
 
         let lock = try Self.lockWriter(dir)
         defer { close(lock) }
-        guard let current = Self.load(slug: slug, root: root), current.manifest.version == manifest.version,
-              current.receipt == receipt else { throw Problem.syncFailed("stale_sync") }
+        guard let current = Self.load(slug: slug, root: root), current.manifest == manifest,
+              current.receipt == receipt, current.config == config else { throw Problem.syncFailed("stale_sync") }
+        guard try ConnectorTiming.load(root)[id]?.enabled != false else { throw Problem.permissionDenied }
+        let persistedScope = manifest.runtime.kind == "clipboard" ? "" : scope
+        let updatedConfig = Config(scope: persistedScope, values: configValues, trust: current.trust.rawValue)
+        let configData = try Self.encodedConfig(updatedConfig, manifest: manifest)
         let dormant = dir.appendingPathComponent("resume.sqlite3")
         let staging = dir.appendingPathComponent(".sync-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
 
-        var mergedSecrets = Self.allSecrets(root: root, manifest: manifest)
-        for (k, v) in newSecrets where !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            mergedSecrets[k] = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        let changes = newSecrets.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.value.isEmpty }
+        guard Set(changes.keys).isSubset(of: Self.secretKeys(manifest).union(["primary"])) else {
+            throw Problem.permissionDenied
+        }
+        let mergedSecrets = Self.allSecrets(root: root, manifest: manifest).merging(changes) { _, new in new }
+        for field in manifest.userConfig where field.required {
+            let value = (field.sensitive || field.type == .secret) ? mergedSecrets[field.id] : configValues[field.id]
+            guard value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+                throw Problem.syncFailed("missing_config")
+            }
         }
 
         let stagedDB = staging.appendingPathComponent("snapshot.sqlite3")
@@ -4632,8 +4698,21 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
                     }
                     return rec
                 }
+                // Tool names and schemas are used for the live digest. Reject a credential
+                // echo instead of changing the catalog and invalidating that digest.
+                if !primarySecret.isEmpty {
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.withoutEscapingSlashes]
+                    let metadata = String(decoding: try encoder.encode(tools), as: UTF8.self)
+                    let quoted = String(decoding: try encoder.encode(primarySecret), as: UTF8.self)
+                    guard !metadata.contains(primarySecret.count < 4 ? quoted : String(quoted.dropFirst().dropLast()))
+                    else { throw Problem.sensitive }
+                }
                 try Self.writeSnapshotSQLite(to: stagedDB, events: [], tools: tools)
                 count = tools.count
+            } catch let problem as Problem {
+                await client.close()
+                throw problem
             } catch {
                 await client.close()
                 let code = (error as? LiveMCP.LiveError)?.code ?? "remote_mcp"
@@ -4658,10 +4737,22 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
             if manifest.sourceFormat == "v1.upgraded" {
                 let path = configValues["source_file"] ?? scope
                 guard !path.isEmpty else { throw Problem.syncFailed("missing_file") }
+                guard manifest.runtime.type == .declarative, manifest.runtime.kind == "local_file",
+                      !manifest.permissions.filesystem.isEmpty else { throw Problem.permissionDenied }
                 let bytes = try LocalConnector.read(URL(fileURLWithPath: path), max: Self.maxJSONBytes)
                 struct V1Snap: Decodable { let records: [LocalConnector.Entry] }
-                guard let snap = try? JSONDecoder().decode(V1Snap.self, from: bytes) else {
+                guard let snap = try? JSONDecoder().decode(V1Snap.self, from: bytes),
+                      let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                      (try? LocalConnector.validate(snap.records)) != nil else {
                     throw Problem.syncFailed("invalid_snapshot")
+                }
+                if Set(object.keys) != ["records"] {
+                    let use: LocalConnector.PackageUse = config.scope == path ? .boundSnapshot : .localImport
+                    guard let package = try? LocalConnector.package(bytes, use: use),
+                          package.name == manifest.nameZh,
+                          manifest.upgradesFrom?.contains(package.id) == true ||
+                            (manifest.upgradesFrom == nil && Self.normalizeSlug(package.id) == slug)
+                    else { throw Problem.syncFailed("invalid_snapshot") }
                 }
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
                 let events = snap.records.enumerated().map { idx, row in
@@ -4692,7 +4783,7 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
                 if fm.fileExists(atPath: prior.path) {
                     try Self.assertNotSymlink(prior)
                     payload["previous"] = prior.path
-                    payload["reauthorized"] = prior == dormant || !newSecrets.isEmpty
+                    payload["reauthorized"] = prior == dormant || !changes.isEmpty
                 }
                 let response = try Self.runRunner(payload: payload, seconds: 180)
                 count = response["count"] as? Int ?? 0
@@ -4709,46 +4800,43 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
             throw Problem.syncFailed("missing_snapshot")
         }
 
-        // Persist updated secrets and config BEFORE atomic swap only now that sync succeeded
-        if persistSecrets {
-            for (k, v) in newSecrets where !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                _ = try Self.secret(root: root, slug: slug, key: k, value: v.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-        }
-        let persistedScope = manifest.runtime.kind == "clipboard" ? "" : scope
-        let updatedConfig = Config(
-            scope: persistedScope,
-            values: Self.sanitizedPersistedValues(configValues, manifest: manifest),
-            trust: trust.rawValue
-        )
-        try Self.saveConfig(updatedConfig, slug: slug, root: root, manifest: manifest)
-
-        let newReceipt = Receipt(scope: persistedScope, count: count, date: Date(), cursor: nextCursor, trust: trust.rawValue)
+        let newReceipt = Receipt(scope: persistedScope, count: count, date: Date(), cursor: nextCursor, trust: current.trust.rawValue)
         let receiptData = try JSONEncoder().encode(newReceipt)
+        guard receiptData.count <= 65_536 else { throw Problem.size }
+        if testOnly { return newReceipt }
+        guard try ConnectorTiming.load(root)[id]?.enabled != false else { throw Problem.permissionDenied }
 
         let destinationDB = Self.snapshotURL(root: root, slug: slug)
-        let backupDB = staging.appendingPathComponent("previous.sqlite3")
+        let stagedConfig = staging.appendingPathComponent("config.json")
+        let stagedReceipt = staging.appendingPathComponent("receipt.json")
+        guard fm.createFile(atPath: stagedConfig.path, contents: configData, attributes: [.posixPermissions: 0o600]),
+              fm.createFile(atPath: stagedReceipt.path, contents: receiptData, attributes: [.posixPermissions: 0o600])
+        else { throw Problem.syncFailed("save") }
+        let files = [(stagedDB, destinationDB), (stagedConfig, Self.configURL(root: root, slug: slug)),
+                     (stagedReceipt, Self.receiptURL(root: root, slug: slug))]
         try Self.assertNotSymlink(Self.baseFolder(root: root))
         try Self.assertNotSymlink(dir)
-        if fm.fileExists(atPath: destinationDB.path) {
-            try Self.assertNotSymlink(destinationDB)
-            try fm.linkItem(at: destinationDB, to: backupDB)
-        }
-        guard rename(stagedDB.path, destinationDB.path) == 0 else {
-            throw Problem.syncFailed("swap")
-        }
-        do {
-            let rPath = Self.receiptURL(root: root, slug: slug)
-            try Self.assertNotSymlink(rPath)
-            try receiptData.write(to: rPath, options: .atomic)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: rPath.path)
-        } catch {
-            if fm.fileExists(atPath: backupDB.path) {
-                _ = rename(backupDB.path, destinationDB.path)
-            } else {
-                try? fm.removeItem(at: destinationDB)
+        var backups = [URL: URL]()
+        for (_, target) in files {
+            try Self.assertNotSymlink(target)
+            if fm.fileExists(atPath: target.path) {
+                let backup = staging.appendingPathComponent("previous-" + target.lastPathComponent)
+                try fm.linkItem(at: target, to: backup)
+                backups[target] = backup
             }
-            throw Problem.syncFailed("receipt")
+        }
+        try Self.withCredentialChanges(root: root, slug: slug, changes: persistSecrets ? changes : [:]) {
+            var published = [URL]()
+            for (source, target) in files {
+                guard rename(source.path, target.path) == 0 else {
+                    for path in published.reversed() {
+                        if let backup = backups[path] { _ = rename(backup.path, path.path) }
+                        else { try? fm.removeItem(at: path) }
+                    }
+                    throw Problem.syncFailed("swap")
+                }
+                published.append(target)
+            }
         }
         try? fm.removeItem(at: Self.failureURL(root: root, slug: slug))
         try? fm.removeItem(at: dormant)
