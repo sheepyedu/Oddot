@@ -11,7 +11,6 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import pytest
-
 from oddot_connectors import wechat_content as content
 from oddot_connectors import wechat_media as media
 from oddot_connectors.wechat import inspect_file
@@ -26,6 +25,11 @@ def silence():
 
 
 def test_zip_media_and_deduplication(tmp_path, monkeypatch):
+    from oddot_connectors import media as shared
+    from oddot_connectors import media_queue
+
+    monkeypatch.setenv("ODDOT_DATA_HOME", str(tmp_path / "home"))
+    shared.set_multimodal_enabled("wechat", True)
     source = tmp_path / "history.zip"
     rows = [
         (1, "media/i.png", {"ocrText": "poster"}),
@@ -65,7 +69,13 @@ def test_zip_media_and_deduplication(tmp_path, monkeypatch):
         media, "_ocr", lambda data, deadline: calls.append(data) or b"opening time"
     )
     result = inspect_file(source, show=True)
-    assert len(calls) == 1
+    assert not calls
+    assert media_queue.status()["total_pending"] == 5
+    inspect_file(source)
+    assert media_queue.drain(limit=10)["processed"] == 5
+    media_queue.commit_batch()
+    result = inspect_file(source, show=True)
+    assert len(calls) == 2  # Distinct messages, each processed once across reads.
     text = "\n".join(x["body"] for x in result["rows"])
     assert result["messages"] == 7
     for word in (
@@ -80,7 +90,7 @@ def test_zip_media_and_deduplication(tmp_path, monkeypatch):
         assert word in text
     for word in ("wxid_", "@chatroom", "media/", "withdrawn", "sticker"):
         assert word not in json.dumps(result)
-    assert list(tmp_path.iterdir()) == [source]
+    assert set(tmp_path.iterdir()) == {source, tmp_path / "home"}
 
 
 @pytest.mark.parametrize(

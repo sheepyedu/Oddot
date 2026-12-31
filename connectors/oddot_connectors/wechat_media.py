@@ -10,8 +10,10 @@ import stat
 import subprocess
 import time
 import wave
-from . import media as shared
+from contextlib import contextmanager
 from pathlib import Path
+
+from . import media as shared
 
 MIB = 1024 * 1024
 MAX_MEDIA = 16 * MIB
@@ -19,12 +21,18 @@ EXTENSIONS = {
     "图片": ("png", "jpg", "jpeg", "webp", "heic"),
     "语音": ("silk", "amr", "wav", "m4a", "mp3", "ogg", "aac"),
     "视频": ("mp4", "mov", "m4v", "webm"),
-    "文件": ("txt", "md", "csv", "srt", "vtt"),
+    "文件": ("txt", "md", "csv", "srt", "vtt", "pdf", "docx", "xlsx", "pptx"),
 }
+LABELS = {"image": "图片", "video": "视频", "audio": "语音", "file": "文件"}
+MEDIA_DIRS = ("media", "images", "image", "voice", "audio", "video", "files", "assets")
+TRANSCRIPTS = (".json", ".jsonl", ".ndjson", ".csv", ".txt")
 
 
-def regular(path, limit):
+@contextmanager
+def _opened(path, *, directory=False):
     """Pin each component before opening the next, including directories."""
+    if ".." in Path(path).parts:
+        raise ValueError("unsafe_path")
     path = Path(os.path.abspath(path))
     parts = list(path.parts[1:])
     if os.uname().sysname == "Darwin" and parts and parts[0] in ("var", "tmp"):
@@ -34,20 +42,99 @@ def regular(path, limit):
     try:
         for i, part in enumerate(parts):
             new = os.open(
-                part, flags | (os.O_DIRECTORY if i + 1 < len(parts) else 0), dir_fd=fd
+                part, flags | (os.O_DIRECTORY if directory or i + 1 < len(parts) else 0), dir_fd=fd
             )
             os.close(fd)
             fd = new
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-            raise ValueError("size")
-        with os.fdopen(fd, "rb", closefd=False) as source:
-            data = source.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("size")
-        return data
+        yield fd
     finally:
         os.close(fd)
+
+
+def export_files(path):
+    """Only root-level transcripts. Sibling media directories are never scanned."""
+    path = Path(path).expanduser().absolute()
+    if not path.is_dir():
+        return [path]
+    with _opened(path, directory=True) as fd:
+        files = []
+        for name in sorted(os.listdir(fd)):
+            if name.startswith(".") or Path(name).suffix.lower() not in TRANSCRIPTS:
+                continue
+            if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                files.append(path / name)
+            if len(files) > 200:
+                raise ValueError("too_many_files")
+    if not files:
+        raise ValueError("missing_transcript")
+    return files
+
+
+def _metadata(fd, limit):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        raise ValueError("size")
+    return {"mtime": info.st_mtime_ns, "size": info.st_size}
+
+
+def regular(path, limit, *, expected=None):
+    with _opened(path) as fd:
+        meta = _metadata(fd, limit)
+        if expected and any(k in expected and expected[k] != v for k, v in meta.items()):
+            raise PermissionError("changed_file")
+        with os.fdopen(fd, "rb", closefd=False) as source:
+            data = source.read(limit + 1)
+        if len(data) > limit or (expected and meta != _metadata(fd, limit)):
+            raise ValueError("size")
+        return data
+
+
+def candidates(name):
+    if (not isinstance(name, str) or not name or len(name) > 1024
+            or any(c in name for c in ("\0", "\n", "\r", ":"))):
+        return
+    path = Path(name.replace("\\", "/"))
+    if path.is_absolute() or ".." in path.parts or not path.name or len(path.parts) > 16:
+        return
+    yield str(path)
+    if len(path.parts) == 1:
+        for folder in MEDIA_DIRS:
+            yield f"{folder}/{path}"
+
+
+class DirectoryMediaLoader:
+    """Resolve a relative reference without decoding or reading the attachment."""
+
+    def __init__(self, root):
+        self.root = Path(root).expanduser().absolute()
+
+    def locator(self, name):
+        for relative in candidates(name):
+            path = self.root / relative
+            try:
+                with _opened(path) as fd:
+                    meta = _metadata(fd, MAX_MEDIA)
+                    if meta["size"]:
+                        return {"kind": "local_file", "path": str(path), "root": str(self.root), **meta}
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                break
+        return None
+
+    def __contains__(self, name):
+        # Most lines in a native TXT transcript are ordinary text. Do not probe
+        # the filesystem for each one or interpret arbitrary filenames as media.
+        ext = Path(name).suffix.lower()[1:]
+        return any(ext in suffixes for suffixes in EXTENSIONS.values()) and self.locator(name) is not None
+
+    def load(self, name):
+        loc = self.locator(name)
+        if loc:
+            return regular(loc["path"], MAX_MEDIA, expected=loc)
+        return None
+
+    __call__ = load
 
 
 def _tool(name):
@@ -184,7 +271,7 @@ def _ocr(data, deadline):
     return b""
 
 
-def _decode(kind, data, deadline):
+def _decode(kind, data, deadline, *, packs=None):
     """Limit video to two representative frames and the first minute of audio."""
     fmt = _format(data)
     if kind == "语音" and data.startswith((b"#!SILK_V3", b"\x02#!SILK_V3")):
@@ -230,7 +317,8 @@ def _decode(kind, data, deadline):
     if fmt == "s16le":
         base += ["-ar", "24000", "-ac", "1"]
     base += ["-i", "pipe:0", "-t", "60", "-threads", "1"]
-    if kind == "视频" and (os.uname().sysname == "Darwin" or _tool("tesseract")):
+    if (kind == "视频" and (packs is None or "ocr" in packs)
+            and (os.uname().sysname == "Darwin" or _tool("tesseract"))):
         for second in (0, 5):
             frame = _run(
                 base
@@ -256,7 +344,7 @@ def _decode(kind, data, deadline):
                 words = _ocr(frame, deadline)
                 if words.strip():
                     yield "画面文字 " + words.decode("utf-8", "ignore").strip()
-    if kind in ("语音", "视频"):
+    if kind in ("语音", "视频") and (packs is None or "transcribe" in packs):
         model = Path.home() / ".local/share/oddot-wechat-bridge/ggml-base.bin"
         if not _tool("whisper-cli") or model.resolve() != model or not model.is_file():
             return
@@ -308,24 +396,86 @@ def _snapshot_voice(base, ref):
         db.close()
 
 
-def snapshot_data(kind, ref):
+def snapshot_file(kind, ref):
     # Construct names from trusted SQLite row metadata, never from message text.
     if not re.fullmatch(r"Msg_[a-f0-9]{32}", ref["table"]) or not re.fullmatch(
         r"message_[0-9]+\.db", ref["shard"]
     ):
-        return None
+        return None, ""
+    if not all(type(ref.get(key)) is int for key in ("server", "local", "time")):
+        return None, ""
     base = Path(ref["base"])
     stem = str(ref["server"]) if ref["server"] else f"{ref['shard']}-{ref['local']}"
     for ext in EXTENSIONS[kind]:
         try:
-            return regular(
-                base / "media" / ref["table"] / (stem + "." + ext), MAX_MEDIA
-            )
+            path = base / "media" / ref["table"] / (stem + "." + ext)
+            return regular(path, MAX_MEDIA), path.name
         except FileNotFoundError:
             continue
     if kind == "语音":
-        return _snapshot_voice(base, ref)
-    return None
+        return _snapshot_voice(base, ref), ""
+    return None, ""
+
+
+def snapshot_data(kind, ref):
+    return snapshot_file(kind, ref)[0]
+
+
+class QueuedMedia:
+    """One lazy queue connection per import or search, with no decoder on the read path."""
+
+    def __init__(self, source, loader=None):
+        self.source = source
+        self.loader = loader
+        self.capabilities = shared.available_packs(source)
+        self.db = None
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+            self.db = None
+
+    def __bool__(self):
+        return bool(self.capabilities)
+
+    def extract(self, kind, path, ref=None, *, source_ref="", message_time_ms=0, scope_key="",
+                chat_title="", sender="", mine=None, direct_key=None, index=0):
+        pack = shared.KINDS.get(kind)
+        if pack not in self.capabilities:
+            return []
+        from . import media_queue
+        from .wechat_content import clean
+        if ref:
+            fields = ("base", "shard", "table", "peer", "server", "local", "time")
+            if (not all(type(ref.get(k)) is int for k in ("time", "server", "local"))
+                    or not all(isinstance(ref.get(k), str) and ref[k] for k in fields[:4])
+                    or not re.fullmatch(r"Msg_[a-f0-9]{32}", ref["table"])
+                    or not re.fullmatch(r"message_[0-9]+\.db", ref["shard"])):
+                return []
+            loc = {"kind": "wechat_snapshot", **{k: ref[k] for k in fields}}
+            scope_key = ref["peer"]
+            source_ref = ref["table"] + ":" + (
+                f"s{ref['server']}" if ref["server"] else f"{ref['shard']}:l{ref['local']}"
+            )
+            message_time_ms = ref["time"] * 1000
+            if not scope_key.endswith("@chatroom"):
+                direct_key = hashlib.sha256(("wechat-peer\0" + ref["table"]).encode()).hexdigest()[:24]
+        elif self.loader and path and Path(path).suffix.lower()[1:] in EXTENSIONS[kind]:
+            loc = self.loader.locator(path)
+        else:
+            return []
+        if not loc or not source_ref:
+            return []
+        if index:
+            source_ref += f":attachment:{index}"
+        if self.db is None:
+            self.db = media_queue.connect()
+        text = media_queue.enqueue(
+            self.source, source_ref, pack, media_queue.PACK_KINDS[pack], loc, message_time_ms,
+            chat_title=clean(chat_title, 100), sender=clean(sender, 100), mine=mine,
+            direct_key=direct_key, scope_key=scope_key, db=self.db,
+        )
+        return [text] if text else []
 
 
 class Media:
