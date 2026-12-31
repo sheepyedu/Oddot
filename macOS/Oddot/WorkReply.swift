@@ -19,8 +19,7 @@ struct WorkConsoleReply: View {
                 WorkCopy(text: source, title: english ? "Copy response" : "复制答复")
             }
             if original {
-                Text(verbatim: source).font(.system(size: 13, design: .monospaced))
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                SelectablePlainTextView(text: source, english: english, size: 13, monospaced: true)
             } else {
                 WorkReply(source: source, english: english).equatable().id(source)
             }
@@ -36,7 +35,6 @@ struct WorkReply: View, Equatable {
     let source: String
     let english: Bool
     var numberedSections = false
-    @State private var destination: URL?
     @State private var largeDocument: WorkMarkdown?
     @State private var preparedSource:String?
     private var backgroundParse:Bool {source.utf8.count>8192 && source.utf8.count<=WorkMarkdown.maximumBytes}
@@ -62,20 +60,28 @@ struct WorkReply: View, Equatable {
         }
     }
     private func render(_ document:WorkMarkdown)->some View {
-        let preview = document.previewID
         return Group {
             if numberedSections {
                 BriefingArticle(document: document, english: english)
             } else {
-                TranscriptStack(count:document.blocks.count,spacing:11) {
-                    ForEach(document.blocks) { block in
-                        WorkParagraph(block: block, english: english, preview: preview == block.id)
-                    }
-                }
+                TranscriptBlocks(blocks: document.blocks, english: english, preview: document.previewID)
             }
         }
         .lineLimit(nil)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(TranscriptLinks(english: english))
+    }
+}
+
+/// Both native links and the interactive SwiftUI paragraphs enter this same confirmation path.
+struct TranscriptLinks: ViewModifier {
+    let english: Bool
+    @State private var destination: URL?
+    func body(content: Content) -> some View {
+        content
+        .environment(\.transcriptOpenLink, { url in
+            if WorkMarkdown.permitted(url) { destination = url }
+        })
         .environment(
             \.openURL,
             OpenURLAction { url in
@@ -101,6 +107,60 @@ struct WorkReply: View, Equatable {
             }
         } message: { url in
             Text(verbatim: url.absoluteString)
+        }
+    }
+}
+
+private extension WorkMarkdown.Block {
+    var continuous: Bool {
+        switch content {
+        case .rule: return true
+        case .prose(let text, _):
+            return !InlineMath.contains(text) && !text.runs.contains {
+                $0[ChatImageSource.self] != nil || $0[ChatFileSource.self] != nil
+            }
+        default: return false
+        }
+    }
+}
+
+/// Identity follows the *start* of each run. Appending a paragraph or a code
+/// fence during streaming must not replace the text view the user is reading.
+struct TranscriptBlocks: View {
+    let blocks: [WorkMarkdown.Block]
+    let english: Bool
+    var preview: Int?
+    var streaming = false
+    var spacing: CGFloat = 11
+
+    private struct Run: Identifiable {
+        let id: Int
+        let content: [WorkMarkdown.Block]
+    }
+    private var runs: [Run] {
+        var result = [Run]()
+        var start = 0
+        while start < blocks.count {
+            var end = start + 1
+            if blocks[start].continuous {
+                while end < blocks.count && blocks[end].continuous { end += 1 }
+            }
+            result.append(Run(id: blocks[start].id, content: Array(blocks[start..<end])))
+            start = end
+        }
+        return result
+    }
+    var body: some View {
+        let groups = runs
+        return TranscriptStack(count: streaming ? 0 : groups.count, spacing: spacing) {
+            ForEach(groups) { run in
+                if run.content[0].continuous {
+                    SelectableMarkdownTextView(blocks: run.content, english: english, spacing: spacing)
+                } else {
+                    WorkParagraph(block: run.content[0], english: english, preview: preview == run.id,
+                                  streaming: streaming).equatable()
+                }
+            }
         }
     }
 }
@@ -139,12 +199,21 @@ struct WorkParagraph: View, Equatable {
         case .rule: Rectangle().fill(Aizuri.rule).frame(height: 1).padding(.vertical, 5)
         case .snippet(let snippet):
             WorkCodePanel(snippet: snippet, english: english, showPreview: preview, streaming: streaming)
-        case .table(let table): WorkTable(table: table)
+        case .table(let table): WorkTable(table: table, english: english)
         case .literal(let value): WorkSourcePages(source: value, english: english)
         }
     }
 
     var body: some View {
+        if block.continuous {
+            // Numbered briefing chapters retain their own SwiftUI layout.
+            SelectableMarkdownTextView(blocks: [block], english: english)
+        } else {
+            interactive
+        }
+    }
+
+    private var interactive: some View {
         HStack(alignment: .top, spacing: 7) {
             if block.nest.marker != nil {
                 marker.frame(minWidth: 18, alignment: .trailing).padding(.top, 1)
@@ -186,6 +255,8 @@ private struct WorkInlineText: View {
     let value: AttributedString
     let english: Bool
     var level: Int? = nil // Table cells inherit the row font.
+    var alignment: NSTextAlignment = .left
+    var header = false
     @Environment(\.oddotStyle) private var style
 
     private var styled: AttributedString {
@@ -206,34 +277,21 @@ private struct WorkInlineText: View {
         return result
     }
 
-    private func heading(_ level: Int) -> Font {
-        switch level {
-        case 1: return .system(size: 22, weight: .bold)
-        case 2: return .system(size: 18, weight: .semibold)
-        case 3: return .system(size: 16, weight: .semibold)
-        default: return .system(size: 14, weight: .semibold)
-        }
-    }
-
     var body: some View {
         if value.runs.contains(where: { $0[ChatImageSource.self] != nil || $0[ChatFileSource.self] != nil }) {
             ChatRichParagraph(value: styled, english: english)
         } else if InlineMath.contains(value) {
             FormulaParagraph(value: value, size: level.map { $0 > 0 ? 18 : 14 } ?? 13)
-        } else if let level, level > 0 {
-            Text(styled).font(heading(level)).lineSpacing(3).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-        } else if level != nil {
-            Text(styled).font(.system(size: 14.5)).lineSpacing(4.5)
-                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         } else {
-            Text(styled)
+            SelectableMarkdownTextView(blocks: [.init(id: 0, nest: .init(), content: .prose(value, level: 0))],
+                english: english, cell: alignment, header: header)
         }
     }
 }
 
 private struct WorkTable: View {
     let table: WorkMarkdown.Table
+    let english: Bool
     @State private var width: CGFloat = 0
     @State private var selectedPage = 0
     private var stride: Int { max(8, min(60, 240 / max(1, table.alignments.count))) }
@@ -290,9 +348,9 @@ private struct WorkTable: View {
         .clipShape(round).overlay(round.strokeBorder(Aizuri.rule).allowsHitTesting(false))
         if pages > 1 {
             HStack(spacing: 12) {
-                Button(OddotLanguage.english ? "Previous rows" : "上一组") { selectedPage = page - 1 }.disabled(page == 0)
+                Button(english ? "Previous rows" : "上一组") { selectedPage = page - 1 }.disabled(page == 0)
                 Text("\(page+1) / \(pages)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
-                Button(OddotLanguage.english ? "Next rows" : "下一组") { selectedPage = page + 1 }.disabled(page+1 >= pages)
+                Button(english ? "Next rows" : "下一组") { selectedPage = page + 1 }.disabled(page+1 >= pages)
             }.frame(maxWidth:.infinity,alignment:.trailing)
         }
     }
@@ -303,7 +361,9 @@ private struct WorkTable: View {
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(table.alignments.indices, id: \.self) { col in
                             let a = alignment(col)
-                            WorkInlineText(value: table.rows[row][col], english: OddotLanguage.english)
+                            WorkInlineText(value: table.rows[row][col], english: english,
+                                           alignment: a == .center ? .center : (a == .trailing ? .right : .left),
+                                           header: row == 0)
                             .font(.system(size: 13, weight: row == 0 ? .semibold : .regular))
                             .monospacedDigit().lineSpacing(3).textSelection(.enabled)
                             .multilineTextAlignment(a)
@@ -341,8 +401,7 @@ private struct WorkSourcePages: View {
                     Button(english ? "Next" : "下一页") { page += 1 }.disabled(end == source.endIndex)
                 }
             }
-            Text(verbatim: String(source[start..<end])).lineSpacing(4).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            SelectablePlainTextView(text: String(source[start..<end]), english: english, size: 14)
         }.onChange(of: source) { _, _ in page = 0 }
     }
 }

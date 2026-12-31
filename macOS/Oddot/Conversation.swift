@@ -868,7 +868,7 @@ private struct HomeTranscript: View {
                         }
                         return rows
                     }))
-        }.id(chat)
+        }.transcriptSelection().id(chat)
     }
 }
 
@@ -907,7 +907,8 @@ struct ChatEntryView: View {
                     Label(labels.joined(separator: "  ·  "), systemImage: "paperclip").lineLimit(2).font(.caption)
                         .foregroundStyle(Aizuri.secondary)
                 }
-                TranscriptUserText(text:item.text).font(.system(size: 15))
+                TranscriptUserText(text: item.text, english: app.english)
+                    .environment(\.transcriptQuote, quote)
                     .padding(.vertical, 11).padding(.horizontal, 16)
                     .foregroundStyle(Aizuri.ink).lineSpacing(3)
                     .messageBubble()

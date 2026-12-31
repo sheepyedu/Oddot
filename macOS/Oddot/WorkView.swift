@@ -1353,7 +1353,7 @@ struct WorkStage: View {
                 RemoteChatStatus(work:work,en:app.english)
             }
             if work.surface == .desktop {
-                DesktopWorkView(session: work.desktop, address:work.address).transition(.opacity)
+                DesktopWorkView(session: work.desktop, address:work.address).transcriptSelection().transition(.opacity)
             } else if work.cli {
                 TerminalSurface(work:work,tty:work.tty,en:app.english){console}.transition(.opacity)
             } else {
@@ -1738,7 +1738,7 @@ struct WorkStage: View {
                     if work.active && !work.liveText.isEmpty { rows.append(.init(.live,work.liveText)) }
                     return rows
                 }))
-        }.id(work.address)
+        }.transcriptSelection().id(work.address)
     }
 
     private var composer: some View {
@@ -2098,7 +2098,7 @@ struct WorkStage: View {
                                     .environment(\.chatMediaRoot,work.folder)
                                 if let root=work.folder { TranscriptFiles(source:reply.text,root:root,english:app.english) }
                             } else {
-                                Text(verbatim: line).foregroundStyle(
+                                SelectablePlainTextView(text: line, english: app.english, size: 13, monospaced: true, color:
                                     line.hasPrefix("!")
                                         ? Aizuri.danger
                                         : line.hasPrefix("✓")
@@ -2120,7 +2120,7 @@ struct WorkStage: View {
                         Color.clear.frame(height: 2).id("cli-tail").replyTail(.init(kind:.cli,id:work.address))
                     }.font(.system(size: 13, design: .monospaced)).textSelection(.enabled).frame(
                         maxWidth: .infinity, alignment: .leading
-                    ).padding(18).environment(\.chatMediaRoot,work.folder)
+                    ).padding(18).environment(\.chatMediaRoot,work.folder).transcriptSelection()
                 }.modifier(
                     WorkScrollFollow(
                         proxy: proxy, target: "cli-tail",

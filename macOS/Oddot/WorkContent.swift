@@ -20,7 +20,8 @@ struct WorkBubble: View {
                     Label(fromOddot ? app.t("由奇异点派发","Sent by Oddot") : app.t("我","You"),
                           systemImage:fromOddot ? "sparkles" : "person")
                         .font(.caption).foregroundStyle(fromOddot ? Aizuri.accent : Aizuri.secondary)
-                    TranscriptUserText(text:row.text)
+                    TranscriptUserText(text: row.text, size: 14.5, english: app.english)
+                        .environment(\.transcriptQuote, quote)
                         .font(.system(size:14.5)).lineSpacing(3).padding(.vertical,11).padding(.horizontal,15)
                         .printSurface(fromOddot ? Aizuri.selected : Aizuri.well, radius: 8)
                 }
@@ -317,7 +318,8 @@ struct WorkOrcaPanel: View {
                         ForEach(history) { row in WorkBubble(row: row, agent: chat.agent) }
                         Color.clear.frame(height: 1).id("end")
                     }.padding(.trailing, 8)
-                }.onChange(of: history.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                }.transcriptSelection()
+                    .onChange(of: history.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             }
             if let receipt = ticket {
                 HStack {

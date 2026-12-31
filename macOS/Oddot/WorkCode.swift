@@ -142,7 +142,6 @@ struct PagedCode:View {
     let english:Bool
     let textSize:CGFloat
     let wrapped:Bool
-    @Environment(\.colorScheme) private var scheme
     @State private var starts=[0]
 
     var body:some View {
@@ -158,10 +157,9 @@ struct PagedCode:View {
                         .disabled(slice.next == nil)
                 }.font(.caption).padding(.horizontal,12).padding(.top,8)
             }
-            let sourceText=Text(WorkCodeColors.colorize(slice.text,language:language,dark:scheme == .dark))
-                .font(.system(size:textSize,design:.monospaced)).lineSpacing(4)
-                .fixedSize(horizontal:!wrapped,vertical:true)
-                .textSelection(.enabled).padding(14)
+            let sourceText = SelectablePlainTextView(text: slice.text, english: english, size: textSize,
+                monospaced: true, wrapped: wrapped, language: language)
+                .fixedSize(horizontal: !wrapped, vertical: true).padding(14)
             if wrapped { sourceText.frame(maxWidth:.infinity,alignment:.leading) }
             else { ScrollView(.horizontal) { sourceText } }
         }.onChange(of:source) { _,_ in if starts.count > 1 { starts=[0] } }
