@@ -36,13 +36,27 @@ enum DeepSeekHarness {
             let host = (url?.host ?? "") + (url?.port.map { ":\($0)" } ?? "")
             return [profileName ?? source, host, model].joined(separator: " · ")
         }
-        var routeDigest: String {
+        var routeDigest: String { digest(model: model) }
+        private func digest(model: String) -> String {
             let identity = [source, profileID?.uuidString ?? "", (try? wireFormat.base(baseURL)) ?? "",
                             wireFormat.rawValue, model, credentialRevision?.uuidString ?? ""]
             return DreamCompletion.digest((try? JSONEncoder().encode(identity)) ?? Data())
         }
+        // Only a desktop Home message already submitted by the user can finish
+        // on its original model after a model-only preference change. Keep the
+        // complete route digest for Dream, scheduled tasks and other callers.
+        private(set) var submittedHome = false
+        func frozenForHomeTurn() -> Self {
+            var snapshot = self
+            snapshot.submittedHome = true
+            return snapshot
+        }
+        func matchesSelection(_ active: Self?) -> Bool {
+            guard let active, active.apiKey == apiKey else { return false }
+            return active.digest(model: submittedHome && profileID != nil ? model : active.model) == routeDigest
+        }
         var stillSelected: Bool {
-            source != "profile" || DeepSeekHarness.interactiveConfig?.routeDigest == routeDigest
+            source != "profile" || matchesSelection(DeepSeekHarness.interactiveConfig)
         }
 
         func routed(through bridge: DeepSeekProtocolBridge?) -> Self {

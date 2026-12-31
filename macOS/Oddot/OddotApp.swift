@@ -55,6 +55,15 @@ struct DeskWindowBounds: ViewModifier {
     }
 }
 
+/// Rail and TopBar already reserve room for the traffic lights. Hiding the
+/// toolbar itself hides the native buttons, so remove only its background.
+struct DeskWindowChrome: ViewModifier {
+    func body(content: Content) -> some View {
+        content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            .ignoresSafeArea(.container, edges: .top)
+    }
+}
+
 private struct DesktopUI: App {
     @Environment(\.openWindow) private var openWindow
     @StateObject private var app = OddotStore()
@@ -74,12 +83,7 @@ private struct DesktopUI: App {
                 .environment(\.oddotStyle, app.visualStyle)
                 .preferredColorScheme(app.theme.scheme)
                 .modifier(DeskWindowBounds())
-                // The native traffic lights already have reserved space in Rail and
-                // TopBar. Consume the title inset outside both sizing branches, so
-                // neither the minimum frame nor the compact scroll view reserves it again.
-                .toolbarVisibility(.hidden, for: .windowToolbar)
-                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                .ignoresSafeArea(.container, edges: .top)
+                .modifier(DeskWindowChrome())
                 #if ODDOT_SANDBOX
                 .overlay(alignment: .bottomTrailing) { SandboxHUDView().environmentObject(app) }
                 .defaultAppStorage(UserDefaults.standard)
@@ -175,7 +179,8 @@ private struct DesktopUI: App {
 struct DeskSurface: View {
     @EnvironmentObject var app: OddotStore
     @Environment(\.accessibilityReduceMotion) var reduced
-    @AppStorage("oddot.sidebar.width") private var railWidth=230.0
+    static let defaultRailWidth = 216.0
+    @AppStorage("oddot.sidebar.width") private var railWidth = Self.defaultRailWidth
     @State private var dragBase:Double?
     @State private var hasBoard = false
     @State private var recentThread: UUID?
@@ -203,7 +208,7 @@ struct DeskSurface: View {
                                             if dragBase == nil {dragBase=min(railWidth,limit)}
                                             railWidth=min(limit,max(204,(dragBase ?? railWidth)+item.translation.width))
                                         }.onEnded { _ in dragBase=nil })
-                                    .onTapGesture(count:2){ railWidth=230 }
+                                    .onTapGesture(count:2){ railWidth = Self.defaultRailWidth }
                                     .accessibilityIdentifier("rail.resize")
                                     .help(app.t("拖动调整宽度，双击还原","Drag to resize. Double-click to reset."))
                             }

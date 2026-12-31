@@ -316,9 +316,9 @@ struct TodoChatCard:View {
     private var transcript:some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment:.leading,spacing:13) {
+                TranscriptStack(count: turns.count, spacing: 13) {
                     ForEach(turns) { turn in
-                        question(turn.question)
+                        question(turn.question).environment(\.transcriptTurn, .local(turn.id))
                         HStack {
                             Prism().frame(width:22,height:22)
                             Text(app.t("奇异点", "Oddot")).fontWeight(.semibold)
@@ -327,22 +327,32 @@ struct TodoChatCard:View {
                             WorkCopy(text:turn.answer,title:t("复制回复","Copy reply"))
                         }
                         WorkReply(source:turn.answer,english:app.english).equatable()
+                            .environment(\.transcriptTurn, .message(turn.id))
                     }
                     if let query=planner.asking {
-                        question(query)
+                        question(query).environment(\.transcriptTurn, .live)
                         HStack {ProgressView().controlSize(.small);Text(t("奇异点正在整理…","Oddot is working…")).foregroundStyle(Aizuri.secondary)}
                     }
                     Color.clear.frame(height:1).id("todo-tail")
                 }.padding(.trailing,8)
             }.scrollBounceBehavior(.basedOnSize)
-            .onChange(of:turns.last?.id,initial:true){_,_ in proxy.scrollTo("todo-tail",anchor:.bottom)}
-            .onChange(of:planner.asking){_,_ in proxy.scrollTo("todo-tail",anchor:.bottom)}
+            .modifier(WorkScrollFollow(proxy: proxy, target: "todo-tail",
+                revision: turns.count * 2 + (planner.asking == nil ? 0 : 1), en: app.english))
+        }.transcriptSelection(selectionTurns).id(planner.history.selected)
+    }
+    private var selectionTurns: [TranscriptTurn] {
+        var result = turns.flatMap { turn in
+            [TranscriptTurn(.local(turn.id), turn.question, .plain),
+             TranscriptTurn(.message(turn.id), turn.answer, .reply)]
         }
+        if let query = planner.asking { result.append(TranscriptTurn(.live, query, .plain)) }
+        return result
     }
     private func question(_ value:String)->some View {
         HStack {
             Spacer(minLength:36)
-            Text(verbatim:value).textSelection(.enabled).padding(.horizontal,12).padding(.vertical,8)
+            SelectablePlainTextView(text: value, english: app.english, size: 14)
+                .padding(.horizontal,12).padding(.vertical,8)
                 .assistantQuestion(style: app.visualStyle, accent: app.accent, radius: 7)
         }
     }

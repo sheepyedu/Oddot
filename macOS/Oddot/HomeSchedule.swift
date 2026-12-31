@@ -56,7 +56,7 @@ struct HomeRunBar:View {
     let control:(String)->Void
     let edit:(TodoSchedule)->Void
     var body:some View {
-        let running=app.pending==chat && app.liveGoal != nil
+        let running=app.isChatPending(chat) && app.liveGoal != nil
         if let goal,goal.status != "cleared" {
             HStack(spacing:9) {
                 Image(systemName:"target").foregroundStyle(.tint)
@@ -70,7 +70,7 @@ struct HomeRunBar:View {
                     Button(running ? app.t("暂停","Pause"):app.t("继续","Resume")){control(running ? "pause":"resume")}
                 }
                 Button(app.t("移除","Clear")) {control("clear")}
-            }.disabled(app.pending != nil && !running)
+            }.disabled(app.isChatPending(chat) && !running)
                 .font(.callout).padding(10).printSurface(Aizuri.well, radius: 8)
         }
         let related=planner.jobs.filter{$0.homeChat==chat}

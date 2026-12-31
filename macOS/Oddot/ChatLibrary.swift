@@ -54,7 +54,7 @@ extension OddotStore {
         changeChat(id) { $0.customTitle = value.isEmpty ? nil : String(value.prefix(100)) }
     }
     func archiveChat(_ id: UUID, _ value: Bool) {
-        guard !value || pending != id else { return }
+        guard !value || !isChatPending(id) else { return }
         if value && chatID == id { openChat() }
         if value, let endpoint = WorkTabs.shared.homeTeams[id], endpoint.memoryApp === self {
             endpoint.disconnect()
@@ -144,7 +144,7 @@ struct ChatLibraryView: View {
         ) {
             app.archiveChat(chat.id, !chat.archived)
             if archived && !app.desk.chats.contains(where: \.archived) && !workHistory.rows.contains(where: { $0.archived == true }) { archived = false }
-        }.disabled(app.pending == chat.id)
+        }.disabled(app.isChatPending(chat.id))
         Divider()
         Button(t("删除对话", "Delete chat"), systemImage: "trash", role: .destructive) { delete = chat.id }
     }

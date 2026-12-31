@@ -56,12 +56,12 @@ private struct ChatDialogs: ViewModifier {
             case .models where work.usesSettingsModel, .usage where work.usesSettingsModel:
                 Button(app.t("模型与 API", "Model & API")) { work.panel = nil; app.openHomeProviderSetup() }.padding()
             case .models:
-                if work.configurationLocked {
+                if work.externalModelControl {
                     ConversationSettingsDetail(work: work, en: app.english)
                 } else {
                     ChatModelPicker(work: work, editor: $editor, en: app.english)
                 }
-            case .usage: WorkLoginView(agent: work.agent, selectedModel:work.options.model, selectedName:work.currentModel?.name)
+            case .usage: WorkLoginView(agent: work.agent, selectedModel:work.composerOptions.model, selectedName:work.composerModel?.name)
             default: ChatToolSheet(work: work, editor: $editor, panel: panel)
             }
         }.task(id: work.agent.rawValue + "|" + (work.folder?.path ?? "")) {

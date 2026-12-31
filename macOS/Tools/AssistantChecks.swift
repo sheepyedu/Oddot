@@ -19,6 +19,11 @@ import Foundation
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
         #if ODDOT_ASSISTANT_FIXTURE
+        if CommandLine.arguments.contains("--parallel-home") {
+            try await parallelHome(root.appendingPathComponent("parallel/desktop"))
+            try await queueTest(root.appendingPathComponent("queued/desktop"))
+            return
+        }
         if CommandLine.arguments.contains("--routing-only") {
             try await AssistantRouteChecks.run(root)
             return
@@ -129,6 +134,7 @@ import Foundation
         try await SetupChecks.run(root: root)
         try await DispatchChecks.run(root: root)
         try await ChannelChecks.run(root: root)
+        try await parallelHome(root.appendingPathComponent("parallel/desktop"))
         try await queueTest(root.appendingPathComponent("queued/desktop"))
         try await firstRun(root: root.appendingPathComponent("first"))
         #if ODDOT_ASSISTANT_FIXTURE
@@ -149,6 +155,74 @@ import Foundation
         precondition(!prompt.contains(local.title) && !prompt.contains(local.body) && !prompt.contains(local.id.uuidString))
         precondition(prompt.contains(other.title) && prompt.contains("query=\"#1\"") && prompt.contains("query=\"#2\""))
         print("PASS Home excludes local reminders from recent context and resolves both numbered references")
+    }
+
+    @MainActor static func parallelHome(_ home: URL) async throws {
+        let app = OddotStore(dataFolder: home)
+        app.homeAccess = .selected
+        app.chatInput.agent = .codex
+        app.chatInput.options = .standard(.codex)
+        func start(_ text: String) throws -> UUID {
+            app.openChat()
+            precondition(!app.currentChatBusy && app.liveChat == nil)
+            app.draft = text
+            app.send(records: [])
+            guard let id = app.chatID, app.homeRequest(for: id) != nil else { throw WorkIssue.failed }
+            return id
+        }
+        let slow = try start("QA_HOME_STEER")
+        let fast = try start("WORKER_CODEX")
+        precondition(slow != fast && app.pendingChats == [slow, fast])
+        app.draft = "do not submit twice"
+        app.send(records: [])
+        precondition(app.activeChat?.entries.count == 1 && app.draft == "do not submit twice")
+        app.archiveChat(slow, true)
+        precondition(!app.desk.chats.contains { $0.id == slow && $0.archived })
+        for _ in 0..<350 where app.isChatPending(fast) || app.frame(for: slow)?.activity.retry == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(app.pending == slow && !app.currentChatBusy && app.liveChat == nil)
+        precondition(app.activeChat?.entries.map(\.text) == ["WORKER_CODEX", "HOME_FIXTURE"])
+        precondition(app.draft == "do not submit twice")
+        let library = MemoryStore(folder: home.deletingLastPathComponent().appendingPathComponent("memory"))
+        let sync = MobileSyncCoordinator(root: home.deletingLastPathComponent())
+        sync.bind(app: app, memories: library, work: app.chatInput)
+        defer { sync.detach() }
+        let device = MobilePairedDevice(id: UUID().uuidString, name: "Fixture", clientIK: Data(), clientPK: Data(),
+            pushKey: Data(), pairedAt: Date(), lastSeenAt: Date(), maxAccess: .workspace)
+        func phone(_ op: String, _ body: MobileJSON) async throws -> MobileJSON {
+            try await sync.handle(["op": op, "body": body, "op_id": UUID().uuidString, "base_rev": 0],
+                                  device: device, sid: "parallel")
+        }
+        let sent = try await phone("chat.send", ["new_chat": true, "text": "STREAM_ABORT"])
+        guard let raw = sent.mobileString("chat_id"), let stopped = UUID(uuidString: raw),
+              let token = sent.mobileString("turn_id") else { throw WorkIssue.failed }
+        precondition(app.chatID == fast && app.draft == "do not submit twice")
+        app.openChat(slow)
+        precondition(app.liveChat?.activity.retry == .overload && app.canSteerCurrentTurn)
+        let stale = try await phone("chat.stop", ["chat_id": raw, "turn_id": app.homeRequest(for: slow)!.uuidString])
+        precondition(stale.mobileString("status") == "stale_turn" && app.pendingChats == [slow, stopped])
+        let result = try await phone("chat.stop", ["chat_id": raw, "turn_id": token])
+        precondition(result.mobileBool("accepted") == true && !app.isChatPending(stopped) && app.currentChatBusy)
+        app.draft = "QA_GUIDE"
+        precondition(app.enqueueHome())
+        app.guide(app.upNext[0])
+        for _ in 0..<250 where app.isChatPending(slow) { try await Task.sleep(for: .milliseconds(25)) }
+        precondition(app.pending == nil && app.activeChat?.entries.map(\.text) == ["QA_HOME_STEER", "QA_GUIDE", "GUIDED"])
+        precondition(app.desk.chats.first { $0.id == stopped }?.entries.count == 1)
+        app.openChat(fast)
+        precondition(app.draft == "do not submit twice")
+        let a = try start("STREAM_ABORT")
+        let b = try start("STREAM_ABORT")
+        app.removeChat(a)
+        precondition(app.pendingChats == [b] && app.currentChatBusy)
+        app.cancel()
+        app.homeAccess = .full
+        _ = try start("STREAM_ABORT")
+        _ = try start("STREAM_ABORT")
+        app.homeAccess = .selected
+        precondition(app.pendingChats.isEmpty)
+        print("PASS parallel Home streams, hidden chat completion, steering, cancellation, draft, archive, deletion and global access revocation")
     }
 
     @MainActor static func queueTest(_ home: URL) async throws {

@@ -21,37 +21,58 @@ extension WorkSession {
         let selected = options.model
         return availableModels.first { $0.id == selected }
     }
-    func imageInputIssue(_ files:[URL], english:Bool) -> String? {
+    // Native destinations own their settings. A persistent remote Claude
+    // process only accepts its model at launch, unlike Codex turn/start.
+    var externalModelControl: Bool {
+        lines.first?.origin?.target != nil || job?.targetID != nil ||
+            (configurationLocked && remoteServerID != nil && agent == .claude)
+    }
+    func permitsModel(_ id: String) -> Bool {
+        if !configurationLocked || id == options.model { return true }
+        if remoteServerID != nil && agent == .antigravity && id.isEmpty { return false }
+        guard agent == .dsh else { return true }
+        // DSH encodes the recipient in its model ID. Never redirect history
+        // to a different account as a side effect of switching the model.
+        let previous = options.model.split(separator: "/", maxSplits: 1)
+        let choice = id.split(separator: "/", maxSplits: 1)
+        return previous.count == 2 && choice.count == 2 && previous[0] == choice[0]
+    }
+    var composerModel: WorkModel? {
+        let selected = composerOptions.model
+        return availableModels.first { $0.id == selected }
+    }
+    func imageInputIssue(_ files:[URL], english:Bool, selection:WorkOptions? = nil) -> String? {
         guard !usesSettingsModel, agent == .codex, files.contains(where:WorkFiles.inlineImage) else { return nil }
         // A custom Responses endpoint can reuse a CLI model name with different capabilities.
         if remoteServerID == nil, (homeEditor && ConnectorAI.enabled) || WorkDiscovery.shared.accounts[agent]?.inheritedAPI == true {
             return nil
         }
-        guard currentModel?.explicitlyTextOnly == true else { return nil }
+        let id = (selection ?? composerOptions).model
+        guard availableModels.first(where: { $0.id == id })?.explicitlyTextOnly == true else { return nil }
         return english ? "This model does not accept images. Remove the images or choose a vision model. Your draft was kept."
             : "当前模型不支持图片输入。请移除图片或选择支持图片的模型，草稿已保留。"
     }
     var modelName: String {
         if usesSettingsModel { return DeepSeekProviderStore.shared.snapshot.active?.model ?? DeepSeekHarness.defaultModel1214 }
-        if agent == .dsh, let currentModel {return currentModel.name}
-        if agent == .claude,configurationLocked,let actual=confirmedClaudeModel { return actual }
+        if agent == .dsh, let composerModel {return composerModel.name}
+        if agent == .claude,configurationLocked,composerOptions.model == options.model,let actual=confirmedClaudeModel { return actual }
         if homeEditor, !configurationLocked, agent == .codex, ConnectorAI.enabled, choices[agent] == nil,
             let value = UserDefaults.standard.string(forKey: "oddot.assistant.model")
         {
             return value
         }
-        guard !options.model.isEmpty else { return agent.title }
-        return currentModel?.name ?? options.model
+        guard !composerOptions.model.isEmpty else { return agent.title }
+        return composerModel?.name ?? composerOptions.model
     }
     func choose(_ model: WorkModel) {
         guard !usesSettingsModel else { return }
-        let old = options
+        let old = composerOptions
         let value = WorkOptions(
             model: agent == .dsh && !homeEditor ? DSHRuntime.explicitID(model) : model.id,
             effort: agent != .antigravity && model.efforts.contains(old.effort) ? old.effort : model.normal,
             tier: model.tiers.contains(where: { $0.id == old.tier }) ? old.tier : "")
-        options = value
-        if agent == .dsh, !homeEditor {account=DSHRuntime.account(for:model)}
+        composerOptions = value
+        if agent == .dsh, !homeEditor, !configurationLocked {account=DSHRuntime.account(for:model)}
     }
     func refreshModels(_ provider: WorkAgent, load: (@MainActor (WorkCatalogScope) async throws -> [WorkModel])? = nil) async {
         guard provider == agent, !Task.isCancelled else { return }
@@ -102,7 +123,7 @@ struct WorkModelMenu: View {
     var compact = false
     private var modelLabel: some View {
         let title = work.modelName
-        let effort = work.options.effort
+        let effort = work.composerOptions.effort
         let embedded = !effort.isEmpty && title.lowercased().contains("(" + effort.lowercased() + ")")
         return HStack(spacing: 5) {
             WorkBadge(agent: work.agent, size: 17)
@@ -111,19 +132,20 @@ struct WorkModelMenu: View {
             if !effort.isEmpty && !embedded {
                 Text(effortName(effort, en)).foregroundStyle(Aizuri.secondary).fixedSize()
             }
-            if work.configurationLocked && !work.options.tier.isEmpty {
+            if work.configurationLocked && !work.composerOptions.tier.isEmpty {
                 Image(systemName: "bolt.fill").foregroundStyle(Aizuri.warning)
             }
-            Image(systemName: work.configurationLocked ? "lock.fill" : "chevron.down").font(.caption2)
+            Image(systemName: work.externalModelControl ? "lock.fill" : "chevron.down").font(.caption2)
                 .foregroundStyle(Aizuri.secondary)
         }.padding(.horizontal, 6).frame(minHeight: 30).contentShape(Rectangle())
     }
     private var modelButton: some View {
         let names = work.modelName == work.agent.title ? [work.agent.title] : [work.agent.title, work.modelName]
-        let detail = (names + [effortName(work.options.effort, en)]).joined(separator: " · ")
+        let detail = (names + [effortName(work.composerOptions.effort, en)]).joined(separator: " · ")
         let change = en ? "Provider, model and effort" : "切换客户端、模型与思考强度"
-        let lock = en ? "View locked settings" : "查看已锁定的配置"
-        let hint = work.configurationLocked ? (en ? "New chat to switch" : "新建对话可更换配置") : change
+        let locked = en ? "View linked model" : "查看原会话模型"
+        let next = en ? "Change model for the next message" : "更换下次发送使用的模型"
+        let hint = work.externalModelControl ? locked : (work.configurationLocked ? next : change)
         return Button {
             work.openModelPicker()
         } label: {
@@ -131,21 +153,21 @@ struct WorkModelMenu: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("chat.models")
-        .accessibilityLabel(work.configurationLocked ? lock : change)
+        .accessibilityLabel(hint)
         .accessibilityValue(detail).help(detail + "\n" + hint)
     }
     var body: some View {
         if !work.usesSettingsModel { menu }
     }
     private var menu: some View {
-        let pick = work.options
-        let selectedTier = work.currentModel?.tiers.first { $0.id == pick.tier }
+        let pick = work.composerOptions
+        let selectedTier = work.composerModel?.tiers.first { $0.id == pick.tier }
         let fast =
             selectedTier.map { $0.id == "priority" || $0.id == "fast" || $0.name.lowercased() == "fast" } ?? false
         return HStack(spacing: 4) {
             modelButton
             if work.agent == .codex && !work.configurationLocked {
-                let tiers = work.currentModel?.tiers ?? []
+                let tiers = work.composerModel?.tiers ?? []
                 let title = selectedTier?.name ?? (pick.tier.isEmpty ? (en ? "Standard" : "标准") : pick.tier)
                 let icon = Image(systemName: fast ? "bolt.fill" : "gauge.with.dots.needle.50percent")
                     .foregroundStyle(fast ? Aizuri.warning : Aizuri.secondary).frame(width: 26, height: 28).contentShape(
@@ -153,7 +175,7 @@ struct WorkModelMenu: View {
                 Group {
                     if let only = tiers.first, tiers.count == 1, ["fast", "priority"].contains(only.id.lowercased()) {
                         Button {
-                            work.options.tier = fast ? "" : only.id
+                            work.composerOptions.tier = fast ? "" : only.id
                         } label: {
                             icon
                         }
@@ -165,13 +187,13 @@ struct WorkModelMenu: View {
                     } else if !tiers.isEmpty {
                         Menu {
                             Button {
-                                work.options.tier = ""
+                                work.composerOptions.tier = ""
                             } label: {
                                 Label(en ? "Standard" : "标准", systemImage: pick.tier.isEmpty ? "checkmark" : "circle")
                             }
                             ForEach(tiers) { tier in
                                 Button {
-                                    work.options.tier = tier.id
+                                    work.composerOptions.tier = tier.id
                                 } label: {
                                     Label(tier.name, systemImage: pick.tier == tier.id ? "checkmark" : "circle")
                                 }
@@ -189,7 +211,7 @@ struct WorkModelMenu: View {
                 }.accessibilityIdentifier("chat.speed").accessibilityLabel(en ? "Speed" : "速度").accessibilityValue(
                     title)
             }
-        }.font(.system(size: 13)).disabled(work.active || work.sending || work.pendingTransfers > 0)
+        }.font(.system(size: 13)).disabled((work.active && !work.configurationLocked) || work.sending || work.pendingTransfers > 0)
     }
 }
 
@@ -220,7 +242,7 @@ struct ChatModelPicker: View {
         else { Color.clear.frame(width: 1, height: 1).onAppear { work.panel = nil } }
     }
     @ViewBuilder private var picker: some View {
-        let currentID=work.options.model
+        let currentID=work.composerOptions.model
         VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Text(t("聊天模型", "Chat model")).font(.headline)
@@ -233,36 +255,46 @@ struct ChatModelPicker: View {
                 }.buttonStyle(.borderless).help(t("刷新模型", "Refresh models"))
                 Button(t("完成", "Done")) { work.panel = nil }.keyboardShortcut(.cancelAction)
             }
-            HStack(spacing: 5) {
-                ForEach(work.remoteServerID == nil ? WorkAgent.allCases : WorkAgent.remoteCases) { a in
-                    Button {
-                        work.pickEngine(a, editor: $editor)
-                        query = ""
-                    } label: {
-                        HStack(spacing: 4) {
-                            WorkBadge(agent: a, size: 16)
-                            Text(a.title).font(.system(size: 12, weight: .medium)).fixedSize()
-                        }.padding(.horizontal, 9).frame(height: 31)
-                            .background(
-                                work.agent == a ? Aizuri.selected : Aizuri.field,
-                                in: .rect(cornerRadius: 8)
-                            )
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("chat.engine." + a.rawValue)
-                        .accessibilityValue(work.agent == a ? "1" : "0")
+            if work.configurationLocked {
+                HStack(spacing: 6) {
+                    WorkBadge(agent: work.agent, size: 16)
+                    Text(work.agent.title).fontWeight(.medium)
+                    Image(systemName: "lock.fill").foregroundStyle(Aizuri.secondary)
+                    Text(t("新建对话可更换客户端", "Start a new chat to change clients"))
+                        .foregroundStyle(Aizuri.secondary)
+                }.font(.callout)
+            } else {
+                HStack(spacing: 5) {
+                    ForEach(work.remoteServerID == nil ? WorkAgent.allCases : WorkAgent.remoteCases) { a in
+                        Button {
+                            work.pickEngine(a, editor: $editor)
+                            query = ""
+                        } label: {
+                            HStack(spacing: 4) {
+                                WorkBadge(agent: a, size: 16)
+                                Text(a.title).font(.system(size: 12, weight: .medium)).fixedSize()
+                            }.padding(.horizontal, 9).frame(height: 31)
+                                .background(
+                                    work.agent == a ? Aizuri.selected : Aizuri.field,
+                                    in: .rect(cornerRadius: 8)
+                                )
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("chat.engine." + a.rawValue)
+                            .accessibilityValue(work.agent == a ? "1" : "0")
+                    }
                 }
             }
             if work.agent == .dsh {
                 Text(!work.homeEditor && currentID.isEmpty && DSHRuntime.needsSelection(work.availableModels)
                     ? t("请先选择接收本次对话的渠道。选好后返回发送，草稿会保留。","Choose a provider before sending. Your draft will be kept.")
-                    : "DeepSeek Harness · " + (work.currentModel?.name ?? work.modelName))
+                    : "DeepSeek Harness · " + (work.composerModel?.name ?? work.modelName))
                     .font(.caption).foregroundStyle(Aizuri.secondary).lineLimit(2)
             }
-            if work.homeEditor {
+            if work.configurationLocked || work.homeEditor {
                 Text(
                     t(
-                        "发送第一条消息后将锁定客户端和模型配置。新建对话可以重新选择。",
-                        "Provider and model settings are fixed after the first message. Start a new chat to change them."
+                        "首条消息发送后锁定客户端。模型设置从下次发送生效，当前回复和已排队消息保持原设置。",
+                        "The client locks after the first message. Changes apply to new messages. Running and queued messages keep their settings."
                     )
                 )
                 .font(.caption).foregroundStyle(Aizuri.secondary).fixedSize(horizontal: false, vertical: true)
@@ -300,12 +332,14 @@ struct ChatModelPicker: View {
                                     selected ? Aizuri.selected : Aizuri.field, in: .rect(cornerRadius: 6)
                                 ).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("chat.model." + model.id).help(model.id)
-                            .disabled(work.agent == .dsh && !work.homeEditor && DSHRuntime.explicitID(model).isEmpty)
+                            .disabled(work.agent == .dsh && !work.homeEditor
+                                ? DSHRuntime.explicitID(model).isEmpty || !work.permitsModel(DSHRuntime.explicitID(model))
+                                : !work.permitsModel(model.id))
                     }
                     if work.agent != .dsh && !(work.agent == .claude && work.catalogFailure == .unsupported)
                         && WorkOptions.valid(query) && !work.availableModels.contains(where: { $0.id == query }) {
                         Button(t("使用模型 ", "Use model ") + query) {
-                            work.options = .init(model: query, effort: "", tier: "")
+                            work.composerOptions = .init(model: query, effort: "", tier: "")
                             query = ""
                         }
                         .buttonStyle(.borderless).padding(6)
@@ -319,7 +353,7 @@ struct ChatModelPicker: View {
                     : t("可刷新后重试。"," Try refreshing."))).foregroundStyle(Aizuri.warning)
                     .font(.caption)
             }
-            let levels = work.currentModel?.efforts ?? (work.remoteServerID == nil ? WorkModel.defaults(work.agent)[0].efforts : [])
+            let levels = work.composerModel?.efforts ?? (work.remoteServerID == nil ? WorkModel.defaults(work.agent)[0].efforts : [])
             if !levels.isEmpty {
                 Divider()
                 Text(t("思考强度", "Reasoning effort")).font(.subheadline.weight(.semibold))
@@ -327,8 +361,8 @@ struct ChatModelPicker: View {
                 ForEach(Array(stride(from: 0, to: choices.count, by: 5)), id: \.self) { start in
                     HStack(spacing: 5) {
                         ForEach(choices.dropFirst(start).prefix(5), id: \.self) { effort in
-                            chip(effortName(effort, en), work.options.effort == effort, "chat.effort." + effort) {
-                                if work.agent == .antigravity, let current = work.currentModel,
+                            chip(effortName(effort, en), work.composerOptions.effort == effort, "chat.effort." + effort) {
+                                if work.agent == .antigravity, let current = work.composerModel,
                                     !current.normal.isEmpty, !effort.isEmpty,
                                     let variant = work.availableModels.first(where: {
                                         $0.id == String(current.id.dropLast(current.normal.count)) + effort
@@ -336,7 +370,7 @@ struct ChatModelPicker: View {
                                 {
                                     work.choose(variant)
                                 } else {
-                                    work.options.effort = effort
+                                    work.composerOptions.effort = effort
                                 }
                             }
                         }
@@ -347,19 +381,19 @@ struct ChatModelPicker: View {
             HStack {
                 Text(t("速度", "Speed")).font(.subheadline.weight(.semibold))
                 if work.agent == .codex {
-                    chip(t("标准", "Standard"), work.options.tier.isEmpty, "chat.tier.default") {
-                        work.options.tier = ""
+                    chip(t("标准", "Standard"), work.composerOptions.tier.isEmpty, "chat.tier.default") {
+                        work.composerOptions.tier = ""
                     }
-                    ForEach(work.currentModel?.tiers ?? []) { tier in
-                        chip(tier.name, work.options.tier == tier.id, "chat.tier." + tier.id) {
-                            work.options.tier = tier.id
+                    ForEach(work.composerModel?.tiers ?? []) { tier in
+                        chip(tier.name, work.composerOptions.tier == tier.id, "chat.tier." + tier.id) {
+                            work.composerOptions.tier = tier.id
                         }.help(tier.detail)
                     }
                 } else {
                     Text(t("由客户端和模型决定", "Provider managed")).foregroundStyle(Aizuri.secondary).font(.caption)
                 }
             }
-            if ["fast", "priority"].contains(work.options.tier.lowercased()) {
+            if ["fast", "priority"].contains(work.composerOptions.tier.lowercased()) {
                 Text(t("加速模式可能消耗更多用量。", "Higher speeds can use more quota.")).font(.caption).foregroundStyle(Aizuri.warning)
             }
             HStack {

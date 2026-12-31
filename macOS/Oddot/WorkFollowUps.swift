@@ -26,15 +26,15 @@ extension WorkSession {
         guard let folder, !text.isEmpty, text.utf8.count <= 512000, followUps.count < 24 else { return false }
         if let issue = imageInputIssue(files,english:english) { error=issue; return false }
         let card = WorkFollowUp(
-            address: address, provider: agent, directory: folder, memoryScope: memoryScope, access: access, options: options, text: text,
+            address: address, provider: agent, directory: folder, memoryScope: memoryScope, access: access, options: composerOptions, text: text,
             files: files, english: english)
         followUps.append(card)
         files = []
         return true
     }
-    private func eligible(_ item: WorkFollowUp) -> Bool {
+    private func eligible(_ item: WorkFollowUp, steering: Bool = false) -> Bool {
         item.address == address && item.memoryScope == memoryScope && item.directory == folder
-            && item.access == access && item.provider == agent && item.options == options
+            && item.access == access && item.provider == agent && (!steering || item.options == (live?.options ?? options))
     }
 
     func nextCard() {
@@ -54,7 +54,7 @@ extension WorkSession {
             return
         }
         followUps.remove(at: index)
-        if !submit(item.text, english: item.english, attachments: item.files) {
+        if !submit(item.text, english: item.english, attachments: item.files, turnOptions: item.options) {
             followUps.insert(item, at: index)
             queuePaused = true
         } else if followUps.isEmpty { queuePaused = false }
@@ -93,7 +93,7 @@ extension WorkSession {
                                   receipt: WorkRPC.SteeringReceipt? = nil) -> Bool {
         guard let folder, files.isEmpty, followUps.count < 24 else { return false }
         let item = WorkFollowUp(address: address, provider: agent, directory: folder, memoryScope: memoryScope,
-                                access: access, options: options, text: text, files: [],
+                                access: access, options: live?.options ?? options, text: text, files: [],
                                 english: memoryApp?.english ?? OddotLanguage.english)
         followUps.insert(item, at: 0)
         if steerCard(item.id, validate: validate, receipt: receipt) { return true }
@@ -104,7 +104,7 @@ extension WorkSession {
     @discardableResult func steerCard(_ id: UUID, validate: @escaping @MainActor @Sendable () -> Bool = { true },
                                       receipt: WorkRPC.SteeringReceipt? = nil) -> Bool {
         guard let driver = live, canSteer, let index = followUps.firstIndex(where: { $0.id == id }),
-              eligible(followUps[index]), followUps[index].files.isEmpty, validate() else { return false }
+              eligible(followUps[index], steering: true), followUps[index].files.isEmpty, validate() else { return false }
         let text = followUps[index].text
         guard !text.isEmpty, text.utf8.count <= 32000,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -114,7 +114,7 @@ extension WorkSession {
             guard let self, let driver, self.live === driver, self.runID == turn, self.active,
                   self.incomingGrant == nil, self.peerTurn == nil,
                   let item = self.followUps.first(where: { $0.id == id && $0.guiding }),
-                  self.eligible(item) else { return false }
+                  self.eligible(item, steering: true) else { return false }
             return validate()
         }) { [weak self] accepted in
             Task { @MainActor in
@@ -160,13 +160,13 @@ struct HomeQueue: View {
     var body: some View {
         VStack(spacing:6) {
             HStack {
-                Label(app.pending == nil ? app.t("队列已暂停","Queue paused") : app.t("已排队","Queued"), systemImage:"text.append")
+                Label(!app.currentChatBusy ? app.t("队列已暂停","Queue paused") : app.t("已排队","Queued"), systemImage:"text.append")
                 Text(String(app.upNext.count)).monospacedDigit()
                 Spacer()
-                if app.pending == nil, let chat = app.chatID {
+                if !app.currentChatBusy, let chat = app.chatID {
                     Button(app.t("继续","Resume")) {
                         app.drainHome(chat)
-                        if app.pending == nil { app.flash(app.t("请核对设置和回执后编辑重发。","Check settings and receipts before editing and resending.")) }
+                        if !app.currentChatBusy { app.flash(app.t("请核对设置和回执后编辑重发。","Check settings and receipts before editing and resending.")) }
                     }
                 }
             }.foregroundStyle(Aizuri.secondary)
@@ -284,7 +284,7 @@ struct WorkQueue: View {
                 Label("\(card.files.count)", systemImage: "paperclip").foregroundStyle(Aizuri.secondary)
             }
             if !card.guiding {
-                if work.canSteer && card.files.isEmpty && !card.unconfirmed {
+                if work.canSteer && card.options == work.live?.options && card.files.isEmpty && !card.unconfirmed {
                     Button {
                         if work.steerCard(card.id) { focus = true }
                     } label: {
@@ -347,12 +347,37 @@ struct WorkScrollFollow: ViewModifier {
     let revision: Int
     let en: Bool
     var destination: ReplyDestination? = nil
+    var onManualSeek: (() -> Void)? = nil
     var prepareJump: ((UUID)->Void)? = nil
     @Environment(\.findJump) private var jump
+    private struct Viewport: Equatable {
+        let top: CGFloat
+        let height: CGFloat
+        let content: CGFloat
+        var atEnd: Bool { top + height >= content - 5 }
+
+        init(_ geometry: ScrollGeometry) {
+            top = geometry.contentOffset.y + geometry.contentInsets.top
+            height = geometry.containerSize.height
+            content = geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom
+        }
+    }
     @State private var pinned = true
     @State private var scrolling = false
     @State private var atEnd = true
     @State private var position = ScrollPosition(edge:.bottom)
+    @State private var scheduled = false
+
+    // Layout, activity and stream notifications often arrive in one run-loop
+    // turn. Schedule one follow and recheck user intent after layout.
+    private func scheduleBottom() {
+        guard pinned, !scrolling, !scheduled else { return }
+        scheduled = true
+        DispatchQueue.main.async {
+            scheduled = false
+            bottom()
+        }
+    }
     private func bottom() {
         guard pinned,!scrolling else {return}
         var transaction=Transaction(animation:nil)
@@ -362,6 +387,10 @@ struct WorkScrollFollow: ViewModifier {
     func body(content: Content) -> some View {
         content.defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollPosition($position)
+            .oddotVerticalScroller($position) { atBottom in
+                if !atBottom { onManualSeek?() }
+                pinned = atBottom
+            }
             .onChange(of:destination,initial:true) { _,_ in
                 guard jump==nil else{return}
                 pinned=true
@@ -373,18 +402,20 @@ struct WorkScrollFollow: ViewModifier {
                 scrolling = false
                 DispatchQueue.main.async { bottom() }
             }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.visibleRect.maxY >= geometry.contentSize.height - 5
-        } action: { _, end in
-            atEnd = end
-            if scrolling || position.isPositionedByUser || end { pinned = end }
-        }.onScrollGeometryChange(for: CGSize.self) {
-            CGSize(width:$0.containerSize.height,height:$0.contentSize.height)
-        } action: { _,_ in
-            // An animated page transition changes the viewport after the first layout.
-            guard pinned,!scrolling else{return}
-            DispatchQueue.main.async { bottom() }
-        }.onScrollPhaseChange { _, phase in
+            .onScrollGeometryChange(for: Viewport.self) { Viewport($0) } action: { old, next in
+                let resized = old.height != next.height || old.content != next.content
+                atEnd = next.atEnd
+                // TextKit drag selection and accessibility can scroll the clip directly,
+                // with no wheel phase. Don't let the next token undo that movement.
+                if scrolling || position.isPositionedByUser ||
+                    (next.top < old.top - 0.5 && old.height == next.height && !next.atEnd) {
+                    if pinned && !next.atEnd { onManualSeek?() }
+                    pinned = next.atEnd
+                } else if next.atEnd && !resized && next.top > old.top {
+                    pinned = true
+                }
+                if resized && !next.atEnd { scheduleBottom() }
+            }.onScrollPhaseChange { _, phase in
             scrolling = phase == .interacting || phase == .decelerating
             if scrolling { pinned = atEnd }
         }.onChange(of: jump) { _, request in
@@ -395,9 +426,7 @@ struct WorkScrollFollow: ViewModifier {
                 proxy.scrollTo(request.row, anchor:UnitPoint(x:0.5,y:request.y))
             }
         }.onChange(of: revision, initial: true) { _, _ in
-            if pinned && !scrolling {
-                DispatchQueue.main.async { bottom() }
-            }
+            scheduleBottom()
         }.overlay(alignment: .bottomTrailing) {
             if !pinned {
                 Button {
@@ -405,7 +434,7 @@ struct WorkScrollFollow: ViewModifier {
                     bottom()
                 } label: {
                     Image(systemName: "arrow.down").frame(width: 24, height: 24)
-                }.buttonStyle(.bordered).buttonBorderShape(.circle).help(en ? "Latest" : "回到最新").padding(8)
+                }.buttonStyle(.bordered).buttonBorderShape(.circle).help(en ? "Latest" : "回到最新").padding(8).padding(.trailing,4)
             }
         }
     }

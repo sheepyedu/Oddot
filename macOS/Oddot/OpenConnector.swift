@@ -1688,6 +1688,14 @@ struct OpenConnector: Identifiable, Sendable, Equatable {
                 return en
                     ? "Open connector runner is unavailable in this installation."
                     : "当前安装中未找到开放连接器运行组件。"
+            case .syncFailed("invalid_source_path"):
+                return en ? "Select an existing, readable file or folder of the requested type, not a symbolic link."
+                          : "所选文件或文件夹不可用。请重新选择类型匹配、可读取的原始文件或目录。"
+            case .syncFailed("certificate_error"):
+                return en ? "The source certificate could not be verified. Check the server certificate and system clock."
+                          : "无法验证来源的 HTTPS 证书。请检查服务端证书和系统时间。"
+            case .syncFailed("tls_error"):
+                return en ? "TLS handshake failed. Check connectivity to the source." : "TLS 握手失败，请检查当前网络能否直接访问该来源。"
             case .syncFailed(let code):
                 return en
                     ? "Connector sync failed (\(code)). Check configuration, credentials, and permissions."

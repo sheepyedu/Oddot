@@ -498,12 +498,14 @@ private struct MemoryChatPanel: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                TranscriptStack(count: rows.count, spacing: 14) {
                     ForEach(rows) { row in
                         if row.user {
                             HStack {
                                 Spacer(minLength: 40)
-                                Text(verbatim: row.text).textSelection(.enabled).padding(.horizontal, 12).padding(
+                                SelectablePlainTextView(text: row.text, english: app.english, size: 14)
+                                    .environment(\.transcriptTurn, .message(row.id))
+                                    .padding(.horizontal, 12).padding(
                                     .vertical, 8
                                 )
                                 .assistantQuestion(style: app.visualStyle, accent: app.accent, radius: 8)
@@ -518,7 +520,8 @@ private struct MemoryChatPanel: View {
                                 if let value = row.activity {
                                     ChatActivityView(value: value, en: app.english, replyText:row.text).id(value.id)
                                 }
-                                WorkReply(source: row.text, english: app.english).equatable().id(row.text)
+                                WorkReply(source: row.text, english: app.english).equatable()
+                                    .environment(\.transcriptTurn, .message(row.id))
                                     .environment(\.chatMediaRoot,app.chatInput.folder)
                                 if let root=app.chatInput.folder {
                                     TranscriptFiles(source:row.text,root:root,english:app.english)
@@ -528,7 +531,8 @@ private struct MemoryChatPanel: View {
                     }
                     if let entry = session.question, entry.scope == access.rawValue {
                         if let frame = session.liveChat {
-                            ChatLiveReply(frame: frame, en: app.english).id(entry.id).environment(\.chatMediaRoot,app.chatInput.folder)
+                            ChatLiveReply(frame: frame, en: app.english).id(entry.id)
+                                .environment(\.transcriptTurn, .live).environment(\.chatMediaRoot,app.chatInput.folder)
                         } else {
                             ProgressView().controlSize(.small)
                         }
@@ -541,6 +545,13 @@ private struct MemoryChatPanel: View {
                 WorkScrollFollow(
                     proxy: proxy, target: "memory-tail",
                     revision: rows.count * 100000 + (session.liveChat?.version ?? 0), en: app.english))
+        }.transcriptSelection(selectionTurns)
+    }
+    private var selectionTurns: [TranscriptTurn] {
+        var turns = rows.map { TranscriptTurn(.message($0.id), $0.text, $0.user ? .plain : .reply) }
+        if session.question?.scope == access.rawValue, let frame = session.liveChat, !frame.text.isEmpty {
+            turns.append(TranscriptTurn(.live, frame.text, .reply))
         }
+        return turns
     }
 }

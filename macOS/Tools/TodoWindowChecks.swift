@@ -298,11 +298,11 @@ extension View {
         window.setContentSize(NSSize(width: 1210, height: 780))
         window.contentView = NSHostingView(rootView: DeskSurface().environmentObject(app)
             .environmentObject(memory).environment(\.locale, app.locale))
-        // A synthetic profile starts with the standard 230 pt sidebar and a
+        // A synthetic profile starts with the default sidebar and a
         // centered Chinese tab strip. Verify the resulting destination each time.
         func switchTo(_ mode: DeskMode, offset: CGFloat) async throws {
             guard let view = window.contentView else { throw Failure.failed("missing desk") }
-            let point = NSPoint(x: (view.frame.width + 230) / 2 + offset, y: view.frame.height - 33)
+            let point = NSPoint(x: (view.frame.width + DeskSurface.defaultRailWidth) / 2 + offset, y: view.frame.height - TopBar.height / 2)
             let leavingRows = app.mode == .tasks && mode != .tasks && target("toggle", view) != nil
             let start = ContinuousClock.now
             try sendClick(mode.rawValue, at: point, in: window)

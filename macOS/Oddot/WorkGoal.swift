@@ -7,7 +7,21 @@ struct WorkGoal: Codable, Sendable, Equatable {
     let tokensUsed:Int
     let seconds:Int
     let scope:String
-    init?(_ data:[String:Any],scope:String) {
+    // Resume and clear operate on the original thread with its own settings.
+    // Older records have no snapshot. Only accept a reconstructed choice if
+    // the original workspace, grants and model still yield exactly this scope.
+    let settings: WorkOptions?
+    func controlOptions(agent: WorkAgent, current: WorkOptions, legacyModel: String?,
+                        scopeFor: (WorkOptions) -> String) -> WorkOptions? {
+        guard !threadId.isEmpty, status != "cleared" else { return nil }
+        let candidates = settings.map { [$0] } ?? ([current] + [legacyModel].compactMap { model in
+            guard let model, WorkOptions.valid(model) else { return nil }
+            return WorkOptions(model: model, effort: "", tier: "")
+        })
+        return candidates.first { ConversationConfiguration(agent, $0).valid && scopeFor($0) == scope }
+    }
+    init?(_ data:[String:Any],scope:String, settings: WorkOptions? = nil) {
+        self.settings = settings
         guard let id=data["threadId"] as? String,!id.isEmpty,let title=data["objective"] as? String,
               let status=data["status"] as? String else{return nil}
         self.threadId=id; self.objective=title; self.status=status; self.scope=scope
@@ -42,10 +56,11 @@ extension WorkSession {
         }
         return nil
     }
-    var goalScope:String {
+    var goalScope:String { goalScope(for: options) }
+    func goalScope(for selection: WorkOptions) -> String {
         let source=memoryApp.map {WorkMemoryGrant($0,scope:memoryScope,owner:address,turn:runID).sourceKey}
         return WorkLaunch.digest([address.uuidString,folder?.standardizedFileURL.path ?? "",access.rawValue,
-                                  source ?? memoryScope.signature, String(toolsEnabled),options.model])
+                                  source ?? memoryScope.signature, String(toolsEnabled),selection.model])
     }
     @discardableResult func startGoal(_ argument:String,english:Bool)->Bool {
         let action=argument.lowercased()
@@ -71,8 +86,20 @@ extension WorkSession {
             error=english ? "Check the current goal, queued tasks and attachments." : "请先处理当前目标、排队任务和附件。"
             return false
         }
-        return submit("/goal "+argument,english:english,goal:GoalRequest(objective:argument,scope:goalScope,
-            prior:control ? prior:nil,clear:action=="clear",english:english))
+        var selection = composerOptions
+        if control, let prior {
+            let row = lines.last { $0.mine && journals[$0.id]?.goal == prior }
+            let model = row.flatMap { journals[$0.id]?.primary?.model }
+            guard let original = prior.controlOptions(agent: agent, current: options, legacyModel: model,
+                                                      scopeFor: { goalScope(for: $0) }) else {
+                error = english ? "Check the original model, workspace and permissions. The goal is unchanged."
+                                : "请检查原目标的模型、工作目录和权限。目标已保留。"
+                return false
+            }
+            selection = original
+        }
+        return submit("/goal "+argument,english:english,goal:GoalRequest(objective:argument,scope:goalScope(for: selection),
+            prior:control ? prior:nil,clear:action=="clear",english:english),turnOptions:selection)
     }
 }
 

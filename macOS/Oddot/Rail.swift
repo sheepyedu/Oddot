@@ -10,12 +10,14 @@ struct Rail: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var hover: SidebarLink?
     @State private var delete: UUID?
-    @State private var scroll=RailScroll()
+    @State private var scroll = ScrollPosition()
     var body: some View {
         VStack(spacing: 0) {
             // Reserve the left side of the native title bar for the window controls.
             HStack(spacing: 0) {
-                Spacer(minLength: 100)
+                Color.clear.frame(minWidth: 100)
+                    .contentShape(Rectangle()).gesture(WindowDragGesture())
+                    .accessibilityHidden(true)
                 UpdateButton()
             }
             .frame(height: 43)
@@ -114,7 +116,13 @@ struct Rail: View {
                         .padding(.horizontal, 8).padding(.vertical, 18).accessibilityHidden(true) }
                     ChatLibraryView(delete: $delete)
                 }.padding(.bottom, 12)
-            }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize).overlay(alignment:.trailing){RailIndicator(progress:scroll)}.onScrollGeometryChange(for:RailScroll.self) { RailScroll($0) } action: { _,next in scroll=next }
+                // Keep row buttons out of the thumb's hit area. The rail's
+                // outer 12 pt padding separately reserves its resize boundary.
+                .padding(.trailing, OddotScrollerMetrics.hitWidth)
+            }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollPosition($scroll)
+                .oddotVerticalScroller($scroll)
                 .frame(maxHeight: .infinity)
             if flow { Divider().opacity(0.4).padding(.horizontal, 10).padding(.bottom, 5) }
             else { Spacer().frame(height: 6) }
@@ -164,5 +172,118 @@ struct Rail: View {
             Button(app.t("取消", "Cancel"), role: .cancel) {}
             Button(app.t("删除", "Delete"), role: .destructive) { if let delete { app.removeChat(delete) } }
         }
+    }
+}
+
+/// Insets and rubber-banding belong to the scroll view, not to individual rows.
+/// Use the available thumb travel even when the minimum thumb size takes effect.
+struct OddotScrollerMetrics: Equatable {
+    let extent: CGFloat
+    let fraction: CGFloat
+    let progress: CGFloat
+
+    init(viewport: CGFloat = 0, content: CGFloat = 0, offset: CGFloat = 0) {
+        extent = max(0, content - viewport)
+        fraction = content > 0 ? min(1, max(0, viewport / content)) : 1
+        progress = extent > 0 ? min(1, max(0, offset / extent)) : 0
+    }
+
+    init(_ g: ScrollGeometry) {
+        self.init(viewport: g.containerSize.height,
+                  content: g.contentSize.height + g.contentInsets.top + g.contentInsets.bottom,
+                  offset: g.contentOffset.y + g.contentInsets.top)
+    }
+
+    static let hitWidth: CGFloat = 10
+    func thumb(_ height: CGFloat) -> CGRect {
+        let length = min(height, max(24, height * fraction))
+        return CGRect(x: 0, y: progress * (height - length), width: Self.hitWidth, height: length)
+    }
+}
+
+extension View {
+    /// Shares the scroll view's position binding so find, history jumps and
+    /// follow-on-stream continue to use one source of truth.
+    func oddotVerticalScroller(_ position: Binding<ScrollPosition>,
+                               onSeek: ((Bool) -> Void)? = nil) -> some View {
+        modifier(OddotVerticalScroller(position: position, onSeek: onSeek))
+    }
+}
+
+private struct OddotVerticalScroller: ViewModifier {
+    @Binding var position: ScrollPosition
+    let onSeek: ((Bool) -> Void)?
+    @State private var metrics = OddotScrollerMetrics()
+    @State private var hovered = false
+    // GestureState may reset before onEnded. Keep the grab until the release
+    // is handled and use GestureState only to detect cancelled gestures.
+    @State private var grab: Grab?
+    @GestureState private var dragging = false
+
+    private struct Grab {
+        let fraction: CGFloat
+        let extent: CGFloat
+
+        init(_ y: CGFloat, in thumb: CGRect, extent: CGFloat) {
+            self.extent = extent
+            // Track clicks center the thumb. On a long lazy list a measured row
+            // may change its size during a drag, so keep a proportion, not points.
+            fraction = thumb.height > 0 && (thumb.minY...thumb.maxY).contains(y)
+                ? (y - thumb.minY) / thumb.height : 0.5
+        }
+    }
+
+    func body(content: Content) -> some View {
+        // .hidden still installs a 17 pt NSScroller when "Always" is selected.
+        content.scrollIndicators(.never, axes: .vertical)
+            .onScrollGeometryChange(for: OddotScrollerMetrics.self) { OddotScrollerMetrics($0) }
+                action: { _, next in metrics = next }
+            .overlay(alignment: .trailing) {
+                if metrics.extent > 0 {
+                    GeometryReader { proxy in
+                        let thumb = metrics.thumb(proxy.size.height)
+                        let travel = proxy.size.height - thumb.height
+                        let active = hovered || grab != nil
+                        ZStack(alignment: .top) {
+                            Color.clear
+                            Capsule().fill(.secondary.opacity(active ? 0.75 : 0.48))
+                                .frame(width: active ? 5 : 3, height: thumb.height)
+                                .offset(y: thumb.minY)
+                        }
+                        .contentShape(Rectangle())
+                        .onHover { hovered = $0 }
+                        .gesture(DragGesture(minimumDistance: 0)
+                            .updating($dragging) { _, active, _ in active = true }
+                            .onChanged { value in
+                                let anchor = grab ?? Grab(value.startLocation.y, in: thumb, extent: metrics.extent)
+                                if grab == nil { grab = anchor }
+                                seek(value.location.y, anchor, thumb, travel)
+                            }
+                            .onEnded { value in
+                                // Reconcile at most once after a remeasure. Never
+                                // feed a geometry update directly back into scrolling.
+                                defer { grab = nil }
+                                guard let grab, grab.extent != metrics.extent else { return }
+                                seek(value.location.y, grab, thumb, travel)
+                            })
+                    }
+                    .onChange(of: dragging) { _, active in
+                        if !active { grab = nil }
+                    }
+                    .frame(width: OddotScrollerMetrics.hitWidth)
+                    .accessibilityHidden(true)
+                }
+            }
+    }
+
+    private func seek(_ y: CGFloat, _ anchor: Grab, _ thumb: CGRect, _ travel: CGFloat) {
+        guard travel > 0, metrics.extent > 0 else { return }
+        let fraction = min(1, max(0, (y - thumb.height * anchor.fraction) / travel))
+        let offset = metrics.extent * fraction
+        let bottom = metrics.extent - offset <= 0.5
+        onSeek?(bottom)
+        if bottom { position.scrollTo(edge: .bottom) }
+        else if offset <= 0.5 { position.scrollTo(edge: .top) }
+        else { position.scrollTo(y: offset) }
     }
 }

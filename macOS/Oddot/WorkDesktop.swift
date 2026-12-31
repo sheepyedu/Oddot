@@ -106,8 +106,13 @@ struct DesktopAwareDrop: ViewModifier {
         else{return .standard(.dsh)}
         return WorkOptions(model:model,effort:"",tier:"")
     }
+    var canChooseModel: Bool {
+        guard !opening, !busyElsewhere, nativeProtocol else { return false }
+        if agent == .dsh { return !locked && target?.channel?.record == nil }
+        return !locked || target?.channel != nil
+    }
     func chooseModel(_ model:WorkModel) {
-        guard !locked, models.contains(model) else{return}
+        guard canChooseModel, models.contains(model) else{return}
         let id=agent == .dsh ? DSHRuntime.explicitID(model) : model.id
         if agent == .dsh {
             guard target?.channel?.record == nil,!id.isEmpty else{return}
@@ -238,6 +243,7 @@ struct DesktopAwareDrop: ViewModifier {
         let route: String
         let text: String
         let epoch: String
+        let selection: WorkOptions
         var uncertain = false
     }
     @Published private(set) var cards = [Card]()
@@ -535,12 +541,13 @@ struct DesktopAwareDrop: ViewModifier {
                       self.drafts[target.id]?.isEmpty != false, !self.locked else{return}
                 self.drafts.removeValue(forKey:original)
                 self.start(target,Card(route:target.id,text:text,
-                    epoch:NativeDestinations.epoch(target.id,orca:target.orca != nil)),now:false)
+                    epoch:NativeDestinations.epoch(target.id,orca:target.orca != nil), selection:self.options),now:false)
             }
             return
         }
         guard let target, !now || canGuide else { return }
-        let card = Card(route:target.id,text:message,epoch:NativeDestinations.epoch(target.id,orca:target.orca != nil))
+        let card = Card(route:target.id,text:message,epoch:NativeDestinations.epoch(target.id,orca:target.orca != nil),
+                        selection:now ? target.channel?.options ?? options : options)
         draft = ""
         if locked || !enqueued.isEmpty {
             cards.append(card)
@@ -561,6 +568,7 @@ struct DesktopAwareDrop: ViewModifier {
     }
     func steer(_ card: Card) {
         guard canGuide, busy, let ticket = pending, let target, card.route == selected,
+              target.channel == nil || target.channel?.options == card.selection,
               card.epoch == NativeDestinations.epoch(selected,orca:target.orca != nil),
               cards.contains(where: { $0.id == card.id && !$0.uncertain }) else { return }
         guiding = card.id
@@ -627,7 +635,7 @@ struct DesktopAwareDrop: ViewModifier {
     }
     private func start(_ target: Target,_ card: Card,now: Bool) {
         let text = card.text, route = target.id, ticket = card.id
-        if target.channel?.provider != .dsh || target.channel?.record == nil {target.channel?.options=options}
+        if target.channel?.provider != .dsh || target.channel?.record == nil {target.channel?.options=card.selection}
         target.channel?.access=access
         pending = ticket
         inflightTarget=target
@@ -1037,7 +1045,8 @@ struct DesktopWorkView: View {
                             Text(verbatim:card.text).lineLimit(1).help(card.text)
                             Spacer()
                             if card.uncertain { Text(t("引导未确认","Unconfirmed")).foregroundStyle(Aizuri.warning) }
-                            if session.canGuide && session.busy && !card.uncertain {
+                            if session.canGuide && session.busy && !card.uncertain,
+                               session.target?.channel == nil || session.target?.channel?.options == card.selection {
                                 Button(t("立即引导","Steer now")) { session.steer(card) }
                             }
                             if session.guiding == card.id { ProgressView().controlSize(.small) }
@@ -1161,7 +1170,7 @@ struct DesktopWorkView: View {
         let rows = session.turns[target.id] ?? []
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment:.leading,spacing:17) {
+                TranscriptStack(count: rows.count + (session.history[target.id]?.count ?? 0), spacing: 17) {
                     if session.loadingHistory==target.id { ProgressView().controlSize(.small) }
                     let earlier=session.history[target.id] ?? []
                     earlierButton(target.id)
@@ -1289,7 +1298,9 @@ struct DesktopWorkView: View {
             }
         } label:{
             Text(label+" "+session.options.effort).lineLimit(session.agent == .dsh ? 2 : 1)
-        }.menuStyle(.borderlessButton).frame(maxWidth:session.agent == .dsh ? 250 : 180).disabled(session.locked).help(label)
+        }.menuStyle(.borderlessButton).frame(maxWidth:session.agent == .dsh ? 250 : 180)
+            .disabled(!session.canChooseModel)
+            .help(session.busy ? t("从下一条新消息开始使用","Applies to the next new message") : label)
     }
     private var composer: some View {
         VStack(alignment:.leading,spacing:10) {

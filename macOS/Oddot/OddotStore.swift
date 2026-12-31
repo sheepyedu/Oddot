@@ -460,7 +460,6 @@ struct PersonalDesk: Codable {
         }
     }
     @Published var showLogin = false
-    @Published private(set) var liveChat: ChatFrame?
     lazy var planner = TodoPlanner(home:home)
     private let inputSession: WorkSession
     // The home workspace is assigned once at initialization and never follows
@@ -497,14 +496,19 @@ struct PersonalDesk: Codable {
         set { sidebarState.chosen = newValue }
     }
     @Published var taskDestination: TaskDestination?
+    // The shared Home composer must not carry a pending choice into a different chat.
+    private var parkedModelChoices: [UUID: ConversationConfiguration] = [:]
     var chatID: UUID? {
         get { sidebarState.chatID }
         set {
+            var choice = chatInput.composerChoice
             if sidebarState.chatID != newValue {
+                if let old = sidebarState.chatID { parkedModelChoices[old] = choice }
+                choice = newValue.flatMap { parkedModelChoices.removeValue(forKey: $0) }
                 chatChanging.send(newValue)
                 sidebarState.chatID = newValue
             }
-            chatInput.bindConfiguration(activeChat?.homeConfiguration)
+            chatInput.bindConfiguration(activeChat?.homeConfiguration, preserving: choice)
         }
     }
     @Published var homeAccess: HomeAccess {
@@ -514,14 +518,61 @@ struct PersonalDesk: Codable {
             if !homeAccess.includesHistory(from: oldValue.rawValue) {
                 voice.cancel()
                 voice.workCallbacks.cancelAll()
-                if pending != nil { cancel() }
+                for chat in Array(homeRuns.keys) { cancel(chat: chat) }
+                voicePending = nil
             }
         }
     }
-    @Published private(set) var runningTool: HomeTool?
-    private(set) var currentRequest: UUID?
-    @Published var pending: UUID?
-    func isChatPending(_ id: UUID) -> Bool { pending == id || voice.turnChatID == id }
+    // A Home submission owns its renderer, worker and every Work callback until
+    // settlement. The editor is shared and may already point at another thread.
+    @MainActor private final class HomeRun {
+        let chat: UUID
+        let request: UUID
+        var task: Task<Void, Never>?
+        var chain: WorkChain?
+        var turn: UUID?
+        weak var driver: WorkRPC?
+        var routeDigest: String?
+        var tool: HomeTool?
+        var frame: ChatFrame?
+        var goal: WorkGoal?
+        var team: WorkJournal?
+        var waiting: Date?
+        init(chat: UUID, request: UUID) { self.chat = chat; self.request = request }
+    }
+    @Published private var homeRuns: [UUID: HomeRun] = [:]
+    @Published var voicePending: UUID?
+    // Global idle checks (updates, Dreaming) must still account for hidden chats.
+    // Never use this projection to cancel, steer or route a particular stream.
+    var pending: UUID? {
+        get { visibleRun?.chat ?? voicePending ?? homeRuns.keys.first }
+        set { voicePending = newValue }
+    }
+    var pendingChats: Set<UUID> {
+        var ids = Set(homeRuns.keys)
+        if let id = voicePending { ids.insert(id) }
+        if let id = voice.turnChatID { ids.insert(id) }
+        return ids
+    }
+    func isChatPending(_ id: UUID) -> Bool { homeRuns[id] != nil || voicePending == id || voice.turnChatID == id }
+    var currentChatBusy: Bool { chatID.map(isChatPending) ?? false }
+    private var visibleRun: HomeRun? { chatID.flatMap { homeRuns[$0] } }
+    func homeRequest(for chat: UUID) -> UUID? { homeRuns[chat]?.request }
+    func frame(for chat: UUID) -> ChatFrame? {
+        if let run = homeRuns[chat] { return run.frame }
+        return voice.activeChatID == chat ? voice.liveChat : nil
+    }
+    var liveChat: ChatFrame? { chatID.flatMap { frame(for: $0) } }
+    var runningTool: HomeTool? { visibleRun?.tool }
+    var liveGoal: WorkGoal? { visibleRun?.goal }
+    var liveTeam: WorkJournal? { visibleRun?.team }
+    var waitingForWork: Date? { visibleRun?.waiting }
+    var guideDriver: WorkRPC? { visibleRun?.driver }
+    var guideRouteDigest: String? { visibleRun?.routeDigest }
+    private func owns(_ run: HomeRun) -> Bool { homeRuns[run.chat] === run }
+    private func refresh(_ run: HomeRun) {
+        if owns(run), chatID == run.chat { objectWillChange.send() }
+    }
     @Published var failed: UUID?
     @Published var notify: String?
     @Published var editTodo: JournalTodo?
@@ -550,8 +601,9 @@ struct PersonalDesk: Codable {
     }
     private func providerChanged() {
         homeProviderRevision &+= 1
-        let selected = DeepSeekHarness.interactiveConfig?.routeDigest
-        for i in followUps.indices where followUps[i].route?.routeDigest != selected || selected == nil {
+        let activeProfile = DeepSeekHarness.interactiveConfig
+        let selected = activeProfile?.routeDigest
+        for i in followUps.indices where followUps[i].route?.matchesSelection(activeProfile) != true {
             followUps[i].uncertain = true
             followUps[i].route = nil
             pausedChats.insert(followUps[i].chat)
@@ -619,43 +671,32 @@ struct PersonalDesk: Codable {
         loadedMemoryChat = session
         return session
     }
-    private var sendTask: Task<Void, Never>?
-    private var workChain: WorkChain?
-    // Inspect the request that owns the channel, even if another chat is now
-    // visible. A tool choosing just the first ID cannot disambiguate the user.
-    var ambiguousHomeTodoEdit: Bool {
-        guard let turn = workChain,
-              let question = desk.chats.first(where: { $0.id == turn.chat })?.entries.first(where: {
-                  $0.user && $0.id == turn.question
-              }) else { return false }
-        return desk.ambiguousTodoEdit(in: question.text)
-    }
-    private var activeHomeTurn: UUID?
-    private(set) weak var guideDriver: WorkRPC?
-    private(set) var guideRouteDigest: String?
-    private var guideRouteValid: Bool {
+    private func guideRouteValid(_ run: HomeRun) -> Bool {
         if OddotEdition.isDeepSeek {
-            guard let digest = guideRouteDigest,
+            guard let digest = run.routeDigest,
                   digest == DeepSeekHarness.interactiveConfig?.routeDigest,
                   homeProviderReady else { return false }
         }
         return true
     }
-    var canSteerCurrentTurn: Bool { guideDriver?.canGuide == true && guideRouteValid }
+    var canSteerCurrentTurn: Bool {
+        guard let run = visibleRun else { return false }
+        return run.driver?.canGuide == true && guideRouteValid(run)
+    }
 
-    func guideCurrentTurn(_ text: String, validate: @escaping @MainActor @Sendable () -> Bool = { true },
+    func guideCurrentTurn(_ text: String, chatID target: UUID? = nil,
+                          validate: @escaping @MainActor @Sendable () -> Bool = { true },
                           receipt: @escaping WorkRPC.SteeringReceipt) -> Bool {
-        guard let chat = pending, let request = currentRequest, let turn = activeHomeTurn,
-              let driver = guideDriver, canSteerCurrentTurn, !hasPrivateTodoReference(text), validate() else { return false }
-        return driver.guide(text, validate: { [weak self, weak driver] in
-            guard let self, let driver, self.pending == chat, self.currentRequest == request,
-                  self.activeHomeTurn == turn, self.guideDriver === driver, self.guideRouteValid,
+        guard let chat = target ?? chatID, let run = homeRuns[chat], let turn = run.turn,
+              let driver = run.driver, driver.canGuide, guideRouteValid(run),
+              !hasPrivateTodoReference(text), validate() else { return false }
+        return driver.guide(text, validate: { [weak self, weak driver, weak run] in
+            guard let self, let driver, let run, self.owns(run),
+                  run.turn == turn, run.driver === driver, self.guideRouteValid(run),
                   !self.hasPrivateTodoReference(text) else { return false }
             return validate()
         }, receipt: receipt)
     }
-    @Published private(set) var liveGoal:WorkGoal?
-    @Published private(set) var liveTeam: WorkJournal?
     struct FollowUp: Identifiable {
         let id = UUID()
         let chat: UUID
@@ -674,15 +715,14 @@ struct PersonalDesk: Codable {
     }
     @Published private(set) var followUps: [FollowUp] = []
     private var pausedChats = Set<UUID>()
-    @Published private(set) var waitingForWork: Date?
     var upNext: [FollowUp] { followUps.filter { $0.chat == chatID } }
-    private func sameContext(_ card: FollowUp) -> Bool {
+    private func sameContext(_ card: FollowUp, steering: Bool = false) -> Bool {
         guard chatID == card.chat, effectiveHomeAccess == card.access, chatInput.folder == card.directory else { return false }
         if OddotEdition.isDeepSeek { return card.route?.stillSelected == true && homeProviderReady }
-        return chatInput.agent == card.provider && chatInput.options == card.model
+        return chatInput.agent == card.provider && (!steering || (guideDriver?.options ?? chatInput.options) == card.model)
     }
     var canQueue: Bool {
-        pending == chatID && pending != nil && upNext.count < 24 && chatInput.pendingTransfers == 0
+        currentChatBusy && upNext.count < 24 && chatInput.pendingTransfers == 0
             && draft.utf8.count <= 512000
     }
     /// Only desktop Home may resolve #P references without an explicit attachment.
@@ -723,9 +763,9 @@ struct PersonalDesk: Codable {
         }
         guard privateChatReferences(body, mainChat: mainChat) != nil else { return false }
         if let issue = chatInput.imageInputIssue(chatInput.files,english:english) { chatInput.error=issue; return false }
-        followUps.append(FollowUp(chat:chatID, access:effectiveHomeAccess, model:chatInput.options,
+        followUps.append(FollowUp(chat:chatID, access:effectiveHomeAccess, model:chatInput.composerOptions,
                                   provider:chatInput.agent, directory:chatInput.folder, text:body,
-                                  files:chatInput.files, memories:chosen, route:route, mainChat:mainChat))
+                                  files:chatInput.files, memories:chosen, route:mainChat ? route?.frozenForHomeTurn() : route, mainChat:mainChat))
         chatInput.files = []
         chosen = []
         draft = ""
@@ -761,21 +801,21 @@ struct PersonalDesk: Codable {
         }
     }
     func drainHome(_ chat: UUID) {
-        guard pending == nil, !storageProblem, chatID == chat, let item = upNext.first,
+        guard !isChatPending(chat), !storageProblem, chatID == chat, let item = upNext.first,
             sameContext(item), !item.guiding, !item.uncertain, !item.declined, chatInput.pendingTransfers == 0 else { return }
         // Preserve a partially typed draft while starting the next isolated turn.
         let composing = (draft,chosen,chatInput.files)
         defer { (draft,chosen,chatInput.files) = composing }
         (draft,chosen,chatInput.files) = (item.text,item.memories,item.files)
-        send(records:assistantLibrary?.records ?? [], route: item.route, mainChat: item.mainChat)
-        if pending == chat {
+        send(records:assistantLibrary?.records ?? [], route: item.route, mainChat: item.mainChat, queuedOptions: item.model)
+        if homeRuns[chat] != nil {
             pausedChats.remove(chat)
             followUps.removeAll { $0.id == item.id }
         }
     }
     func canGuide(_ item: FollowUp) -> Bool {
         !item.guiding && !item.uncertain && item.files.isEmpty && item.memories.isEmpty
-            && item.text.utf8.count <= 32000 && pending == item.chat && sameContext(item)
+            && item.text.utf8.count <= 32000 && homeRuns[item.chat] != nil && sameContext(item, steering: true)
             && !hasPrivateTodoReference(item.text)
             && canSteerCurrentTurn
             && (!OddotEdition.isDeepSeek || item.route?.routeDigest == guideRouteDigest)
@@ -785,7 +825,7 @@ struct PersonalDesk: Codable {
               let i = followUps.firstIndex(where: { $0.id == item.id && !$0.guiding && !$0.uncertain }) else { return }
         followUps[i].guiding = true
         let sent = guideCurrentTurn(item.text, validate: { [weak self] in
-            guard let self, self.sameContext(item) else { return false }
+            guard let self, self.sameContext(item, steering: true) else { return false }
             return self.followUps.contains { $0.id == item.id && $0.guiding && !$0.uncertain }
         }) { [weak self] accepted in
             Task { @MainActor in
@@ -871,12 +911,6 @@ struct PersonalDesk: Codable {
         chatChanges = inputSession.objectWillChange.sink { [weak self] _ in self?.sidebarState.editorRevision &+= 1 }
         voice.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &voiceChanges)
-        voice.$liveChat.dropFirst().sink { [weak self] frame in
-            // stop() clears active before publishing the final nil, but still owns this chat.
-            guard let self, let id = voice.activeChatID, id == chatID,
-                  pending == nil || pending == id, voice.active || voice.finishingInChat || frame == nil else { return }
-            liveChat = frame
-        }.store(in: &voiceChanges)
         identityChanges = GitHubIdentity.shared.$login.dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -971,7 +1005,7 @@ struct PersonalDesk: Codable {
         chosen=[]
     }
     func sendToOddot(_ todo:JournalTodo) {
-        guard pending==nil, chatInput.pendingTransfers==0 else{return}
+        guard chatInput.pendingTransfers==0 else{return}
         let task = todo.privateTaskID ?? desk.taskPairs?.first(where: {
             $0.todo == todo.id && $0.muted != true
         })?.task ?? todo.id
@@ -1185,7 +1219,7 @@ struct PersonalDesk: Codable {
     func removeChat(_ id: UUID) {
         if voice.activeChatID == id { voice.cancel() }
         voice.workCallbacks.cancel(chat: id)
-        if id == pending { cancel() }
+        if homeRuns[id] != nil { cancel(chat: id) }
         for item in followUps where item.chat == id { dequeueHome(item) }
         if let endpoint = WorkTabs.shared.homeTeams[id], endpoint.memoryApp === self {
             endpoint.disconnect()
@@ -1194,6 +1228,7 @@ struct PersonalDesk: Codable {
         }
         WorkSession.shared.forgetChat(id, home: home)
         if chatID == id { openChat() }
+        parkedModelChoices[id] = nil
         if let old = inputDrafts.removeValue(forKey: id) {
             for url in old.files where chatInput.temporaryFiles.remove(url) != nil {
                 try? FileManager.default.removeItem(at: url)
@@ -1204,31 +1239,24 @@ struct PersonalDesk: Codable {
         desk.chats.removeAll { $0.id == id }
     }
     func cancel() {
-        voice.cancel()
-        if let pending,followUps.contains(where: { $0.chat == pending }) { pausedChats.insert(pending) }
-        waitingForWork = nil
-        if let goal=guideDriver?.snapshot.goal,let pending,
-           let index=desk.chats.firstIndex(where:{$0.id==pending}),
-           let row=desk.chats[index].entries.lastIndex(where:{$0.user}) {
-            desk.chats[index].entries[row].goal=goal
+        if voice.activeChatID == chatID { voice.cancel() }
+        if let chatID { cancel(chat: chatID) }
+    }
+    func cancel(chat id: UUID) {
+        guard let run = homeRuns.removeValue(forKey: id) else { return }
+        if followUps.contains(where: { $0.chat == id }) { pausedChats.insert(id) }
+        if let goal = run.driver?.snapshot.goal, let index = desk.chats.firstIndex(where: { $0.id == id }),
+           let row = desk.chats[index].entries.lastIndex(where: { $0.user && $0.guidance != true }) {
+            desk.chats[index].entries[row].goal = goal
         }
-        sendTask?.cancel()
-        guideDriver = nil
-        for i in followUps.indices where followUps[i].guiding {
+        run.task?.cancel()
+        run.task = nil
+        run.chain?.abandon()
+        for i in followUps.indices where followUps[i].chat == id && followUps[i].guiding {
             followUps[i].guiding = false
             followUps[i].uncertain = true
             followUps[i].route = nil
         }
-        liveChat = nil
-        liveGoal = nil
-        liveTeam = nil
-        workChain?.abandon()
-        workChain = nil
-        activeHomeTurn = nil
-        sendTask = nil
-        currentRequest = nil
-        runningTool = nil
-        pending = nil
     }
     private var attachmentError: String {
         OddotEdition.isDeepSeek
@@ -1236,20 +1264,22 @@ struct PersonalDesk: Codable {
                 "Check file access. Images are limited to 5 MB each and 20 MB total. Draft and attachments retained.")
             : t("请检查附件大小或读取权限，已保留草稿。", "Attachment too large or inaccessible. Draft retained.")
     }
-    func send(records: [MemoryRecord], singleAction: Bool = false, route: DeepSeekHarness.Config? = nil, mainChat: Bool = false) {
+    func send(records: [MemoryRecord], singleAction: Bool = false, route: DeepSeekHarness.Config? = nil, mainChat: Bool = false, queuedOptions: WorkOptions? = nil) {
         let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = raw.isEmpty && !chatInput.files.isEmpty ? t("请查看所选附件。", "Please inspect the attachments.") : raw
-        guard pending == nil, !text.isEmpty, chatInput.pendingTransfers == 0 else { return }
+        guard !isChatPending(chatID ?? chatInput.address), !text.isEmpty, chatInput.pendingTransfers == 0 else { return }
         voice.stop()
         let bound = activeChat?.homeConfiguration
-        if chatInput.configuration != bound { chatInput.bindConfiguration(bound) }
+        if chatInput.configuration != bound { chatInput.bindConfiguration(bound, preserving: chatInput.composerChoice) }
         let homeLookup = mainChat && !singleAction
         guard let automatic = privateChatReferences(text, mainChat: homeLookup) else { return }
         guard !handleHomeProviderCommand(raw) else { return }
-        let selected = route ?? DeepSeekHarness.interactiveConfig
+        let profile = route ?? DeepSeekHarness.interactiveConfig
+        let selected = homeLookup ? profile?.frozenForHomeTurn() : profile
         let agent: WorkAgent = OddotEdition.isDeepSeek ? .claude : chatInput.agent
-        let selection = selected.map { WorkOptions(model: $0.model, effort: "", tier: "") } ?? chatInput.options
-        if let issue = chatInput.imageInputIssue(chatInput.files,english:english) { chatInput.error=issue; return }
+        let selection = selected.map { WorkOptions(model: $0.model, effort: "", tier: "") }
+            ?? queuedOptions ?? (mainChat ? chatInput.composerOptions : chatInput.options)
+        if let issue = chatInput.imageInputIssue(chatInput.files,english:english,selection:selection) { chatInput.error=issue; return }
         if OddotEdition.isDeepSeek {
             guard selected?.stillSelected == true, DeepSeekHarness.claudePath != nil else {
                 openHomeProviderSetup()
@@ -1339,12 +1369,25 @@ struct PersonalDesk: Codable {
                 flash(t("首页 Goal 需要 Codex 和完全访问权限。","Home goals require Codex and full access."))
                 return
             }
-            let scope=WorkLaunch.digest([id.uuidString,client.directory.standardizedFileURL.path,selection.model,
-                client.useEnvironment ? "environment":ConnectorAI.enabled ? "custom":"openai",client.sources.sorted().joined(separator:",")])
-            let last=thread.entries.compactMap(\.goal).last
+            func scopeFor(_ settings: WorkOptions) -> String {
+                WorkLaunch.digest([id.uuidString,client.directory.standardizedFileURL.path,settings.model,
+                    client.useEnvironment ? "environment":ConnectorAI.enabled ? "custom":"openai",client.sources.sorted().joined(separator:",")])
+            }
+            var scope = scopeFor(selection)
+            let lastGoalEntry = thread.entries.last { $0.goal != nil }
+            let last = lastGoalEntry?.goal
             if let (name,argument)=goalCommand,name=="goal" {
                 let action=argument.lowercased()
                 let control=["resume","clear"].contains(action)
+                if control {
+                    guard let original = last?.controlOptions(agent: agent, current: chatInput.options,
+                                                              legacyModel: lastGoalEntry?.model, scopeFor: scopeFor) else {
+                        flash(t("请检查原目标的模型、目录和权限。目标已保留。", "Check the original model, workspace and permissions. The goal is unchanged."))
+                        return
+                    }
+                    client.settings = original
+                    scope = scopeFor(original)
+                }
                 guard !argument.isEmpty,action != "pause",fileURLs.isEmpty,
                       !control || (last?.scope==scope && last?.status != "cleared"),
                       control || last==nil || ["complete","cleared"].contains(last?.status ?? "") else{
@@ -1369,18 +1412,19 @@ struct PersonalDesk: Codable {
         chatInput.removeFiles(fileURLs, cleanup: false)
         chatInput.error = nil
         thread.archivedAt = nil
-        thread.configuration = ConversationConfiguration(agent, selection)
+        if client.goalRequest?.prior == nil {
+            thread.configuration = ConversationConfiguration(agent, selection)
+        }
         thread.entries.append(question)
-        currentRequest = request
-        runningTool = nil
+        let run = HomeRun(chat: id, request: request)
         desk.chats = [thread] + desk.chats.filter { $0.id != id }
         chatID = id
-        pending = id
+        homeRuns[id] = run
         failed = nil
         draft = ""
         chosen = []
         let plan = channel == nil ? nil : WorkChain(chat: id, question: question.id, app: self, session: .shared, route: selected)
-        workChain = plan
+        run.chain = plan
         let language = english
         // One pair per user's request, including all returning Work rounds.
         let hooks = OddotHookRegistry.shared
@@ -1388,24 +1432,20 @@ struct PersonalDesk: Codable {
         if hooks.hasHandlers(.chatStarted) {
             hooks.notify(point: .chatStarted, payload: .init(source: "home", metadata: ["id": request.uuidString]))
         }
-        sendTask = Task { [self] in
+        run.task = Task { [self] in
             var success = false
             defer {
                 if let finishTest, hooks.testID(for: .chatFinished) == finishTest {
-                    let completed = success && currentRequest == request && !storageProblem
+                    let completed = success && owns(run) && !storageProblem
                     let status = Task.isCancelled ? "cancelled" : completed ? "succeeded" : "incomplete"
                     hooks.notify(point: .chatFinished, payload: .init(source: "home",
                         metadata: ["id": request.uuidString, "status": status]))
                 }
                 for url in temp { try? FileManager.default.removeItem(at: url) }
                 plan?.abandon()
-                if currentRequest == request {
-                    workChain = nil
-                    currentRequest = nil
-                    runningTool = nil
-                    pending = nil
-                    sendTask = nil
-                    waitingForWork = nil
+                run.task = nil
+                if owns(run) {
+                    homeRuns[id] = nil
                     if success && !Task.isCancelled && !storageProblem {
                         DreamNotifications.shared.completed(.home(id),turn:request)
                     }
@@ -1422,9 +1462,9 @@ struct PersonalDesk: Codable {
             do {
                 while true {
                     try Task.checkCancellation()
-                    let answer = try await homeTurn(next, input, library: liveLibrary, plan: plan, request: request, questionID:question.id)
+                    let answer = try await homeTurn(next, input, library: liveLibrary, plan: plan, run: run, questionID:question.id)
                     try Task.checkCancellation()
-                    guard currentRequest == request,
+                    guard owns(run),
                         let index = desk.chats.firstIndex(where: { $0.id == id })
                     else { return }
                     for tool in answer.tools where !tools.contains(tool) { tools.append(tool) }
@@ -1437,12 +1477,13 @@ struct PersonalDesk: Codable {
                             workReceipts:receiptsSeen.isEmpty ? nil : receiptsSeen, team:answer.team,goal:answer.goal,scheduleReceipts:answer.schedules))
                     if !storageProblem {for ticket in receiptsSeen {WorkHandoff.remove(ticket,home)}}
                     guard let plan, plan.hasWork else { success = true; return }
-                    runningTool = .workStatus
-                    waitingForWork = Date()
+                    run.tool = .workStatus
+                    run.waiting = Date()
+                    refresh(run)
                     guard let receipts = try await plan.collect() else { success = !plan.cancelled; return }
-                    if currentRequest == request { waitingForWork = nil }
+                    if owns(run) { run.waiting = nil; refresh(run) }
                     try Task.checkCancellation()
-                    guard currentRequest == request, plan.accepts(self),
+                    guard owns(run), plan.accepts(self),
                         let originIndex = desk.chats.firstIndex(where: { $0.id == id })
                     else { throw WorkIssue.authorization }
                     let thread = desk.chats[originIndex]
@@ -1464,10 +1505,10 @@ struct PersonalDesk: Codable {
                     input = try next.prompt(
                         question: text, history: thread.entries.filter { $0.id != question.id },
                         attachments: attached, english: language)
-                    runningTool = nil
+                    run.tool = nil
                 }
             } catch {
-                guard !Task.isCancelled, currentRequest == request else { return }
+                guard !Task.isCancelled, owns(run) else { return }
                 if let plan, !plan.policyValid {
                     if let i = desk.chats.firstIndex(where: { $0.id == id }) {
                         desk.chats[i].entries.append(
@@ -1488,16 +1529,17 @@ struct PersonalDesk: Codable {
         }
     }
     private func homeTurn(
-        _ client: HomeChat, _ prompt: String, library: MemoryStore?, plan: WorkChain?, request: UUID, questionID:UUID
+        _ client: HomeChat, _ prompt: String, library: MemoryStore?, plan: WorkChain?, run: HomeRun, questionID:UUID
     ) async throws -> HomeChat.Reply {
         let turn = UUID()
-        activeHomeTurn = turn
+        run.turn = turn
+        let chat = run.chat
         var client = client
         var endpoint: WorkSession?
-        if client.workFeedback == nil, client.access == .full, !client.memoryOnly, let chat = pending {
+        if client.workFeedback == nil, client.access == .full, !client.memoryOnly {
             client.scheduleSave={ [weak self] draft in
-                guard let self,self.currentRequest==request,self.activeHomeTurn==turn,
-                      self.effectiveHomeAccess == .full,self.pending==chat,!self.storageProblem else{return false}
+                guard let self,self.owns(run),run.turn==turn,
+                      self.effectiveHomeAccess == .full,!self.storageProblem else{return false}
                 var job=draft
                 job.homeChat=chat
                 return self.planner.save(job)
@@ -1506,8 +1548,8 @@ struct PersonalDesk: Codable {
             if team.beginHomeTurn(turn) {
                 endpoint = team
                 client.collaboration = { [weak self, weak team] action, target, text, ticket in
-                    guard let self, let team, self.currentRequest == request, self.activeHomeTurn == turn,
-                        team.homeTurn == turn, self.effectiveHomeAccess == .full, self.pending == chat
+                    guard let self, let team, self.owns(run), run.turn == turn,
+                        team.homeTurn == turn, self.effectiveHomeAccess == .full
                     else { return "expired" }
                     return await team.peer(action,target,text,ticket)
                 }
@@ -1515,41 +1557,45 @@ struct PersonalDesk: Codable {
         }
         defer { endpoint?.endHomeTurn(turn) }
         if client.workFeedback == nil {
-            let destination = pending.map { ReplyDestination.home($0) }
+            let destination = ReplyDestination.home(chat)
             let routeDigest = client.deepSeek?.routeDigest
             client.onDriver = { [weak self] driver in
                 driver.host?.observesHomeTools = true
                 driver.inputDestination = destination
                 Task { @MainActor in
-                    guard let self, self.activeHomeTurn == turn, self.currentRequest == request else { return }
-                    self.guideDriver = driver
-                    self.guideRouteDigest = routeDigest
+                    guard let self, run.turn == turn, self.owns(run) else { return }
+                    run.driver = driver
+                    run.routeDigest = routeDigest
+                    self.refresh(run)
                 }
             }
         } else {
             client.onDriver = { $0.host?.observesHomeTools = true }
         }
         let stream = ChatStream()
-        liveChat = stream.snapshot
-        let watch = stream.watch(additionalVersion: { [weak self] in self?.guideDriver?.version ?? -1 }) { [weak self] frame in
-            guard let self, self.currentRequest == request, self.activeHomeTurn == turn else { return }
-            self.liveChat = frame
-            if let driver=self.guideDriver {
-                if self.chatID == self.pending { self.chatInput.applyCatalog(driver) }
-                let journal=driver.snapshot
-                self.liveGoal=journal.goal
-                self.liveTeam = journal.homeActivity
+        run.frame = stream.snapshot
+        refresh(run)
+        let watch = stream.watch(additionalVersion: { [weak run] in run?.driver?.version ?? -1 }) { [weak self] frame in
+            guard let self, self.owns(run), run.turn == turn else { return }
+            run.frame = frame
+            if let driver = run.driver {
+                if self.chatID == chat { self.chatInput.applyCatalog(driver) }
+                let journal = driver.snapshot
+                run.goal = journal.goal
+                run.team = journal.homeActivity
             }
+            self.refresh(run)
         }
         defer {
             watch.cancel()
-            if activeHomeTurn == turn {
-                activeHomeTurn = nil
-                guideDriver = nil
-                guideRouteDigest = nil
-                liveGoal = nil
-                liveChat = nil
-                liveTeam = nil
+            if run.turn == turn {
+                run.turn = nil
+                run.driver = nil
+                run.routeDigest = nil
+                run.goal = nil
+                run.frame = nil
+                run.team = nil
+                refresh(run)
             }
         }
         let channel = client.channelID.map { AssistantChannel(root: home.deletingLastPathComponent(), id: $0) }
@@ -1557,7 +1603,7 @@ struct PersonalDesk: Codable {
         let server = Task { @MainActor [weak self] in
             if let self, let channel, let library {
                 await channel.serve(app: self, memories: library, work: plan) {
-                    self.currentRequest == request && self.activeHomeTurn == turn
+                    self.owns(run) && run.turn == turn
                 }
             }
         }
@@ -1571,12 +1617,13 @@ struct PersonalDesk: Codable {
                     payload: .init(source: client.executedProvider, scope: client.access.rawValue,
                                    metadata: ["turn": turn.uuidString]))
                 try Task.checkCancellation()
-                guard currentRequest == request, activeHomeTurn == turn else { throw CancellationError() }
+                guard owns(run), run.turn == turn else { throw CancellationError() }
             }
             var reply = try await client.run(prompt, stream: stream) { [weak self] tool in
                 Task { @MainActor in
-                    guard let self, self.currentRequest == request, self.activeHomeTurn == turn else { return }
-                    self.runningTool = tool
+                    guard let self, self.owns(run), run.turn == turn else { return }
+                    run.tool = tool
+                    self.refresh(run)
                 }
             }
             reply.activity = stream.finish()
@@ -1588,11 +1635,11 @@ struct PersonalDesk: Codable {
                 tools: [HomeTool.workSend.rawValue], activity: stream.finish()
             )
         } catch {
-            if currentRequest == request, let pending,
-               let i = desk.chats.firstIndex(where: { $0.id == pending }),
+            if owns(run),
+               let i = desk.chats.firstIndex(where: { $0.id == chat }),
                let j = desk.chats[i].entries.lastIndex(where: { $0.id == questionID }) {
                 desk.chats[i].entries[j].activity = stream.finish(.failed)
-                desk.chats[i].entries[j].goal=guideDriver?.snapshot.goal
+                desk.chats[i].entries[j].goal=run.driver?.snapshot.goal
             }
             throw error
         }

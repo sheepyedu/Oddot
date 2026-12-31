@@ -69,8 +69,8 @@ struct ConversationSettingsDetail: View {
             Divider()
             Text(
                 en
-                    ? "These settings are fixed after the first message. Start a new chat to choose another configuration."
-                    : "首条消息发出后，此对话的客户端、模型、思考强度和速度已锁定。新建对话可以重新选择。"
+                    ? "This session takes its model from the linked client at launch. Start a new chat to change it."
+                    : "此会话的模型由关联客户端启动时指定。请新建对话以更换配置。"
             )
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 390)
