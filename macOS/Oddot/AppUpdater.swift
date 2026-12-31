@@ -16,9 +16,11 @@ import Foundation
     @Published private(set) var offer: ReleaseOffer?
     @Published private(set) var lastChecked: Date?
     @Published private(set) var detail: String?
+    @Published private(set) var locationIssue: UpdateLocation.Issue?
     @Published private(set) var fraction = 0.0
     private var checkAfter = Date.distantPast
     private var failures = 0
+    private var resumingUpdate = false
     static func retryDelay(_ failures: Int) -> TimeInterval {
         switch failures {
         case 1: return 300
@@ -33,7 +35,7 @@ import Foundation
     @Published var automatic = AppUpdater.autoInstall(.standard) {
         didSet {
             UserDefaults.standard.set(automatic, forKey: Self.preference)
-            if automatic, state == .available, offer?.build != UserDefaults.standard.integer(forKey: Self.blocked) {
+            if automatic, locationIssue == nil, state == .available, offer?.build != UserDefaults.standard.integer(forKey: Self.blocked) {
                 download(automatic: true)
             }
         }
@@ -52,19 +54,26 @@ import Foundation
            ProcessInfo.processInfo.environment["ODDOT_WORKSPACE_TICKET"] != ticket.uuidString {
             UpdateInstall.resumeFromLegacyHelper(ticket: ticket)
         }
-        guard args.dropFirst().first == "--install-update" else { return }
+        let personal = args.dropFirst().first == "--install-personal"
+        guard personal || args.dropFirst().first == "--install-update" else { return }
+        guard fcntl(STDOUT_FILENO, F_SETNOSIGPIPE, 1) == 0 else { exit(64) }
         do {
             guard args.count == 6, let ticket = UUID(uuidString: args[2]),
                 let cacheID = UUID(uuidString: args[3]), let build = Int(args[4]), build > 0,
-                Bundle.main.bundleURL.path == UpdateInstall.target.path,
+                UpdateLocation.running.path == UpdateInstall.target.path,
                 let parent = NSRunningApplication(processIdentifier: getppid()),
-                parent.bundleURL?.path == UpdateInstall.target.path,
+                parent.bundleURL?.standardizedFileURL.path == UpdateInstall.target.path,
                 parent.bundleIdentifier == ReleaseFeed.bundleID
             else { exit(64) }
-            let install = UpdateInstall(ticket: ticket, cacheID: cacheID, build: build)
+            let install = UpdateInstall(ticket: ticket, cacheID: cacheID, build: build,
+                applications: personal ? UpdateLocation.personal : UpdateInstall.applications, relocating: personal)
             try install.run(parent: parent.processIdentifier, expectedHash: args[5])
             exit(0)
-        } catch { exit(1) }
+        } catch {
+            let issue = UpdateInstall.issue(for: error)
+            try? FileHandle.standardOutput.write(contentsOf: Data([issue.rawValue]))
+            exit(1)
+        }
     }
 
     func start(app: OddotStore) {
@@ -72,7 +81,7 @@ import Foundation
         self.app = app
         #if !ODDOT_PREVIEW && !ODDOT_MEMORY_TEST
             if CommandLine.arguments.dropFirst().first == "--oddot-update-resume" {
-                do { try resume(app) } catch {
+                do { try resume(app); resumingUpdate = true } catch {
                     // Do not acknowledge an incomplete startup. The helper will
                     // restore the previous signed bundle and the same snapshot.
                     DispatchQueue.main.async { NSApp.terminate(nil) }
@@ -99,12 +108,18 @@ import Foundation
             reason = t("更新服务器返回 HTTP \(status)。","The update server returned HTTP \(status).")
         case ReleaseFeed.ResponseIssue.unexpectedResponse:
             reason = t("更新服务器的响应格式不符合要求。","The update server returned an unexpected response.")
+        case ReleaseFeed.Failure.archiveNotReady:
+            reason = t("更新清单已到达，安装包暂未就绪。", "The release is listed but its package is not ready yet.")
+        case ReleaseFeed.Failure.digestMismatch:
+            reason = t("下载的安装包校验失败，已停止安装。", "The downloaded package failed verification.")
         case ReleaseFeed.Failure.invalidSource:
             reason = t("更新地址无效。","The update address is invalid.")
         case ReleaseFeed.Failure.badSignature, ReleaseFeed.Failure.invalidManifest, ReleaseFeed.Failure.sizeLimit:
             reason = t("更新清单未通过校验，已停止本次更新。","The update manifest failed verification. No update was applied.")
-        case ReleaseFeed.Failure.invalidApp, ReleaseFeed.Failure.invalidFile:
-            reason = t("无法读取本机应用或更新文件。请检查安装位置。","Cannot read this installation or update file. Check the app location.")
+        case ReleaseFeed.Failure.invalidApp:
+            reason = t("无法确认当前应用的版本或更新密钥。请检查应用是否完整。", "The installed version or its update key is invalid. Check the installed copy.")
+        case ReleaseFeed.Failure.invalidFile:
+            reason = t("无法读取更新文件，请检查文件权限和剩余空间。", "Cannot read an update file. Check file permissions and available space.")
         case let e as URLError:
             switch e.code {
             case .timedOut: reason = t("连接更新服务器超时。","The update server timed out.")
@@ -123,10 +138,25 @@ import Foundation
     func check() {
         guard operation == nil, let app else { return }
         state = .checking
+        locationIssue = nil
         detail = nil
         offer = nil
         operation = Task {
             do {
+                let target = UpdateLocation.running
+                do { try UpdateLocation.check(target) }
+                catch let issue as UpdateLocation.Issue { locationIssue = issue }
+                let skipRecovery = resumingUpdate
+                resumingUpdate = false
+                if !skipRecovery, locationIssue == nil, !app.storageProblem, app.assistantLibrary?.error == false {
+                    let home = app.home
+                    do {
+                        try await Task.detached(priority: .utility) {
+                            try UpdateInstall.recover(target: target, cache: ReleaseFeed.cache, home: home)
+                        }.value
+                    } catch UpdateInstall.Failure.busy { throw UpdateLocation.Issue.occupied }
+                      catch { throw UpdateLocation.Issue.incomplete }
+                }
                 let available = try await ReleaseFeed.check()
                 lastChecked = Date()
                 if available == nil || !automatic { failures = 0 }
@@ -134,7 +164,9 @@ import Foundation
                 offer = available
                 state = available == nil ? .current : .available
                 operation = nil
-                if let available, available.build == UserDefaults.standard.integer(forKey: Self.blocked) {
+                if let locationIssue {
+                    detail = locationIssue.message(english: app.english)
+                } else if let available, available.build == UserDefaults.standard.integer(forKey: Self.blocked) {
                     detail = app.t(
                         "此版本上次启动失败。已恢复旧版，可手动重试。", "The previous version was restored. Retry this build manually.")
                 } else if automatic && available != nil {
@@ -146,89 +178,148 @@ import Foundation
                 failures = min(4, failures + 1)
                 checkAfter = Date().addingTimeInterval(Self.retryDelay(failures))
                 lastChecked = Date()
-                detail = Self.checkFailure(error,english:app.english)
+                if let issue = error as? UpdateLocation.Issue { locationIssue = issue }
+                detail = locationIssue?.message(english: app.english) ?? Self.checkFailure(error,english:app.english)
             }
         }
     }
 
     func download() { download(automatic: false) }
 
-    private func download(automatic requestedAutomatically: Bool) {
-        guard let app, let offer, operation == nil else { return }
-        guard Bundle.main.bundleURL.path == UpdateInstall.target.path, UpdateInstall.writableLocation else {
-            state = .failed
-            detail = app.t(
-                "请将奇异点放进个人应用程序目录 ~/Applications 后重新打开，或在可写的 /Applications 中使用。",
-                "Move Oddot to ~/Applications or a writable /Applications folder and reopen it.")
-            return
-        }
+    func installInHome() {
+        guard locationIssue?.canInstallInHome == true else { return }
+        download(automatic: false, personal: true)
+    }
+
+    func revealInstallation() {
+        let existing = UpdateLocation.personal.appendingPathComponent(UpdateLocation.personalName)
+        NSWorkspace.shared.activateFileViewerSelecting([locationIssue == .alreadyInstalled ? existing : UpdateLocation.running])
+    }
+
+    private func download(automatic requestedAutomatically: Bool, personal: Bool = false) {
+        guard let app, operation == nil, offer != nil || (personal && !requestedAutomatically) else { return }
+        let offer = self.offer
         fraction = 0
-        state = .downloading
+        state = offer == nil ? .installing : .downloading
         detail = nil
+        locationIssue = nil
         operation = Task { [self] in
             defer { operation = nil }
             do {
-                let zip = try await ReleaseFeed.download(
-                    offer,
-                    progress: { [self] value in
+                let identity = try ReleaseFeed.identity(UpdateLocation.running)
+                let required = Int64(offer?.bytes ?? 0) * 2 + 64 * 1024 * 1024
+                if personal {
+                    _ = try UpdateLocation.destination(in: UpdateLocation.personal, create: true)
+                    try UpdateLocation.checkSpace(UpdateLocation.personal, required)
+                    try FileManager.default.createDirectory(at: ReleaseFeed.cache, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
+                } else {
+                    try UpdateLocation.check(UpdateInstall.target, requiredBytes: required)
+                }
+                let zip: URL?
+                if let offer {
+                    zip = try await ReleaseFeed.download(offer, progress: { [weak self] value in
                         Task { @MainActor in
-                            guard self.state == .downloading, self.offer?.build == offer.build else { return }
+                            guard let self, self.state == .downloading, self.offer?.build == offer.build else { return }
                             self.fraction = max(self.fraction, value)
                         }
                     })
+                } else { zip = nil }
                 fraction = 1
                 failures = 0
-                guard let id = UUID(uuidString: zip.deletingLastPathComponent().lastPathComponent) else {
-                    throw UpdateInstall.Failure.invalid
-                }
-                let install = UpdateInstall(ticket: UUID(), cacheID: id, build: offer.build)
-                guard zip.path == install.archive.path else { throw UpdateInstall.Failure.invalid }
-                defer { install.discardCache() }
-                try await waitForIdle(app, automatic: requestedAutomatically)
-                state = .installing
+                let id = zip.flatMap { UUID(uuidString: $0.deletingLastPathComponent().lastPathComponent) } ?? UUID()
+                let install = UpdateInstall(ticket: UUID(), cacheID: id, build: offer?.build ?? identity.build,
+                    applications: personal ? UpdateLocation.personal : UpdateInstall.applications, relocating: personal)
+                guard zip == nil || zip?.path == install.archive.path else { throw UpdateInstall.Failure.invalid }
+                let lease = try zip.map { _ in try ReleaseFeed.leaseCache(install.folder) }
+                defer { try? lease?.close(); if lease != nil { install.discardCache() } }
+
+                // Verify and unpack while the desktop continues to service work.
+                // Only the final handoff needs a restart-safe snapshot.
+                if requestedAutomatically && !automatic { throw CancellationError() }
                 let child = Process()
                 let input = Pipe()
                 let output = Pipe()
-                child.executableURL = UpdateInstall.executable(UpdateInstall.target)
+                guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0
+                else { throw UpdateLocation.Issue.installer }
+                child.executableURL = UpdateInstall.executable(UpdateLocation.running)
                 child.arguments = [
-                    "--install-update", install.ticket.uuidString, id.uuidString, String(offer.build), offer.sha256,
+                    personal ? "--install-personal" : "--install-update", install.ticket.uuidString,
+                    id.uuidString, String(install.build), offer?.sha256 ?? "copy",
                 ]
                 child.standardInput = input
                 child.standardOutput = output
                 child.standardError = FileHandle.nullDevice
-                try child.run()
-                defer { try? input.fileHandleForWriting.close() }
+                do { try child.run() } catch { throw UpdateLocation.Issue.installer }
+                defer {
+                    // EOF cancels a staged install. A slow verifier can still
+                    // unwind its own private directory after the deadline.
+                    try? input.fileHandleForWriting.close()
+                    try? output.fileHandleForReading.close()
+                }
                 let ready = try await Task.detached {
-                    try output.fileHandleForReading.read(upToCount: 1)
+                    let handle = output.fileHandleForReading
+                    var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                    guard poll(&descriptor, 1, 120_000) > 0 else { throw UpdateLocation.Issue.installer }
+                    return try handle.read(upToCount: 1)?.first
                 }.value
-                guard ready == Data([1]), child.isRunning else { throw UpdateInstall.Failure.invalid }
-                try await waitForIdle(app, automatic: requestedAutomatically)
-                guard child.isRunning else { throw UpdateInstall.Failure.invalid }
-                // No await between the final idle check, durable snapshot and termination.
+                guard ready == 1, child.isRunning else {
+                    throw ready.flatMap(UpdateLocation.Issue.init(rawValue:)) ?? .installer
+                }
+                defer { MediaQueueRuntime.shared.releaseUpdateHold() }
+                var refreshed = ContinuousClock.now
+                while true {
+                    try await waitForIdle(app, automatic: requestedAutomatically, helper: child)
+                    await WorkGroupBoards.flush()
+                    WorkHistory.shared.flush()
+                    try await waitForIdle(app, automatic: requestedAutomatically, helper: child)
+                    // A newly started job may have delayed either idle check.
+                    guard let offer, ContinuousClock.now - refreshed >= .seconds(300) else { break }
+                    guard try await ReleaseFeed.check() == offer else { throw ReleaseFeed.Failure.archiveNotReady }
+                    refreshed = .now
+                }
+                try Task.checkCancellation()
+                guard child.isRunning else { throw UpdateLocation.Issue.installer }
+                guard !UpdateLocation.occupied(install.current, excluding: [getpid(), child.processIdentifier]) else {
+                    throw UpdateLocation.Issue.occupied
+                }
+                // No suspension between the final check, capture and quit.
                 state = .installing
-                let snapshot = try UpdateHandoff.capture(
-                    app, work: .shared, ticket: install.ticket, build: offer.build)
+                let snapshot = try UpdateHandoff.capture(app, work: .shared, ticket: install.ticket, build: install.build)
                 defer { try? FileManager.default.removeItem(at: snapshot) }
                 try input.fileHandleForWriting.write(contentsOf: Data((install.ticket.uuidString + "\n").utf8))
                 NSApp.terminate(nil)
-                // AppKit may defer termination. Keep the snapshot available until
-                // either this process exits or the helper abandons the handoff.
                 while child.isRunning { try await Task.sleep(for: .milliseconds(250)) }
                 throw UpdateInstall.Failure.busy
-            } catch is CancellationError {
-                state = .available
-                detail = nil
+            } catch where error is CancellationError || Task.isCancelled {
+                state = offer == nil ? .current : .available
+                if personal {
+                    do { try UpdateLocation.check(UpdateLocation.running) }
+                    catch let issue as UpdateLocation.Issue { locationIssue = issue }
+                    catch { locationIssue = .permissions }
+                }
+                detail = locationIssue?.message(english: app.english)
             } catch {
-                if state == .downloading, requestedAutomatically {
+                if let issue = error as? UpdateLocation.Issue {
+                    locationIssue = issue
+                    detail = issue.message(english: app.english)
+                } else if error is URLError || error is ReleaseFeed.ResponseIssue || error is ReleaseFeed.Failure {
+                    detail = Self.checkFailure(error, english: app.english)
+                } else {
+                    detail = UpdateInstall.issue(for: error).message(english: app.english)
+                }
+                if (state == .downloading || state == .waiting), requestedAutomatically, locationIssue == nil {
                     failures = min(4, failures + 1)
                     checkAfter = Date().addingTimeInterval(Self.retryDelay(failures))
                 }
                 state = .failed
-                detail = app.t(
-                    "未能完成更新，当前版本仍可用。请检查更新包与应用目录后重试。",
-                    "Update could not finish. Check the package and application folder, then retry.")
             }
         }
+    }
+
+    func cancelPendingInstall() {
+        guard state == .waiting else { return }
+        operation?.cancel()
     }
 
     func closeForUpdate() {
@@ -236,53 +327,85 @@ import Foundation
         detail = waitingReason(app)
     }
 
-    private func waitForIdle(_ app: OddotStore, automatic requested: Bool) async throws {
+    func waitForIdle(_ app: OddotStore, automatic requested: Bool, helper: Process? = nil) async throws {
+        var ready = false
+        defer { if !ready { MediaQueueRuntime.shared.releaseUpdateHold() } }
         while true {
             try Task.checkCancellation()
+            if helper?.isRunning == false { throw UpdateLocation.Issue.installer }
             if requested && !automatic { throw CancellationError() }
-            guard let reason = waitingReason(app) else {
+            guard let reason = waitingReason(app, preparingUpdate: true) else {
+                ready = true
                 detail = nil
                 return
             }
-            state = .waiting
-            detail = reason
+            if state != .waiting { state = .waiting }
+            if detail != reason { detail = reason }
             try await Task.sleep(for: .seconds(2))
         }
     }
 
     static func hasDraft(_ app: OddotStore) -> Bool {
-        !app.draft.isEmpty || !app.followUps.isEmpty || app.chatInput.unsettled || !app.inputDrafts.isEmpty || !app.workDraft.isEmpty
-            || app.editTodo != nil || app.workApproval != nil
-            || app.loadedMemoryChat?.hasDraft == true
+        !app.draft.isEmpty || !app.followUps.isEmpty || app.chatInput.unsettled || !app.inputDrafts.isEmpty
+            || app.hasParkedLandingDraft || !app.workDraft.isEmpty || app.planner.hasUnsentEdits
+            || app.editTodo != nil || app.workApproval != nil || app.loadedMemoryChat?.hasDraft == true
     }
 
-    private func waitingReason(_ app: OddotStore) -> String? {
+    func waitingReason(_ app: OddotStore, preparingUpdate: Bool = false) -> String? {
+        if let reason = otherWaitingReason(app) {
+            if preparingUpdate { MediaQueueRuntime.shared.releaseUpdateHold() }
+            return reason
+        }
+        guard MediaQueueRuntime.shared.hasInFlightWork else { return nil }
+        if preparingUpdate { MediaQueueRuntime.shared.yieldBetweenJobsForUpdate() }
+        return app.t("等待当前媒体处理完成。", "Waiting for the current media job to finish.")
+    }
+
+    private func otherWaitingReason(_ app: OddotStore) -> String? {
         if app.storageProblem || app.assistantLibrary?.error == true {
             return app.t("请先解决本地存储错误。", "Resolve the local storage error first.")
         }
-        if Self.hasDraft(app)
-            || NSApp.windows.contains(where: { window in
-                guard window.isVisible, let editor = window.firstResponder as? NSTextView else { return false }
-                return editor.isEditable && !editor.string.isEmpty
-            })
-        {
+        let windows = NSApp?.windows ?? []
+        if Self.hasDraft(app) || windows.contains(where: { window in
+            guard window.isVisible, let editor = window.firstResponder as? NSTextView else { return false }
+            return editor.isEditable && (!editor.string.isEmpty || editor.hasMarkedText())
+        }) {
             return app.t("请先保存或发送正在编辑的内容。", "Save or send your unfinished edits first.")
         }
-        if app.showSettings || app.showLogin || app.showSearch || app.editSidebar || NSApp.modalWindow != nil
-            || NSApp.windows.contains(where: { $0.attachedSheet != nil || ($0.isVisible && $0.isSheet) })
+        if app.showSettings || app.showLogin || app.showSearch || app.editSidebar || NSApp?.modalWindow != nil
+            || windows.contains(where: { $0.attachedSheet != nil || ($0.isVisible && $0.isSheet) })
         {
             return app.t("请关闭设置和对话框，空闲后会自动安装。", "Close settings and dialogs. Installation will resume automatically.")
         }
-        if app.pending != nil || app.voice.active || app.voice.finishingInChat || app.voice.workCallbacks.hasPending
-            || app.loadedMemoryChat?.busy == true || WorkTabs.shared.busy
-            || DreamRuntime.shared.running != nil
-            || DreamingEngine.shared.job != nil || !BriefingStore.shared.running.isEmpty
-            || app.planner.composing || app.planner.jobs.contains(where: \.running)
-            || !SourceRefresh.shared.active.isEmpty || ConnectorHub.shared.refreshing
-            || ConnectorHub.shared.busyID != nil || DreamSync.shared.active || RecordingSync.shared.busy
-            || AdditionalRefresh.shared.active
-        {
-            return app.t("等待当前对话、任务和同步完成。", "Waiting for chats, tasks and sync to finish.")
+        if app.pending != nil || app.voice.active || app.voice.turnChatID != nil || app.voice.finishingInChat
+            || app.voice.workCallbacks.hasPending || app.loadedMemoryChat?.busy == true {
+            return app.t("等待当前对话或语音结束。", "Waiting for chats or voice calls to finish.")
+        }
+        if MobileGateway.shared.hasInFlightWork {
+            return app.t("等待手机端请求或语音结束。", "Waiting for mobile requests or voice calls to finish.")
+        }
+        // Include background tabs and Home collaborators, but not merely connected
+        // SSH hosts, dormant schedules, or recoverable dispatch receipts.
+        if WorkTabs.shared.participants.contains(where: \.blocksApplicationUpdate) {
+            return app.t("请等待 Work 任务结束，保存草稿并关闭运行中的终端。",
+                         "Wait for Work tasks, save drafts and close active terminals.")
+        }
+        if app.firstRunning || app.memoryReadOnly || app.assistantLibrary?.dreamWriting == true
+            || DreamRuntime.shared.busy || !BriefingStore.shared.running.isEmpty {
+            return app.t("等待记忆整理或复盘完成。", "Waiting for Dreaming or review to finish.")
+        }
+        if app.planner.hasInFlightWork || app.taskSyncPending || app.syncingTasks {
+            return app.t("等待待办同步或定时任务完成。", "Waiting for to-do sync or scheduled tasks to finish.")
+        }
+        let hub = ConnectorHub.shared
+        if !SourceRefresh.shared.active.isEmpty || hub.refreshing || hub.busyID != nil
+            || DreamSync.shared.active || RecordingSync.shared.busy || AdditionalRefresh.shared.active
+            || !OpenConnectorRefresh.shared.active.isEmpty || OpenConnectorDeepLink.shared.downloading
+            || OpenConnectorCatalogCache.shared.stagingID != nil {
+            return app.t("等待连接器下载或同步完成。", "Waiting for connector downloads or sync to finish.")
+        }
+        if hub.mediaBridge.busy != nil || VoiceSettings.shared.installing {
+            return app.t("等待媒体处理或语音资源安装完成。", "Waiting for media processing or voice downloads to finish.")
         }
         return nil
     }
@@ -290,15 +413,18 @@ import Foundation
     private func resume(_ app: OddotStore) throws {
         let args = CommandLine.arguments
         guard args.count == 3, let ticket = UUID(uuidString: args[2]),
-            Bundle.main.bundleURL.path == UpdateInstall.target.path,
+            UpdateLocation.running.path == UpdateInstall.target.path,
             !app.storageProblem, app.assistantLibrary?.error == false
         else { throw UpdateInstall.Failure.invalid }
         let build = try UpdateHandoff.restore(app, work: .shared, ticket: ticket)
         let actual = try ReleaseFeed.identity(UpdateInstall.target).build
         UserDefaults.standard.set(actual == build ? 0 : build, forKey: Self.blocked)
-        let marker = UpdateInstall.acknowledgement(under: UpdateInstall.applications, ticket: ticket, pid: getpid())
+        let fallback = ProcessInfo.processInfo.environment["ODDOT_PERSONAL_ROLLBACK"] == ticket.uuidString
+        let marker = UpdateInstall.acknowledgement(under: fallback ? UpdateLocation.personal : UpdateInstall.applications,
+                                                   ticket: ticket, pid: getpid())
         try UpdateInstall.writePrivate(Data(ticket.uuidString.utf8), to: marker)
         OddotStyleIconManager.apply(OddotStyle.stored, persistSystemIcon: true)
+        WorkTabs.shared.resumeAfterApplicationUpdate()
     }
 }
 
@@ -313,6 +439,7 @@ struct UpdateHandoff: Codable {
     let chosen: [UUID]
     let work: WorkSession.UpdateSnapshot
     var dreamDay: Date? = nil
+    var homeModelChoices: [UUID: ConversationConfiguration]? = nil
 
     static func url(_ home: URL, _ ticket: UUID) -> URL {
         home.appendingPathComponent("update-" + ticket.uuidString + ".json")
@@ -327,7 +454,7 @@ struct UpdateHandoff: Codable {
         let state = UpdateHandoff(
             ticket: ticket, build: build, section: app.section.rawValue,
             mode: app.mode.rawValue, chat: app.chatID, chosen: app.chosen, work: try work.updateSnapshot(),
-            dreamDay: app.dreamDay)
+            dreamDay: app.dreamDay, homeModelChoices: app.updateModelChoices)
         let bytes = try JSONEncoder().encode(state)
         guard bytes.count <= 128 * 1024 * 1024 else { throw UpdateInstall.Failure.busy }
         try FileManager.default.createDirectory(
@@ -348,6 +475,7 @@ struct UpdateHandoff: Codable {
         app.mode = mode
         app.dreamDay = state.dreamDay ?? app.dreamDay
         app.chatID = state.chat
+        app.updateModelChoices = state.homeModelChoices
         app.chosen = state.chosen
         return state.build
     }
@@ -357,31 +485,11 @@ struct UpdateHandoff: Codable {
 /// No caller-provided file path or command is accepted by the helper.
 struct UpdateInstall {
     enum Failure: Error { case invalid, busy, notReady, rollbackFailed }
-    // A second installation may have been renamed in Finder. The signed
-    // archive still contains Oddot.app, but only replace the running bundle.
     private static var installedName: String {
-        let bundle = Bundle.main.bundleURL
-        return bundle.pathExtension == "app" ? bundle.lastPathComponent : "Oddot.app"
+        let bundle = UpdateLocation.running
+        return bundle.pathExtension.lowercased() == "app" ? bundle.lastPathComponent : "Oddot.app"
     }
-    static var applications: URL {
-        if Bundle.main.bundleURL.path == "/Applications/" + installedName {
-            return URL(fileURLWithPath: "/Applications", isDirectory: true)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
-    }
-    static var writableLocation: Bool {
-        (try? validParent(applications)) == true && (try? ownedDirectory(target)) == true
-    }
-    static func validParent(_ base: URL) throws -> Bool {
-        guard FileManager.default.isWritableFile(atPath: base.path), base.resolvingSymlinksInPath().path == base.path
-        else { return false }
-        if base.path == "/Applications" {
-            var s = stat()
-            return lstat(base.path, &s) == 0 && s.st_uid == 0 && (s.st_mode & S_IFMT) == S_IFDIR
-                && (s.st_mode & 0o002) == 0
-        }
-        return try ownedDirectory(base)
-    }
+    static var applications: URL { UpdateLocation.running.deletingLastPathComponent() }
     static var target: URL { applications.appendingPathComponent(installedName) }
     static func executable(_ app: URL) -> URL { app.appendingPathComponent("Contents/MacOS/Oddot") }
     let ticket: UUID
@@ -389,7 +497,9 @@ struct UpdateInstall {
     let build: Int
     var applications = Self.applications
     var cache = ReleaseFeed.cache
-    var current: URL { applications.appendingPathComponent(Self.installedName) }
+    var relocating = false
+    var current: URL { applications.appendingPathComponent(relocating ? UpdateLocation.personalName : Self.installedName) }
+    var source: URL { relocating ? UpdateLocation.running : current }
     var folder: URL { cache.appendingPathComponent(cacheID.uuidString) }
     var archive: URL { folder.appendingPathComponent(ReleaseFeed.archiveName(build)) }
     var stage: URL { Self.staging(under: applications, ticket: ticket) }
@@ -420,19 +530,12 @@ struct UpdateInstall {
     }
 
     private static func ownedDirectory(_ url: URL) throws -> Bool {
-        guard url.resolvingSymlinksInPath().path == url.path else { return false }
-        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
-        return attrs[.type] as? FileAttributeType == .typeDirectory
-            && (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid()
+        var st = stat()
+        return url.isFileURL && url.resolvingSymlinksInPath().path == url.path &&
+            lstat(url.path, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR && st.st_uid == getuid()
     }
 
-    func discardCache() {
-        // Do not recursively remove a caller-controlled directory.
-        guard (try? Self.ownedDirectory(folder)) == true else { return }
-        unlink(archive.path)
-        unlink(folder.appendingPathComponent("manifest.json").path)
-        rmdir(folder.path)
-    }
+    func discardCache() { ReleaseFeed.discardDownload(archive) }
 
     private static func tool(_ executable: String, _ arguments: [String]) throws {
         let process = Process()
@@ -443,13 +546,20 @@ struct UpdateInstall {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
-        process.waitUntilExit()
+        let deadline = ContinuousClock.now + .seconds(60)
+        while process.isRunning {
+            guard ContinuousClock.now < deadline else {
+                process.terminate()
+                throw UpdateLocation.Issue.installer
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         guard process.terminationStatus == 0 else { throw Failure.invalid }
     }
 
     /// Accept only the single-app ZIP dialect produced by the release publisher.
     /// Inspect central and local paths before ditto can create any filesystem entries.
-    static func inspectZip(_ bytes: Data) throws {
+    @discardableResult static func inspectZip(_ bytes: Data) throws -> Int {
         func integer(_ pos: Int, _ length: Int = 2) throws -> Int {
             guard pos >= 0, pos + length <= bytes.count else { throw Failure.invalid }
             var number = 0
@@ -498,15 +608,20 @@ struct UpdateInstall {
             offset = try nameStart + length + integer(offset + 30) + integer(offset + 32)
         }
         guard offset == end, seen.contains("oddot.app/contents/macos/oddot") else { throw Failure.invalid }
+        return total
     }
 
     /// Re-check the sealed code and hash the binary and resource seal on both sides
     /// of the handoff. A differently re-signed bundle cannot replace the staged one.
-    private static func strictSeal(_ app: URL) throws -> SHA256.Digest {
-        guard try ownedDirectory(app), FileManager.default.isExecutableFile(atPath: executable(app).path) else {
+    private static func strictSeal(_ app: URL, requireOwner: Bool = true) throws -> SHA256.Digest {
+        guard try (!requireOwner || ownedDirectory(app)), FileManager.default.isExecutableFile(atPath: executable(app).path) else {
             throw Failure.invalid
         }
         try tool("/usr/bin/codesign", ["--verify", "--strict", "--deep", app.path])
+        return try hashResources(app)
+    }
+
+    private static func hashResources(_ app: URL) throws -> SHA256.Digest {
         var hash = SHA256()
         for file in ["Contents/MacOS/Oddot", "Contents/_CodeSignature/CodeResources", "Contents/Info.plist"] {
             try ReleaseFeed.stream(app.appendingPathComponent(file), limit: ReleaseFeed.maxBytes) {
@@ -516,69 +631,191 @@ struct UpdateInstall {
         return hash.finalize()
     }
 
+    /// Verify the exact signed content. Never remove a Finder icon from the live
+    /// app, even temporarily. Only the installed copy may have a valid ICNS fork.
     static func seal(_ app: URL) throws -> SHA256.Digest {
         guard try ownedDirectory(app) else { throw Failure.invalid }
-        return try OddotStyleIconManager.withCustomIconStripped(at: app) { try strictSeal(app) }
+        return try installedSeal(app)
+    }
+
+    private static func installedSeal(_ app: URL) throws -> SHA256.Digest {
+        let fm = FileManager.default
+        let names = try fm.contentsOfDirectory(atPath: app.path)
+        guard names.contains("Icon\r") else { return try strictSeal(app, requireOwner: false) }
+        guard Set(names) == ["Contents", "Icon\r"],
+              OddotStyleIconManager.customIconData(at: app) != nil,
+              try UpdateLocation.Identity(app.appendingPathComponent("Contents"), owner: false).inode != 0
+        else { throw UpdateLocation.Issue.identity }
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        guard mkdir(root.path, 0o700) == 0 else { throw UpdateLocation.Issue.space }
+        defer { try? fm.removeItem(at: root) }
+        let copy = root.appendingPathComponent("Oddot.app")
+        guard mkdir(copy.path, 0o700) == 0 else { throw UpdateLocation.Issue.space }
+        try fm.copyItem(at: app.appendingPathComponent("Contents"), to: copy.appendingPathComponent("Contents"))
+        let digest = try strictSeal(copy)
+        // The on-disk bundle must match the snapshot we just verified.
+        guard try hashResources(app) == digest else { throw UpdateLocation.Issue.changed }
+        return digest
     }
 
     struct Seals {
         let old: SHA256.Digest
         let new: SHA256.Digest
+        let parent, original, staging, replacement: UpdateLocation.Identity
+        let userIcon: Data?
+    }
+
+    private static func preserveQuarantine(from source: URL, to target: URL) throws {
+        let name = "com.apple.quarantine"
+        let size = getxattr(source.path, name, nil, 0, 0, XATTR_NOFOLLOW)
+        if size < 0 && errno == ENOATTR { return }
+        guard (1...65536).contains(size) else { throw UpdateLocation.Issue.permissions }
+        var bytes = Data(count: size)
+        let count = bytes.withUnsafeMutableBytes { getxattr(source.path, name, $0.baseAddress, size, 0, XATTR_NOFOLLOW) }
+        let written = count == size && bytes.withUnsafeBytes {
+            setxattr(target.path, name, $0.baseAddress, size, 0, XATTR_NOFOLLOW) == 0
+        }
+        guard written else { throw UpdateLocation.Issue.permissions }
     }
 
     func prepare(expectedHash: String) throws -> Seals {
-        guard try Self.validParent(applications), try Self.ownedDirectory(folder),
-            try Self.ownedDirectory(current)
-        else { throw Failure.invalid }
-        let old = try Self.seal(current)
-        let identity = try ReleaseFeed.identity(current)
-        let manifest = try ReleaseFeed.read(
-            folder.appendingPathComponent("manifest.json"), limit: ReleaseFeed.maxManifest)
-        guard let offer = try ReleaseFeed.verify(manifest: manifest, installedApp: current),
-            offer.build == build, offer.sha256 == expectedHash
-        else { throw Failure.invalid }
-        try ReleaseFeed.verifyArchive(archive, offer: offer)
-        guard mkdir(stage.path, 0o700) == 0 else { throw Failure.invalid }
+        let fm = FileManager.default
+        typealias Issue = UpdateLocation.Issue
+        if relocating {
+            guard applications.path == UpdateLocation.personal.path,
+                  source.path != current.path else { throw Issue.unsafe }
+            _ = try UpdateLocation.destination(in: applications, create: false)
+        } else {
+            try UpdateLocation.check(current)
+        }
+        let parent = try UpdateLocation.Identity(applications, owner: false)
+        let original = try UpdateLocation.Identity(source, owner: !relocating)
+        guard let old = try? Self.installedSeal(source),
+              let identity = try? ReleaseFeed.identity(source) else { throw Issue.identity }
+        let custom = OddotStyleIconManager.hasManagedCustomIcon(at: source)
+            ? nil : OddotStyleIconManager.customIconData(at: source)
+        let offer: ReleaseOffer?
+        if relocating && expectedHash == "copy" && build == identity.build {
+            offer = nil
+        } else {
+            guard try Self.ownedDirectory(folder) else { throw Issue.package }
+            let manifest = try ReleaseFeed.read(folder.appendingPathComponent("manifest.json"), limit: ReleaseFeed.maxManifest)
+            guard let verified = try ReleaseFeed.verify(manifest: manifest, installedApp: source),
+                  verified.build == build, verified.sha256 == expectedHash else { throw Issue.package }
+            try ReleaseFeed.verifyArchive(archive, offer: verified)
+            offer = verified
+        }
+        try UpdateLocation.checkSpace(applications, Int64(offer?.bytes ?? 0) + 64 * 1024 * 1024)
+        guard mkdir(stage.path, 0o700) == 0 else { throw Issue.permissions }
+        let staging = try UpdateLocation.Identity(stage, privateOnly: true)
         do {
-            let zip = stage.appendingPathComponent("release.zip")
-            try FileManager.default.copyItem(at: archive, to: zip)
-            try ReleaseFeed.verifyArchive(zip, offer: offer)
-            try Self.inspectZip(Data(contentsOf: zip, options: .mappedIfSafe))
-            try Self.tool("/usr/bin/ditto", ["-x", "-k", "--norsrc", "--noextattr", "--noacl", zip.path, stage.path])
-            try FileManager.default.removeItem(at: zip)
-            guard try FileManager.default.contentsOfDirectory(atPath: stage.path) == ["Oddot.app"] else {
-                throw Failure.invalid
+            if let offer {
+                let zip = stage.appendingPathComponent("release.zip")
+                try fm.copyItem(at: archive, to: zip)
+                try ReleaseFeed.verifyArchive(zip, offer: offer)
+                let expanded = try Self.inspectZip(Data(contentsOf: zip, options: .mappedIfSafe))
+                try UpdateLocation.checkSpace(applications, Int64(expanded) + 32 * 1024 * 1024)
+                try Self.tool("/usr/bin/ditto", ["-x", "-k", "--norsrc", "--noextattr", "--noacl", zip.path, stage.path])
+                try fm.removeItem(at: zip)
+            } else {
+                // A user-requested, offline move out of a disk image. Do not
+                // delete the original, strip quarantine, or copy other siblings.
+                guard mkdir(candidate.path, 0o700) == 0 else { throw Issue.permissions }
+                try fm.copyItem(at: source.appendingPathComponent("Contents"), to: candidate.appendingPathComponent("Contents"))
+                try Self.preserveQuarantine(from: source, to: candidate)
             }
-            let new = try Self.strictSeal(candidate)
-            let result = try ReleaseFeed.identity(candidate)
-            guard result.build == build, result.version == offer.version, result.key == identity.key else {
-                throw Failure.invalid
-            }
-            _ = try ReleaseFeed.checkContinuity(current:current,candidate:candidate)
-            return Seals(old: old, new: new)
+            guard try fm.contentsOfDirectory(atPath: stage.path) == ["Oddot.app"] else { throw Issue.package }
+            guard let new = try? Self.strictSeal(candidate),
+                  let result = try? ReleaseFeed.identity(candidate),
+                  result.build == build, result.version == (offer?.version ?? identity.version), result.key == identity.key,
+                  offer != nil || old == new else { throw Issue.identity }
+            _ = try ReleaseFeed.checkContinuity(current: source, candidate: candidate)
+            return try Seals(old: old, new: new, parent: parent, original: original, staging: staging,
+                             replacement: UpdateLocation.Identity(candidate), userIcon: custom)
         } catch {
-            try? FileManager.default.removeItem(at: stage)
+            discardStage(staging)
             throw error
         }
     }
 
-    /// Atomically exchange two directories on the user's Applications volume.
-    /// Until the new app signals readiness, candidate contains the working version.
+    @discardableResult func discardStage(_ id: UpdateLocation.Identity) -> Bool {
+        guard (try? UpdateLocation.Identity(stage, privateOnly: true)) == id,
+              stage.resolvingSymlinksInPath().path == stage.path,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: stage.path),
+              names.allSatisfy({ $0 == "release.zip" || $0 == "Oddot.app" || Self.isAcknowledgement($0, at: stage, ticket: ticket) })
+        else { return false }
+        do { try FileManager.default.removeItem(at: stage); return true }
+        catch { return false }
+    }
+
+    static func isAcknowledgement(_ name: String, at stage: URL, ticket: UUID) -> Bool {
+        name.hasPrefix("ready-") && Int32(name.dropFirst(6)) != nil &&
+            (try? ReleaseFeed.read(stage.appendingPathComponent(name), limit: 64)) == Data(ticket.uuidString.utf8)
+    }
+
+    /// Pin both directories across verification and exchange. No absolute
+    /// destination from an untrusted client, no fallback to delete-then-copy.
     func swap(_ expected: Seals, rollingBack: Bool = false) throws {
-        // On rollback the previously installed bundle lives at candidate.
-        // Never strip anything from a newly downloaded candidate.
-        guard try Self.seal(current) == expected.old,
-            try (rollingBack ? Self.seal(candidate) : Self.strictSeal(candidate)) == expected.new,
-            renamex_np(current.path, candidate.path, UInt32(RENAME_SWAP)) == 0
-        else { throw Failure.invalid }
+        try UpdateLocation.checkParent(applications)
+        let parent = try expected.parent.openDirectory(applications)
+        defer { close(parent) }
+        let staging = try expected.staging.openDirectory(stage)
+        defer { close(staging) }
+        let before = rollingBack ? expected.replacement : expected.original
+        let after = rollingBack ? expected.original : expected.replacement
+        let name = current.lastPathComponent
+        func anchored() -> Bool {
+            let existing = relocating && !rollingBack
+                ? (try? UpdateLocation.Identity(source, owner: false)) == expected.original
+                : before.matches(at: parent, name: name)
+            return existing && expected.staging.matches(at: parent, name: stage.lastPathComponent) &&
+                after.matches(at: staging, name: "Oddot.app")
+        }
+        guard anchored(),
+              try Self.installedSeal(rollingBack ? current : source) == (rollingBack ? expected.new : expected.old),
+              try (rollingBack ? Self.seal(candidate) : Self.strictSeal(candidate)) == (rollingBack ? expected.old : expected.new),
+              try UpdateLocation.Identity(applications, owner: false) == expected.parent, anchored()
+        else { throw UpdateLocation.Issue.changed }
+        if !rollingBack {
+            let custom = OddotStyleIconManager.hasManagedCustomIcon(at: source)
+                ? nil : OddotStyleIconManager.customIconData(at: source)
+            guard custom == expected.userIcon else { throw UpdateLocation.Issue.changed }
+            // Only write the new icon inside our verified private stage. If
+            // Finder cannot represent it, the running copy is still intact.
+            if let icon = expected.userIcon {
+                try OddotStyleIconManager.restoreCustomIcon(icon, at: candidate)
+                guard try Self.seal(candidate) == expected.new, anchored(),
+                      try UpdateLocation.Identity(applications, owner: false) == expected.parent else {
+                    throw UpdateLocation.Issue.changed
+                }
+            }
+        }
+        let flags = UInt32(relocating ? RENAME_EXCL : RENAME_SWAP)
+        guard renameatx_np(staging, "Oddot.app", parent, name, flags) == 0 else {
+            if errno == EEXIST { throw UpdateLocation.Issue.alreadyInstalled }
+            throw UpdateLocation.Issue.permissions
+        }
     }
 
     func replace(_ expected: Seals, launch: () throws -> Bool) throws -> Bool {
         try swap(expected)
         do {
             if try launch() { return true }
-        } catch Failure.notReady { throw Failure.notReady } catch { /* Launch failed before a child could run. */  }
-        do { try swap(Seals(old: expected.new, new: expected.old), rollingBack: true) } catch { throw Failure.rollbackFailed }
+        } catch Failure.notReady { throw Failure.notReady } catch { /* No successor was launched. */ }
+        do {
+            if relocating {
+                let base = try expected.parent.openDirectory(applications)
+                defer { close(base) }
+                let temp = try expected.staging.openDirectory(stage)
+                defer { close(temp) }
+                guard expected.replacement.matches(at: base, name: current.lastPathComponent),
+                      try Self.installedSeal(current) == expected.new,
+                      renameatx_np(base, current.lastPathComponent, temp, "Oddot.app", UInt32(RENAME_EXCL)) == 0
+                else { throw Failure.rollbackFailed }
+            } else {
+                try swap(expected, rollingBack: true)
+            }
+        } catch { throw Failure.rollbackFailed }
         return false
     }
 
@@ -590,13 +827,16 @@ struct UpdateInstall {
         var app: NSRunningApplication?
     }
 
-    func launch() throws -> Bool {
+    func launch(original: Bool = false) throws -> Bool {
+        let current = original ? source : self.current
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.addsToRecentItems = false
         configuration.allowsRunningApplicationSubstitution = false
         configuration.arguments = ["--oddot-update-resume", ticket.uuidString]
-        configuration.environment = ["ODDOT_WORKSPACE_TICKET": ticket.uuidString]
+        var environment = ["ODDOT_WORKSPACE_TICKET": ticket.uuidString]
+        if original && relocating { environment["ODDOT_PERSONAL_ROLLBACK"] = ticket.uuidString }
+        configuration.environment = environment
         let result = WorkspaceResult()
         NSWorkspace.shared.openApplication(at: current, configuration: configuration) { app, _ in
             result.app = app
@@ -638,7 +878,7 @@ struct UpdateInstall {
         let parent = getppid()
         let install = Self(ticket: ticket, cacheID: UUID(), build: 0)
         let snapshot = UpdateHandoff.url(OddotEdition.appSupportURL.appendingPathComponent("desktop"), ticket)
-        guard Bundle.main.bundleURL.path == target.path,
+        guard UpdateLocation.running.path == target.path,
               (try? ownedDirectory(install.stage)) == true,
               FileManager.default.fileExists(atPath: snapshot.path)
         else { exit(64) }
@@ -659,8 +899,9 @@ struct UpdateInstall {
         }
     }
 
-    static func withInstallationLock<T>(for target: URL, in cache: URL, _ perform: () throws -> T) throws -> T {
-        guard try ownedDirectory(cache), try ownedDirectory(target) else { throw Failure.invalid }
+    static func withInstallationLock<T>(for target: URL, in cache: URL, creating: Bool = false,
+                                        _ perform: () throws -> T) throws -> T {
+        guard try ownedDirectory(cache), try (creating || ownedDirectory(target)) else { throw Failure.invalid }
         let path = target.standardizedFileURL.resolvingSymlinksInPath().path
         let key = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
         // Leave the lock file in place so waiters always lock the same inode.
@@ -679,19 +920,35 @@ struct UpdateInstall {
         return try perform()
     }
 
+    static func issue(for error: Error) -> UpdateLocation.Issue {
+        switch error {
+        case let issue as UpdateLocation.Issue: return issue
+        case Failure.busy: return .occupied
+        case Failure.notReady, Failure.rollbackFailed: return .incomplete
+        case ReleaseFeed.Failure.badSignature, ReleaseFeed.Failure.invalidApp: return .identity
+        case CocoaError.fileWriteOutOfSpace: return .space
+        case CocoaError.fileWriteNoPermission, CocoaError.fileReadNoPermission: return .permissions
+        default: return .package
+        }
+    }
+
     func run(parent: pid_t, expectedHash: String) throws {
-        try Self.withInstallationLock(for: current, in: cache) {
+        let lease = relocating && expectedHash == "copy" ? nil : try ReleaseFeed.leaseCache(folder)
+        defer { try? lease?.close(); if lease != nil { discardCache() } }
+        try Self.withInstallationLock(for: current, in: cache, creating: relocating) {
+            if relocating { try recoverPersonalStage() }
             try install(parent: parent, expectedHash: expectedHash)
         }
     }
 
     private func install(parent: pid_t, expectedHash: String) throws {
+        guard !UpdateLocation.occupied(current, excluding: [parent, getpid()]) else { throw UpdateLocation.Issue.occupied }
         let sealed = try prepare(expectedHash: expectedHash)
         var preserve = false
         defer {
-            if !preserve { try? FileManager.default.removeItem(at: stage) }
-            discardCache()
+            if !preserve, discardStage(sealed.staging) { clearRecovery() }
         }
+        try recordRecovery(sealed)
         try FileHandle.standardOutput.write(contentsOf: Data([1]))
         guard readLine() == ticket.uuidString else { throw Failure.invalid }
         let deadline = ContinuousClock.now + .seconds(45)
@@ -703,8 +960,12 @@ struct UpdateInstall {
             OddotEdition.appSupportURL.appendingPathComponent("desktop"), ticket)
         guard FileManager.default.fileExists(atPath: resume.path) else { throw Failure.invalid }
         do {
+            guard !UpdateLocation.occupied(current, excluding: [getpid(), parent]) else {
+                preserve = true
+                throw Failure.notReady
+            }
             let installed = try replace(sealed) { try launch() }
-            if !installed { guard try launch() else { throw Failure.notReady } }
+            if !installed { guard try launch(original: relocating) else { throw Failure.notReady } }
             try? FileManager.default.removeItem(at: resume)
         } catch Failure.notReady {
             // A launched process may still be alive. Retain the other bundle
@@ -713,11 +974,117 @@ struct UpdateInstall {
             throw Failure.notReady
         } catch {
             preserve = true
-            if (try? Self.seal(current)) == sealed.old, (try? launch()) == true {
+            if (try? Self.installedSeal(source)) == sealed.old, (try? launch(original: relocating)) == true {
                 try? FileManager.default.removeItem(at: resume)
                 preserve = false
             }
             throw error
+        }
+    }
+}
+
+extension UpdateInstall {
+    // No file paths come from the journal. Reconstruct a single private sibling
+    // and match both exchanged inodes before disposing of any recovery copy.
+    private struct Record: Codable {
+        let ticket: UUID
+        let folder, original, replacement, parent: UpdateLocation.Identity
+        let product: String
+        let relocating: Bool
+        let old, new: Data
+    }
+    private static func recoveryFile(_ target: URL, _ cache: URL) -> URL {
+        let key = SHA256.hash(data: Data(target.standardizedFileURL.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return cache.appendingPathComponent("handoff-" + key + ".json")
+    }
+
+    // The destination does not exist if a helper was interrupted before
+    // RENAME_EXCL. Only its original source can reclaim that abandoned stage.
+    func recoverPersonalStage() throws {
+        let file = Self.recoveryFile(current, cache)
+        guard relocating, FileManager.default.fileExists(atPath: file.path) else { return }
+        _ = try UpdateLocation.destination(in: applications, create: false)
+        guard let data = try? ReleaseFeed.read(file, limit: 4096),
+              let saved = try? JSONDecoder().decode(Record.self, from: data),
+              saved.product == ReleaseFeed.bundleID, saved.relocating,
+              try UpdateLocation.Identity(applications, owner: false) == saved.parent,
+              try UpdateLocation.Identity(source, owner: false) == saved.original,
+              try Data(Self.installedSeal(source)) == saved.old else { throw UpdateLocation.Issue.incomplete }
+        let stage = Self.staging(under: applications, ticket: saved.ticket)
+        let candidate = stage.appendingPathComponent("Oddot.app")
+        var st = stat()
+        if lstat(stage.path, &st) == 0 {
+            guard try UpdateLocation.Identity(stage, privateOnly: true) == saved.folder,
+                  try UpdateLocation.Identity(candidate) == saved.replacement,
+                  try Data(Self.seal(candidate)) == saved.new,
+                  !UpdateLocation.occupied(candidate, excluding: [getpid()]),
+                  try FileManager.default.contentsOfDirectory(atPath: stage.path).allSatisfy({ name in
+                      name == "Oddot.app" || Self.isAcknowledgement(name, at: stage, ticket: saved.ticket)
+                  }) else { throw UpdateLocation.Issue.incomplete }
+            try FileManager.default.removeItem(at: stage)
+        } else if errno != ENOENT { throw UpdateLocation.Issue.incomplete }
+        Self.clearSnapshot(home: OddotEdition.appSupportURL.appendingPathComponent("desktop"), ticket: saved.ticket)
+        guard unlink(file.path) == 0 else { throw UpdateLocation.Issue.incomplete }
+    }
+
+    func recordRecovery(_ sealed: Seals) throws {
+        let url = Self.recoveryFile(current, cache)
+        let record = Record(ticket: ticket, folder: sealed.staging, original: sealed.original,
+                            replacement: sealed.replacement, parent: sealed.parent, product: ReleaseFeed.bundleID,
+                            relocating: relocating, old: Data(sealed.old), new: Data(sealed.new))
+        do { try Self.writePrivate(JSONEncoder().encode(record), to: url) }
+        catch { throw UpdateLocation.Issue.incomplete }
+    }
+
+    private static func clearSnapshot(home: URL, ticket: UUID) {
+        let snapshot = UpdateHandoff.url(home, ticket)
+        if let data = try? ReleaseFeed.read(snapshot, limit: 128 * 1024 * 1024),
+           let saved = try? JSONDecoder().decode(UpdateHandoff.self, from: data), saved.ticket == ticket {
+            unlink(snapshot.path)
+        }
+    }
+
+    func clearRecovery() {
+        let url = Self.recoveryFile(current, cache)
+        guard let data = try? ReleaseFeed.read(url, limit: 4096),
+              let record = try? JSONDecoder().decode(Record.self, from: data), record.ticket == ticket else { return }
+        unlink(url.path)
+    }
+
+    /// Called only after a normal desktop startup with successfully opened stores.
+    /// A live helper owns the lock. An unconfirmed launch never triggers a second launch.
+    static func recover(target: URL, cache: URL, home: URL) throws {
+        let file = recoveryFile(target, cache)
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        try withInstallationLock(for: target, in: cache) {
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            try UpdateLocation.check(target)
+            let record = try JSONDecoder().decode(Record.self, from: ReleaseFeed.read(file, limit: 4096))
+            let base = target.deletingLastPathComponent()
+            let stage = staging(under: base, ticket: record.ticket)
+            let backup = stage.appendingPathComponent("Oddot.app")
+            guard record.product == ReleaseFeed.bundleID, try UpdateLocation.Identity(base, owner: false) == record.parent,
+                  !UpdateLocation.occupied(target, excluding: [getpid()]) else { throw UpdateLocation.Issue.incomplete }
+            let id = try UpdateLocation.Identity(target)
+            let replaced = id == record.replacement
+            guard replaced || id == record.original, try Data(seal(target)) == (replaced ? record.new : record.old)
+            else { throw UpdateLocation.Issue.incomplete }
+            var st = stat()
+            if lstat(stage.path, &st) == 0 {
+                guard try UpdateLocation.Identity(stage, privateOnly: true) == record.folder,
+                      !UpdateLocation.occupied(backup, excluding: [getpid()]) else { throw UpdateLocation.Issue.incomplete }
+                let files = try FileManager.default.contentsOfDirectory(atPath: stage.path)
+                guard files.allSatisfy({ name in
+                    name == "Oddot.app" || Self.isAcknowledgement(name, at: stage, ticket: record.ticket)
+                }) else { throw UpdateLocation.Issue.incomplete }
+                if !record.relocating || !replaced {
+                    guard try UpdateLocation.Identity(backup) == (replaced ? record.original : record.replacement),
+                          try Data(seal(backup)) == (replaced ? record.old : record.new) else { throw UpdateLocation.Issue.incomplete }
+                } else if files.contains("Oddot.app") { throw UpdateLocation.Issue.incomplete }
+                try FileManager.default.removeItem(at: stage)
+            } else if errno != ENOENT { throw UpdateLocation.Issue.incomplete }
+            clearSnapshot(home: home, ticket: record.ticket)
+            unlink(file.path)
         }
     }
 }

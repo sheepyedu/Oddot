@@ -363,6 +363,23 @@ final class WorkRPC: @unchecked Sendable {
     private var isRemote = false
     private var outbound = [Obj]()
     private var replaying = false
+    // Live handoff is limited to the first, unsteered remote Codex turn.
+    // Never infer an ACK from an empty outbox: a send may still be suspended.
+    private var updateTurnAck: String?
+    private var updateInteractive = false
+    private var resumedAfterUpdate = false
+    var confirmedUpdateTurn: (thread: String, turn: String)? {
+        lock.withLock {
+            guard isRemote, !replaying, !closed, ready, !detachedFromClient, agent == .codex,
+                  !teamEnabled, host == nil, !updateInteractive, goalScope == nil,
+                  let turn = updateTurnAck, !turn.isEmpty, turn == rootTurn,
+                  !journal.root.isEmpty, journal.root != "main", journal.children.isEmpty,
+                  questions.isEmpty, asyncQuestions.isEmpty, seenQuestions.isEmpty, !waitingForAnswers,
+                  actions.isEmpty, steering.isEmpty, !filteringGuidance, guidedText.isEmpty, outbound.isEmpty
+            else { return nil }
+            return (journal.root, turn)
+        }
+    }
     var remoteFinished: Bool { lock.withLock { closed } }
     func nextPacket() -> Obj? { lock.withLock { outbound.isEmpty ? nil : outbound.removeFirst() } }
     func remoteOpen(replay:Bool, continuation:String? = nil, previousModel: String? = nil) {
@@ -392,13 +409,23 @@ final class WorkRPC: @unchecked Sendable {
             }
         }
     }
-    func finishReplay() { lock.withLock { replaying = false } }
+    func finishReplay(afterUpdate: Bool = false) {
+        lock.withLock {
+            replaying = false
+            resumedAfterUpdate = afterUpdate
+        }
+    }
     private func write(_ obj: Obj) {
         guard !closed else { return }
         var packet = obj
         if agent.usesACP { packet["jsonrpc"] = "2.0" }
         if isRemote {
-            if !replaying { outbound.append(packet) }
+            if !replaying {
+                if agent == .codex, !["initialize", "initialized", "thread/start", "turn/start"].contains(packet["method"] as? String ?? "") {
+                    updateInteractive = true
+                }
+                outbound.append(packet)
+            }
             return
         }
         guard let writer else { return }
@@ -619,6 +646,8 @@ final class WorkRPC: @unchecked Sendable {
     }
 
     private func codexResponse(_ id: Int, _ result: Obj) {
+        // A duplicate bootstrap response must never start a second turn.
+        if resumedAfterUpdate && (id == 1 || id == 3 || id == 4) { return }
         switch id {
         case 1:
             write(["method": "initialized", "params": Obj()])
@@ -765,6 +794,7 @@ final class WorkRPC: @unchecked Sendable {
             goalControlPending=false
             applyGoal(result["goal"] as? Obj,cleared:id==14 && result["cleared"] is Bool)
         case 4:
+            if isRemote { updateTurnAck = (result["turn"] as? Obj)?["id"] as? String }
             if rootTurn==nil {rootTurn=(result["turn"] as? Obj)?["id"] as? String}
         case let id where id == resumeSequence:
             if rootTurn == nil { rootTurn = (result["turn"] as? Obj)?["id"] as? String }
@@ -995,6 +1025,7 @@ final class WorkRPC: @unchecked Sendable {
         }
     }
     private func serverRequest(_ id: Any, _ method: String, _ p: Obj) {
+        if isRemote { updateInteractive = true }
         if method == "item/tool/requestUserInput" {
             ask(id,p)
             return

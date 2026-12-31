@@ -65,7 +65,7 @@ enum ReleaseFeed {
     enum ResponseIssue: Error { case http(Int), unexpectedResponse }
     enum Failure: String, Error, Sendable {
         case invalidSource, invalidManifest, badSignature, invalidApp, invalidFile, sizeLimit, digestMismatch,
-            transport
+            transport, archiveNotReady
     }
 
     struct Record: Codable, Sendable {
@@ -91,6 +91,7 @@ enum ReleaseFeed {
     }
 
     static func check() async throws -> ReleaseOffer? {
+        pruneCache(cache)
         let url = try endpoint(UserDefaults.standard.string(forKey: preference))
         return try await check(at: url, installedApp: Bundle.main.bundleURL)
     }
@@ -128,20 +129,71 @@ enum ReleaseFeed {
                 try await Fetcher.request(source, limit: maxManifest)
             }
         }
-        var result = try verify(manifest: data, installedApp: installedApp)
-        result?.source = source
+        guard var result = try verify(manifest: data, installedApp: installedApp) else { return nil }
+        // Never probe any archive until its name, size, edition and newer build
+        // have been authenticated. This is availability, not a substitute for
+        // revalidating the signed manifest and the downloaded ZIP.
+        let zip = source.deletingLastPathComponent().appendingPathComponent(archiveName(result.build))
+        if source.isFileURL {
+            var info = stat()
+            guard zip.resolvingSymlinksInPath().path == zip.path, lstat(zip.path, &info) == 0,
+                info.st_mode & S_IFMT == S_IFREG, info.st_size == result.bytes
+            else { throw Failure.archiveNotReady }
+        } else {
+            _ = try await fetchManifest {
+                try await Fetcher.request(zip, limit: result.bytes, probe: true)
+            }
+        }
+        result.source = source
         return result
     }
 
-    // One retry on the same route for a brief startup network interruption.
-    // A rejected response, TLS issue, invalid signature or partial download never qualifies.
+    static func validateProbe(_ response: HTTPURLResponse, url: URL, bytes: Int) throws {
+        guard response.url == url else { throw ResponseIssue.unexpectedResponse }
+        let official = mayRetryDirect(url, enabled: true)
+        // Compatibility with private feeds serving only GET or using chunked
+        // transfers. The official origin supports HEAD and must give exact size.
+        if !official && [405, 501].contains(response.statusCode) { return }
+        if [404, 410, 425].contains(response.statusCode) { throw Failure.archiveNotReady }
+        guard response.statusCode == 200 else { throw ResponseIssue.http(response.statusCode) }
+        guard (response.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() == "identity",
+            response.value(forHTTPHeaderField: "Content-Range") == nil
+        else { throw ResponseIssue.unexpectedResponse }
+        if official, let type = response.mimeType?.lowercased(),
+           !["application/zip", "application/octet-stream", "application/x-zip-compressed"].contains(type) {
+            throw ResponseIssue.unexpectedResponse
+        }
+        let length = response.value(forHTTPHeaderField: "Content-Length")
+        if !official && length == nil { return }
+        guard length == String(bytes) else { throw Failure.archiveNotReady }
+    }
+
+    private static func transient(_ error: URLError) -> Bool {
+        [.networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
+            .dnsLookupFailed].contains(error.code)
+    }
+
+    // A rejected response, TLS issue, invalid signature or partial manifest never qualifies.
     static func fetchManifest(_ request: () async throws -> Data) async throws -> Data {
         do { return try await request() }
-        catch let error as URLError where [.networkConnectionLost, .notConnectedToInternet,
-            .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(error.code) {
+        catch let error as URLError where transient(error) {
             try await Task.sleep(for:.milliseconds(1500))
             try Task.checkCancellation()
             return try await request()
+        }
+    }
+
+    // Retry an interrupted ZIP once from byte zero on the configured network.
+    // Never append an untrusted partial response or grant a second direct retry.
+    static func fetchArchive(to output: FileHandle, request: (Bool) async throws -> Void) async throws {
+        do { try await request(true) }
+        catch let error as URLError where transient(error) || error.code == .timedOut {
+            if error.code == .timedOut, try output.offset() == 0 { throw error }
+            try await Task.sleep(for: .milliseconds(1500))
+            try Task.checkCancellation()
+            try output.truncate(atOffset: 0)
+            try output.seek(toOffset: 0)
+            try await request(false)
         }
     }
 
@@ -218,11 +270,24 @@ enum ReleaseFeed {
         return ReleaseOffer(record, manifest: data)
     }
 
+    // An AppTranslocation path may start with /private/var. Foundation
+    // normalizes it to /var, which is itself a link. Accept either spelling
+    // of the canonical path, and open only the physical path without links.
+    private static func openCanonical(_ url: URL, directory: Bool = false) throws -> Int32 {
+        guard url.isFileURL, let resolved = realpath(url.path, nil) else { throw Failure.invalidFile }
+        defer { free(resolved) }
+        let physical = String(cString: resolved)
+        guard physical == url.path || URL(fileURLWithPath: physical).resolvingSymlinksInPath().path == url.path
+        else { throw Failure.invalidFile }
+        let flags = O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK
+        let fd = open(resolved, directory ? flags | O_DIRECTORY : flags)
+        guard fd >= 0 else { throw Failure.invalidFile }
+        return fd
+    }
+
     /// Stream through a bounded descriptor, refusing links and changes to length.
     static func stream(_ url: URL, limit: Int, consume: (Data) throws -> Void) throws {
-        guard url.isFileURL, url.resolvingSymlinksInPath().path == url.path else { throw Failure.invalidFile }
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        guard fd >= 0 else { throw Failure.invalidFile }
+        let fd = try openCanonical(url)
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
@@ -260,6 +325,73 @@ enum ReleaseFeed {
         guard result.sha256 == offer.sha256 else { throw Failure.digestMismatch }
     }
 
+    // A separate marker distinguishes our disposable ZIP folders from lock
+    // files, recovery state and legacy downloads that cannot hold a lease.
+    private static let cacheMarker = ".oddot-download-v1"
+
+    static func leaseCache(_ folder: URL, exclusive: Bool = false) throws -> FileHandle {
+        guard UUID(uuidString: folder.lastPathComponent)?.uuidString == folder.lastPathComponent
+        else { throw Failure.invalidFile }
+        let fd = try openCanonical(folder, directory: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0,
+              flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else {
+            close(fd)
+            throw Failure.invalidFile
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    /// Active downloads, applications waiting for idle, and their helpers all
+    /// hold a shared lease. Only reclaim old, unleased, private directories.
+    static func pruneCache(_ cache: URL, now: Date = Date()) {
+        var info = stat()
+        guard cache.isFileURL, cache.resolvingSymlinksInPath().path == cache.path,
+            lstat(cache.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+            info.st_uid == getuid(), info.st_mode & 0o022 == 0,
+            let entries = FileManager.default.enumerator(at: cache, includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else { return }
+        let cutoff = now.addingTimeInterval(-24 * 3600)
+        for case let folder as URL in entries {
+            if Task.isCancelled { break }
+            discardFolder(folder, olderThan: cutoff)
+        }
+    }
+
+    static func discardDownload(_ archive: URL) {
+        discardFolder(archive.deletingLastPathComponent(), expected: archive.lastPathComponent)
+    }
+
+    private static func discardFolder(_ folder: URL, expected: String? = nil, olderThan cutoff: Date? = nil) {
+        guard let lease = try? leaseCache(folder, exclusive: true) else { return }
+        defer { try? lease.close() }
+        let fd = lease.fileDescriptor
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+            cutoff.map({ TimeInterval(info.st_mtimespec.tv_sec) < $0.timeIntervalSince1970 }) ?? true,
+            let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
+            names.count <= 3, names.contains(cacheMarker) else { return }
+        var archive: String?
+        for name in names {
+            var item = stat()
+            guard fstatat(fd, name, &item, AT_SYMLINK_NOFOLLOW) == 0, item.st_mode & S_IFMT == S_IFREG,
+                item.st_uid == getuid(), item.st_nlink == 1 else { return }
+            if name == cacheMarker || name == "manifest.json" { continue }
+            guard archive == nil, let raw = name.dropLast(4).split(separator: "-").last,
+                let build = Int(raw), build > 0, name == archiveName(build),
+                expected == nil || expected == name else { return }
+            archive = name
+        }
+        // Never recurse, follow a link, or remove an unidentified file.
+        for name in names where name != cacheMarker {
+            guard unlinkat(fd, name, 0) == 0 else { return }
+        }
+        var current = stat()
+        guard unlinkat(fd, cacheMarker, 0) == 0, lstat(folder.path, &current) == 0,
+            current.st_dev == info.st_dev, current.st_ino == info.st_ino else { return }
+        rmdir(folder.path)
+    }
+
     static func download(
         _ offer: ReleaseOffer, from source: URL, installedApp: URL, cache: URL, progress: ProgressHandler? = nil
     ) async throws -> URL {
@@ -277,23 +409,36 @@ enum ReleaseFeed {
         try fm.createDirectory(at: cache, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let folder = cache.appendingPathComponent(UUID().uuidString)
         guard mkdir(folder.path, 0o700) == 0 else { throw Failure.invalidFile }
-        var verified = false
-        defer { if !verified { try? fm.removeItem(at: folder) } }
         let file = folder.appendingPathComponent(name)
-        let fd = open(file.path, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        var verified = false
+        defer { if !verified { discardDownload(file) } }
+        let lease = try leaseCache(folder)
+        defer { try? lease.close() }
+        let flags = O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW
+        let marker = openat(lease.fileDescriptor, cacheMarker, flags, 0o600)
+        guard marker >= 0 else { rmdir(folder.path); throw Failure.invalidFile }
+        close(marker)
+        let fd = openat(lease.fileDescriptor, name, flags, 0o600)
         guard fd >= 0 else { throw Failure.invalidFile }
         let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         if sourceZip.isFileURL {
             try stream(sourceZip, limit: offer.bytes) { try output.write(contentsOf: $0) }
         } else {
-            _ = try await Fetcher.request(sourceZip, limit: offer.bytes, output: output, progress: progress)
+            try await fetchArchive(to: output) { allowDirect in
+                _ = try await Fetcher.request(sourceZip, limit: offer.bytes, output: output,
+                    progress: progress, allowDirect: allowDirect)
+            }
         }
         try output.synchronize()
         try output.close()
         try verifyArchive(file, offer: offer)
-        let manifest = folder.appendingPathComponent("manifest.json")
-        guard fm.createFile(atPath: manifest.path, contents: offer.manifest, attributes: [.posixPermissions: 0o600])
-        else { throw Failure.invalidFile }
+        let manifestFD = openat(lease.fileDescriptor, "manifest.json", flags, 0o600)
+        guard manifestFD >= 0 else { throw Failure.invalidFile }
+        let stored = FileHandle(fileDescriptor: manifestFD, closeOnDealloc: true)
+        try stored.write(contentsOf: offer.manifest)
+        try stored.synchronize()
+        try stored.close()
+        try Task.checkCancellation()
         verified = true
         progress?(1)
         return file
@@ -311,7 +456,7 @@ private final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendab
     private var reported = 0
     var data = Data()
     var failed = false
-    var responseIssue: ReleaseFeed.ResponseIssue?
+    var responseIssue: Error?
     let completion: CheckedContinuation<Data, Error>
 
     init(_ url: URL, _ limit: Int, _ output: FileHandle?, _ completion: CheckedContinuation<Data, Error>) {
@@ -322,23 +467,25 @@ private final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     static func request(
-        _ url: URL, limit: Int, output: FileHandle? = nil, progress: ReleaseFeed.ProgressHandler? = nil
+        _ url: URL, limit: Int, output: FileHandle? = nil, progress: ReleaseFeed.ProgressHandler? = nil,
+        probe: Bool = false, allowDirect: Bool = true
     ) async throws -> Data {
-        let allow = ReleaseFeed.mayRetryDirect(
+        let allow = allowDirect && ReleaseFeed.mayRetryDirect(
             url, enabled: UserDefaults.standard.object(forKey: ReleaseFeed.directRetryPreference) as? Bool ?? true)
         do {
             return try await transfer(
-                url, limit: limit, output: output, progress: progress, direct: false, timeout: allow ? 10 : 30)
+                url, limit: limit, output: output, progress: progress, direct: false, timeout: allow ? 10 : 30, probe: probe)
         } catch let error as URLError where error.code == .timedOut && allow {
             try Task.checkCancellation()
+            if let output, try output.offset() != 0 { throw error }
             return try await transfer(
-                url, limit: limit, output: output, progress: progress, direct: true, timeout: 30)
+                url, limit: limit, output: output, progress: progress, direct: true, timeout: 30, probe: probe)
         }
     }
 
     static func transfer(
         _ url: URL, limit: Int, output: FileHandle?, progress: ReleaseFeed.ProgressHandler?, direct: Bool,
-        timeout: TimeInterval
+        timeout: TimeInterval, probe: Bool
     ) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         if direct { config.connectionProxyDictionary = [:] }
@@ -351,11 +498,20 @@ private final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendab
         config.timeoutIntervalForResource = output == nil ? 45 : 600
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
+        // Cancellation must not invalidate a session while constructing a task.
+        // Foundation raises an exception if a task is created after invalidation.
+        let registration = NSLock()
         return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
+                registration.lock()
+                defer { registration.unlock() }
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 var request = URLRequest(url: url)
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                if probe { request.httpMethod = "HEAD" }
                 let task = session.dataTask(with: request)
                 let receiver = Fetcher(url, limit, output, continuation)
                 receiver.progress = progress
@@ -363,7 +519,7 @@ private final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendab
                 task.resume()
             }
         } onCancel: {
-            session.invalidateAndCancel()
+            registration.withLock { session.invalidateAndCancel() }
         }
     }
 
@@ -378,14 +534,28 @@ private final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendab
         _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
+        if dataTask.originalRequest?.httpMethod == "HEAD" {
+            do {
+                guard let http = response as? HTTPURLResponse else { throw ReleaseFeed.ResponseIssue.unexpectedResponse }
+                try ReleaseFeed.validateProbe(http, url: url, bytes: limit)
+                completionHandler(.allow)
+            } catch {
+                responseIssue = error
+                completionHandler(.cancel)
+            }
+            return
+        }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
             http.expectedContentLength <= Int64(limit),
+            output == nil || http.expectedContentLength < 0 || http.expectedContentLength == Int64(limit),
             (http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() == "identity"
         else {
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                responseIssue = .http(http.statusCode)
+            if let http = response as? HTTPURLResponse, output != nil, [404, 410, 425].contains(http.statusCode) {
+                responseIssue = ReleaseFeed.Failure.archiveNotReady
+            } else if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                responseIssue = ReleaseFeed.ResponseIssue.http(http.statusCode)
             } else {
-                responseIssue = .unexpectedResponse
+                responseIssue = ReleaseFeed.ResponseIssue.unexpectedResponse
             }
             failed = true
             completionHandler(.cancel)
@@ -395,7 +565,7 @@ private final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
-        guard !failed, chunk.count <= limit - received else {
+        guard !failed, dataTask.originalRequest?.httpMethod != "HEAD", chunk.count <= limit - received else {
             failed = true
             dataTask.cancel()
             return
@@ -414,6 +584,7 @@ private final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendab
             }
         } catch {
             failed = true
+            responseIssue = error
             dataTask.cancel()
         }
     }
@@ -421,8 +592,10 @@ private final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendab
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let responseIssue {
             completion.resume(throwing:responseIssue)
-        } else if !failed, received == 0, let urlError = error as? URLError {
+        } else if !failed, (received == 0 || output != nil), let urlError = error as? URLError {
             completion.resume(throwing: urlError)
+        } else if !failed, error == nil, task.originalRequest?.httpMethod == "HEAD", task.response != nil {
+            completion.resume(returning: Data())
         } else if failed || error != nil || received == 0 {
             completion.resume(throwing: ReleaseFeed.Failure.transport)
         } else {

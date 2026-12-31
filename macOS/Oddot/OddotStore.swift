@@ -498,6 +498,28 @@ struct PersonalDesk: Codable {
     @Published var taskDestination: TaskDestination?
     // The shared Home composer must not carry a pending choice into a different chat.
     private var parkedModelChoices: [UUID: ConversationConfiguration] = [:]
+    // Only the one-use update snapshot carries pending choices. DeepSeek
+    // always takes the Home model from Settings, even across upgrades.
+    var updateModelChoices: [UUID: ConversationConfiguration]? {
+        get {
+            guard !chatInput.usesSettingsModel else { return nil }
+            var choices = parkedModelChoices
+            if let chatID { choices[chatID] = chatInput.composerChoice }
+            return choices.isEmpty ? nil : choices
+        }
+        set {
+            guard !chatInput.usesSettingsModel, let choices = newValue else { return }
+            parkedModelChoices.removeAll()
+            for chat in desk.chats {
+                guard let choice = choices[chat.id], choice.canRestore(over: chat.homeConfiguration, remote: false) else { continue }
+                if chat.id == chatID {
+                    chatInput.composerOptions = choice.options
+                } else {
+                    parkedModelChoices[chat.id] = choice
+                }
+            }
+        }
+    }
     var chatID: UUID? {
         get { sidebarState.chatID }
         set {
@@ -997,6 +1019,7 @@ struct PersonalDesk: Codable {
         return true
     }
     private var parkedDraft: PendingInput?
+    var hasParkedLandingDraft: Bool { parkedDraft != nil }
     func parkLandingDraft() {
         guard chatID == nil, !draft.isEmpty || !chatInput.files.isEmpty || !chosen.isEmpty else {return}
         parkedDraft = PendingInput(text:draft,files:chatInput.files,memories:chosen,provider:chatInput.agent)

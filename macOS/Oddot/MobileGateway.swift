@@ -359,6 +359,10 @@ private final class MobileRelayPolicy: NSObject, URLSessionTaskDelegate {
     @Published private(set) var lanError = false
     private var listener: NWListener?
     private var peers = [UUID: Peer]()
+    // Idle paired devices and keepalives can reconnect after an update.
+    // A detached voice answer can still be running after its peer disconnected.
+    private var requestsInFlight = 0
+    var hasInFlightWork: Bool { voice.hasCalls || requestsInFlight > 0 }
     private var relays = [String: MobileRelayLink]()
     private let http = MobileRelayPolicy.session()
     private var monitor: Task<Void, Never>?
@@ -678,9 +682,14 @@ private final class MobileRelayPolicy: NSObject, URLSessionTaskDelegate {
             }
             guard kind == "req" || (kind == "voice" && op == "voice.start"), peer.jobs < 32 else { throw MobileError.busy }
             peer.jobs += 1
+            requestsInFlight += 1
             Task { [weak self, weak peer] in
-                guard let self, let peer, self.peers[peer.id] === peer, let device = self.store.device(auth.deviceID) else { return }
-                defer { peer.jobs -= 1 }
+                guard let self else { return }
+                defer {
+                    self.requestsInFlight -= 1
+                    peer?.jobs -= 1
+                }
+                guard let peer, self.peers[peer.id] === peer, let device = self.store.device(auth.deviceID) else { return }
                 var result: MobileJSON
                 do {
                     result = try await self.sync.handle(request, device: device, sid: auth.cipher.sid)
@@ -790,6 +799,7 @@ private final class MobileVoiceProcess: @unchecked Sendable {
     }
     private weak var app: OddotStore?
     private var calls = [String: Call]()
+    fileprivate var hasCalls: Bool { !calls.isEmpty }
     var output: ((String, String, MobileJSON) -> Void)?
     var backgroundDone: ((String, UUID) -> Void)?
     var onAudio: ((String, Int, Data) -> Void)?

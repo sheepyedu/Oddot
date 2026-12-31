@@ -17,7 +17,10 @@ import SwiftUI
         let notes: String
     }
     @Published var automatic = false
-    let fraction = 0.62
+    var fraction = 0.62
+    var locationIssue: UpdateLocation.Issue?
+    func installInHome() { attempts += 1 }
+    func revealInstallation() { attempts += 1 }
     @Published var state: State = .idle
     @Published var offer: Offer?
     @Published var detail: String?
@@ -31,6 +34,7 @@ import SwiftUI
         attempts += 1
         state = .downloading
     }
+    func cancelPendingInstall() { state = .available }
     func closeForUpdate() {
         attempts += 1
         state = .installing
@@ -185,6 +189,19 @@ import SwiftUI
             await permissions.refresh()
             try await render(language + "general", PreferencePane(), width: paneWidth, maxHeight: 712)
             precondition(permissions.complete && app.firstPanel == nil)
+            data.prepare(.failed, english: english)
+            for issue: UpdateLocation.Issue in [.translocated, .permissions, .alreadyInstalled, .readOnly, .incomplete] {
+                data.locationIssue = issue
+                data.detail = issue.message(english: english)
+                let name = language + "location-" + String(issue.rawValue)
+                try await render(name, PreferencePane(updates: true), width: paneWidth, maxHeight: 712)
+                try await render(name + "-popover", UpdateControls(inSettings: false).padding(19).frame(width: 364), width: 364)
+            }
+            data.locationIssue = nil
+            data.prepare(.downloading, english: english)
+            data.fraction = 1
+            try await render(language + "preparing", PreferencePane(updates: true), width: paneWidth, maxHeight: 712)
+            data.fraction = 0.62
             for state in UpdateUIStub.State.allCases {
                 data.prepare(state, english: english)
                 precondition(UpdateControls.version == (state == .current ? "0.2.1" : "0.2.0"))

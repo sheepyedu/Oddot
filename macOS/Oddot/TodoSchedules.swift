@@ -68,6 +68,10 @@ struct TodoSchedule: Codable, Identifiable, Equatable {
     @Published var showScheduled = false
     private let file:URL
     private var processing=false
+    var hasUnsentEdits: Bool { !input.isEmpty || !unsent.isEmpty || draft != nil || proposed != nil }
+    var hasInFlightWork: Bool {
+        composing || chatTask != nil || processing || jobs.contains(where: \.running)
+    }
     private var corrupt=false
     var executor:(String,Bool) async throws -> String = { try await WorkBridge.ask(prompt:$0,web:$1) }
     init(home:URL) {
