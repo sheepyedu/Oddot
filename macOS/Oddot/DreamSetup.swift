@@ -15,6 +15,11 @@ struct DreamSetup: Codable, Equatable {
     static func fingerprint(_ ids:Set<String>, root:URL) -> String {
         var data = Data()
         let scopes = WorkSourceScope.snapshot(ids,root:root,dreaming:true)
+        // The first-pass writer rechecks this fingerprint before publication.
+        // Preserve old text-only fingerprints when no media grant is active.
+        for source in MediaQueueStore.grants(ids, root: root).sorted() {
+            data.append(Data("media:\(source)\0".utf8))
+        }
         for id in ids.sorted() {
             if let stamp=scopes[id]?.signature {data.append(Data(stamp.utf8))}
             data.append(Data(id.utf8))

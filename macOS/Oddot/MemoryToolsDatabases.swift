@@ -8,35 +8,48 @@ extension MemoryTools {
         WHERE c.active=1 AND COALESCE(c.error,'')='' AND m.deleted=0 AND m.sender NOT IN ('','unknown')
         """
 
-    // A retained queue row cannot resurrect a removed message or an inactive
-    // chat. Post images use the parent's message ID followed by ":img:N".
-    static func visibleFeishuMedia(_ media: [MediaCommittedResult], source: String, root: URL) throws -> [MediaCommittedResult] {
-        guard !media.isEmpty, ConnectorAccount.provider(source) == "feishu",
-              let file = projection(source)?.file else { return media }
-        let ids = media.map { $0.sourceRef.components(separatedBy: ":img:")[0] }
+    /// Recheck attachment parents against the installed snapshot, never the
+    /// queue's own copy of title, peer or timestamp. The caller batches IDs.
+    static func visibleMediaParents(_ media: [MediaCommittedResult], source: String, root: URL) throws -> [MediaCommittedResult] {
+        let im = ConnectorAccount.provider(source) == "feishu"
+        guard im || source == "feishu-workspace" || source == "wechat-export",
+              let file = projection(source)?.file else { return [] }
+        func strippingIndex(_ key: String, _ separator: String) -> String {
+            guard let marker = key.range(of: separator, options: .backwards),
+                  Int(key[marker.upperBound...]) != nil else { return key }
+            return String(key[..<marker.lowerBound])
+        }
+        let parents: [[String]] = media.map { item in
+            let id = strippingIndex(item.sourceRef, im ? ":img:" : ":attachment:")
+            return source == "feishu-workspace" ? [id, strippingIndex(id, ":part:")] : [id]
+        }
         return try withCache(root: root, file: file) { db in
-            let sql = """
-                SELECT m.id,c.id \(visibleFeishu)
-                  AND m.kind IN \(feishuKinds) AND m.id IN (SELECT value FROM json_each(?))
-                """
+            let sql = im ? """
+                SELECT m.id,c.id,m.ts \(visibleFeishu)
+                  AND m.kind IN ('image','audio','media','video','file','post')
+                  AND m.id IN (SELECT value FROM json_each(?))
+                """ : "SELECT id,'',ts FROM events WHERE id IN (SELECT value FROM json_each(?))"
             var statement: OpaquePointer?
             defer { sqlite3_finalize(statement) }
-            let keys = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+            let keys = String(decoding: try JSONEncoder().encode(parents.flatMap { $0 }), as: UTF8.self)
             guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement,
                   sqlite3_bind_text(statement, 1, keys, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK
             else { throw Issue.unavailable }
-            var visible = [String: String]()
+            var visible = [String: (chat: String, time: Int64)]()
             while true {
                 try Task.checkCancellation()
                 switch sqlite3_step(statement) {
                 case SQLITE_ROW:
                     if let id = sqlite3_column_text(statement, 0), let chat = sqlite3_column_text(statement, 1) {
-                        visible[String(cString: id)] = String(cString: chat)
+                        visible[String(cString: id)] = (String(cString: chat), sqlite3_column_int64(statement, 2))
                     }
                 case SQLITE_DONE:
-                    return zip(media, ids).compactMap { item, id in
-                        guard let chat = visible[id], item.scopeKey.isEmpty || item.scopeKey == chat else { return nil }
-                        return item
+                    return zip(media, parents).compactMap { item, ids in
+                        let time = Int64((item.messageDate.timeIntervalSince1970 * 1000).rounded())
+                        return ids.contains { id in
+                            guard let parent = visible[id], parent.time == time else { return false }
+                            return !im || item.scopeKey.isEmpty || item.scopeKey == parent.chat
+                        } ? item : nil
                     }
                 default: throw Issue.unavailable
                 }
@@ -373,8 +386,9 @@ extension MemoryTools {
         let indexOnly = projection.file.hasSuffix("/refs")
         var projectionSQL = Self.timelineSQL(source, projection.sql, db)
         var bindings = try Self.scopeValues(source, root: root)
-        let media = try MediaQueueStore.visibleResults(root: root, source: source, start: args.day?.start ?? .distantPast,
-                                                      end: args.day?.end ?? .distantFuture, matching: args.query)
+        let media = try MediaQueueStore.committedResults(root: root, source: source, start: args.day?.start ?? .distantPast,
+                                                        end: args.day?.end ?? .distantFuture, matching: args.query,
+                                                        limit: args.offset + args.limit + 1)
         if !media.isEmpty {
             // Union before LIMIT/OFFSET so native and extracted hits share a
             // single chronological page and the same opaque Dreaming refs.

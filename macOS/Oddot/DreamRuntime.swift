@@ -18,6 +18,7 @@ struct DreamImports: Sendable {
 
     init(_ items: [ConnectorInfo] = [], root: URL? = nil) {
         let resolvedRoot = root ?? OddotEdition.appSupportURL
+        let grants = MediaQueueStore.grants(Set(items.map(\.id)), root: resolvedRoot)
         for item in items where item.dreamEnabled && !item.issue && item.local == nil && item.id != "oddot" {
             guard !DreamSchedulerPolicy.forecastSources.contains(item.id), let synced = item.lastSync else { continue }
             if item.id == "wechat" {
@@ -27,7 +28,7 @@ struct DreamImports: Sendable {
             } else {
                 revisions[item.id] = String(synced.timeIntervalSinceReferenceDate)
             }
-            if MediaQueueStore.isMultimodalEnabled(source: item.id, root: resolvedRoot),
+            if grants.contains(MediaQueueStore.canonical(item.id)),
                let watermark = MediaQueueStore.committedWatermark(root: resolvedRoot, source: item.id) {
                 revisions[item.id]?.append("|mm:" + watermark)
             }
@@ -220,7 +221,7 @@ struct DreamImports: Sendable {
     private var lastRequestedImports = [String: String]()
     private var activeInputs: DreamInputSnapshot?
     private var rescan: (home: URL, manual: Bool)?
-    private var activeChatScopes = [String: String]()
+    private var activeChatScopes: [String: String]?
 
     private func chatScopes(_ sources: Set<String>, root: URL) -> [String: String] {
         var scopes = [String: String]()
@@ -229,7 +230,7 @@ struct DreamImports: Sendable {
         }
         // Bind the grant, never the queue file, job count or staging timestamps.
         // Disabling access can revoke a running pass. File completions cannot.
-        for id in sources where MediaQueueStore.isMultimodalEnabled(source: id, root: root) {
+        for id in MediaQueueStore.grants(sources, root: root) {
             scopes["media:" + id] = "enabled"
         }
         return scopes
@@ -237,11 +238,11 @@ struct DreamImports: Sendable {
 
     private func stillAuthorized(_ sources: Set<String>, app: OddotStore) -> Bool {
         guard !paused, app.dreamRouteAuthorized, app.homeAccess == .full, sources == engine.loadSources() else { return false }
-        guard !activeChatScopes.isEmpty else { return true }
+        guard let activeChatScopes else { return true }
         let root = engine.sourceRoot ?? app.home.deletingLastPathComponent()
         guard !sources.contains("wechat") || WeChatSnapshot.permitted(root) else { return false }
         let current = chatScopes(sources, root: root)
-        return activeChatScopes.allSatisfy { current[$0.key] == $0.value }
+        return current == activeChatScopes
     }
 
     init(engine: DreamingEngine, hub: ConnectorHub? = nil) {
@@ -742,7 +743,7 @@ struct DreamImports: Sendable {
         let project = app.evidenceProject
         let sessionRoot = engine.sessionRoot
         activeChatScopes = chatScopes(sources, root: root)
-        defer { activeChatScopes = [:] }
+        defer { activeChatScopes = nil }
         let home = app.home
         func syncManifest(_ rows: [DreamEvidence], phase: String) async throws {
             let committed = history.seen

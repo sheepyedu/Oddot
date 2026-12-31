@@ -14,14 +14,16 @@ struct MediaCommittedResult: Sendable {
     let scopeKey, extractedText: String
 
     var key: String { "media:\(sourceRef):\(pack)" }
-    var title: String {
-        let label: String
+    static func label(_ pack: String) -> String {
         switch pack {
-        case "ocr": label = OddotLanguage.text("图片文字", "Image text")
-        case "frames": label = OddotLanguage.text("视频画面", "Video frames")
-        case "transcribe": label = OddotLanguage.text("语音转写", "Transcript")
-        default: label = OddotLanguage.text("文档内容", "Document text")
+        case "ocr": OddotLanguage.text("图片文字", "Image text")
+        case "frames": OddotLanguage.text("视频画面", "Video frames")
+        case "transcribe": OddotLanguage.text("语音转写", "Transcript")
+        default: OddotLanguage.text("文档内容", "Document text")
         }
+    }
+    var title: String {
+        let label = Self.label(pack)
         return chatTitle.isEmpty ? label : "\(chatTitle) · \(label)"
     }
 }
@@ -32,7 +34,17 @@ struct WeChatMediaJob: Sendable {
     struct Locator: Encodable, Sendable {
         let kind = "wechat_snapshot"
         let base, shard, table, peer: String
-        let server, local, time: Int64
+        let server, local, time, local_type: Int64
+
+        var sourceRef: String {
+            table + ":" + (server != 0 ? "s\(server)" : shard + ":l\(local)")
+        }
+        var valid: Bool {
+            base.hasPrefix("/") && !base.utf8.contains(0) && !base.split(separator: "/").contains("..")
+                && shard.wholeMatch(of: #/message_[0-9]+\.db/#) != nil
+                && !peer.isEmpty && peer.count <= 512 && !peer.utf8.contains(0)
+                && table == WeChatSnapshot.table(peer)
+        }
     }
     let sourceRef, pack, mediaKind: String
     let locator: Locator
@@ -50,20 +62,61 @@ enum MediaQueueStore: Sendable {
         let sources: [String: Bool]
     }
 
-    static func isMultimodalEnabled(source: String, root: URL) -> Bool {
-        let provider = source.wholeMatch(of: #/feishu@[1-9][0-9]{0,8}/#) != nil ? "feishu" : ConnectorAccount.provider(source)
-        guard ["feishu", "feishu-workspace", "wechat", "wechat-export"].contains(provider),
-              let dir = try? directory(root, create: false) else { return false }
+    static func canonical(_ id: String) -> String {
+        if id.hasPrefix("feishu@"), let slot = ConnectorAccount("account-feishu-" + id.dropFirst(7)) {
+            return slot.id
+        }
+        return id
+    }
+
+    private static func aliases(_ source: String) -> [String] {
+        let id = canonical(source)
+        if let slot = ConnectorAccount(id), slot.provider == "feishu" { return [id, "feishu@\(slot.number)"] }
+        return [id]
+    }
+
+    private static func supports(_ id: String) -> Bool {
+        ["feishu", "feishu-workspace", "wechat", "wechat-export"].contains(ConnectorAccount.provider(id))
+    }
+
+    // Read a single, fail-closed grant snapshot for the whole pass. A canonical
+    // entry wins over a legacy alias, even if it explicitly denies access.
+    static func enabledSources(root: URL) -> Set<String> {
+        guard let dir = try? directory(root, create: false) else { return [] }
         let fd = open(dir.appendingPathComponent("multimodal.json").path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY)
-        guard fd >= 0 else { return false }
+        guard fd >= 0 else { return [] }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size <= 65536,
               let data = try? handle.read(upToCount: 65537), data.count <= 65536,
               let config = try? JSONDecoder().decode(Config.self, from: data), config.version == 1
-        else { return false }
-        return config.sources[source] ?? config.sources[provider] ?? false
+        else { return [] }
+        return Set(config.sources.compactMap { key, enabled in
+            let id = canonical(key)
+            return supports(id) && (config.sources[id] ?? enabled) ? id : nil
+        })
+    }
+
+    static func isMultimodalEnabled(source: String, root: URL) -> Bool {
+        let id = canonical(source)
+        return supports(id) && enabledSources(root: root).contains(id)
+    }
+
+    static func grants(_ sources: Set<String>, root: URL) -> Set<String> {
+        let supported = Set(sources.map(canonical).filter(supports))
+        return supported.isEmpty ? [] : enabledSources(root: root).intersection(supported)
+    }
+
+    static func installedPacks(root: URL) -> Set<String> {
+        guard let dir = try? directory(root, create: false) else { return [] }
+        let folder = dir.appendingPathComponent("media-v1")
+        guard (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { return [] }
+        return Set(MediaPack.allCases.compactMap { pack in
+            guard let bytes = try? LocalConnector.read(folder.appendingPathComponent(pack.rawValue + ".json"), max: 4096),
+                  ExchangePackage.digest(bytes) == pack.pin else { return nil }
+            return pack.rawValue
+        })
     }
 
     // Keep macOS's /var and /tmp aliases usable without following redirects in
@@ -120,6 +173,16 @@ enum MediaQueueStore: Sendable {
             }
         }
 
+        func prepareStaging() throws {
+            try exec("""
+                CREATE TABLE IF NOT EXISTS staged_results(
+                    source TEXT NOT NULL, source_ref TEXT NOT NULL, pack TEXT NOT NULL, media_kind TEXT NOT NULL,
+                    message_time_ms INTEGER NOT NULL, chat_title TEXT NOT NULL DEFAULT '', sender TEXT NOT NULL DEFAULT '',
+                    mine INTEGER, direct_key TEXT, scope_key TEXT NOT NULL DEFAULT '', content_hash TEXT NOT NULL,
+                    extracted_text TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(source,source_ref,pack));
+                """)
+        }
+
         func prepare() throws {
             try exec("""
                 PRAGMA journal_mode=WAL;
@@ -146,6 +209,7 @@ enum MediaQueueStore: Sendable {
                 CREATE INDEX IF NOT EXISTS results_window ON results(source,message_time_ms) WHERE committed_batch_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS results_staged ON results(created_at) WHERE committed_batch_id IS NULL;
                 """)
+            try prepareStaging()
         }
     }
 
@@ -187,7 +251,13 @@ enum MediaQueueStore: Sendable {
             guard sqlite3_file_control(handle, "main", SQLITE_FCNTL_PERSIST_WAL, &persist) == SQLITE_OK
             else { throw unavailable }
         }
-        if write { try db.prepare() } else { try db.exec("PRAGMA query_only=ON") }
+        if write { try db.prepare() }
+        else {
+            // Upgrade a pre-staging queue on the coordinator only. Read-only
+            // evidence queries do not migrate or create databases.
+            if access == .coordinate { try db.prepareStaging() }
+            try db.exec("PRAGMA query_only=ON")
+        }
         return try body(db)
     }
 
@@ -211,77 +281,171 @@ enum MediaQueueStore: Sendable {
         }) ?? [:]
     }
 
-    static func scope(source: String, root: URL) throws -> WeChatImportScope? {
-        switch source {
-        case "wechat": return try WeChatImportScope.load(root)
-        case "wechat-export":
-            guard let feed = ExtraSource.info(source), feed.installed(root), let receipt = feed.receipt(root),
-                  try ConnectorTiming.load(root)[source]?.enabled != false else { throw unavailable }
-            return receipt.wechatScope ?? WeChatImportScope()
-        default: return nil
+    // Legacy snapshot keys are bare session IDs. Export keys retain their
+    // namespace so a title cannot acquire an ID's allowlist permission.
+    struct ChatKey {
+        let identity: String
+        let kind: WeChatConversation.Kind
+
+        init?(_ raw: String, native: Bool) {
+            var value = raw
+            var explicit: WeChatConversation.Kind?
+            for category in [WeChatConversation.Kind.direct, .group, .unknown] {
+                let prefix = category.rawValue + ":"
+                if value.hasPrefix(prefix) {
+                    explicit = category
+                    value.removeFirst(prefix.count)
+                    guard value.hasPrefix("id:") || value.hasPrefix("name:") else { return nil }
+                    break
+                }
+            }
+            let named = value.hasPrefix("name:")
+            if !named && !value.hasPrefix("id:") { value = "id:" + value }
+            let peer = String(value.dropFirst(named ? 5 : 3))
+            guard !peer.isEmpty, !peer.utf8.contains(0), !native || !named else { return nil }
+            identity = value
+            let inferred: WeChatConversation.Kind
+            if !named && peer.hasSuffix("@chatroom") { inferred = .group }
+            else if native || (!named && (peer.hasPrefix("wxid_") || peer == "filehelper")) { inferred = .direct }
+            else { inferred = .unknown }
+            if let explicit, (native || inferred == .group) && explicit != inferred { return nil }
+            kind = explicit ?? inferred
         }
     }
 
-    // The caller must first pass the original connector's grant and projection
-    // checks. Revalidate the chat selection after reading the independent DB.
-    static func visibleResults(root: URL, source: String, start: Date, end: Date,
-                               matching query: String = "") throws -> [MediaCommittedResult] {
-        guard isMultimodalEnabled(source: source, root: root),
-              FileManager.default.fileExists(atPath: root.appendingPathComponent("oddot/" + filename).path)
-        else { return [] }
-        let selection = try scope(source: source, root: root)
-        let items = try committedResults(root: root, source: source, start: start, end: end,
-                                         wechatScope: selection, matching: query)
-        guard !items.isEmpty else { return [] }
-        guard try scope(source: source, root: root) == selection,
-              source != "wechat" || WeChatSnapshot.permitted(root),
-              isMultimodalEnabled(source: source, root: root) else { throw unavailable }
-        return try MemoryTools.visibleFeishuMedia(items, source: source, root: root)
-    }
-
-    private static func includes(_ key: String, source: String, scope: WeChatImportScope) -> Bool {
-        guard !key.isEmpty else { return false }
-        let kind: WeChatConversation.Kind
-        if key.hasSuffix("@chatroom") { kind = .group }
-        else if source == "wechat" || key.hasPrefix("id:wxid_") || key == "id:filehelper" { kind = .direct }
-        else { kind = .unknown }
-        return scope.includes(key, kind: kind)
-    }
-
-    static func committedResults(root: URL, source: String, start: Date, end: Date,
-                                 wechatScope: WeChatImportScope? = nil) throws -> [MediaCommittedResult] {
-        try committedResults(root: root, source: source, start: start, end: end, wechatScope: wechatScope, matching: "")
-    }
-
-    private static func committedResults(root: URL, source: String, start: Date, end: Date,
-                                         wechatScope: WeChatImportScope?, matching query: String) throws -> [MediaCommittedResult] {
-        guard start < end else { return [] }
-        return try database(root, missing: []) { db in
-            var items = [MediaCommittedResult]()
-            let sql = """
-                SELECT source_ref,pack,media_kind,message_time_ms,chat_title,sender,mine,direct_key,scope_key,extracted_text
-                FROM results WHERE source=? AND committed_batch_id IS NOT NULL
-                AND message_time_ms>=? AND message_time_ms<? ORDER BY message_time_ms,source_ref,pack
-                """
-            let lower = String(Int64(floor(start.timeIntervalSince1970 * 1000)))
-            let upper = String(Int64(ceil(end.timeIntervalSince1970 * 1000)))
-            try db.run(sql, [source, lower, upper]) { s in
-                let date = Date(timeIntervalSince1970: sqlite3_column_double(s, 3) / 1000)
-                guard start <= date, date < end else { return }
-                let key = text(s, 8)
-                if let wechatScope, source == "wechat" || source == "wechat-export",
-                   !includes(key, source: source, scope: wechatScope) { return }
-                let direct = text(s, 7)
-                let item = MediaCommittedResult(
-                    sourceRef: text(s, 0), pack: text(s, 1), mediaKind: text(s, 2), messageDate: date,
-                    chatTitle: text(s, 4), sender: text(s, 5),
-                    mine: sqlite3_column_type(s, 6) == SQLITE_NULL ? nil : sqlite3_column_int(s, 6) == 1,
-                    directKey: direct.isEmpty ? nil : direct, scopeKey: key, extractedText: text(s, 9))
-                if query.isEmpty || item.extractedText.localizedCaseInsensitiveContains(query)
-                    || item.title.localizedCaseInsensitiveContains(query) { items.append(item) }
+    struct ChatSelection {
+        let scope: WeChatImportScope
+        let identities: Set<String>
+        init(_ scope: WeChatImportScope) {
+            self.scope = scope
+            identities = Set(scope.peers.compactMap { ChatKey($0, native: false)?.identity })
+        }
+        func includes(_ key: ChatKey) -> Bool {
+            switch key.kind {
+            case .direct: guard scope.direct else { return false }
+            case .group: guard scope.group else { return false }
+            case .unknown: guard scope.direct && scope.group else { return false }
             }
+            switch scope.mode {
+            case .all: return true
+            case .allow: return identities.contains(key.identity)
+            case .deny: return !identities.contains(key.identity)
+            }
+        }
+    }
+
+    private struct Admission: Equatable {
+        var scope: WeChatImportScope?
+        var receipt: Date?
+        var selection: String?
+        var snapshot: UInt64?
+    }
+
+    private static func admission(root: URL, source: String) throws -> Admission? {
+        guard isMultimodalEnabled(source: source, root: root),
+              try ConnectorTiming.load(root)[source]?.enabled != false,
+              !FileManager.default.fileExists(atPath: root.appendingPathComponent(ConnectorAccount.folder(source) + "/paused").path)
+        else { return nil }
+        if source == "wechat" {
+            guard WeChatSnapshot.permitted(root) else { return nil }
+            return Admission(scope: try WeChatImportScope.load(root))
+        }
+        guard ConnectorAccount(source)?.readable(root) != false, let projection = MemoryTools.projection(source)
+        else { return nil }
+        var info = stat()
+        guard lstat(root.appendingPathComponent(projection.file + ".sqlite3").path, &info) == 0,
+              info.st_mode & S_IFMT == S_IFREG else { return nil }
+        var grant = Admission(snapshot: UInt64(info.st_ino))
+        if source == "wechat-export" || source == "feishu-workspace" {
+            guard let feed = ExtraSource.info(source), feed.installed(root),
+                  let receipt = feed.receipt(root), receipt.count > 0,
+                  !FileManager.default.fileExists(atPath: feed.file(root, "failure").path) else { return nil }
+            grant.receipt = receipt.date
+            grant.selection = receipt.scope
+            if source == "wechat-export" { grant.scope = receipt.wechatScope ?? WeChatImportScope() }
+        }
+        return grant
+    }
+
+    /// Read in small batches and validate the actual parent before counting a
+    /// hit. Stale rows must not hide later valid hits on a paginated search.
+    static func committedResults(root: URL, source requested: String, start: Date, end: Date,
+                                 wechatScope: WeChatImportScope? = nil, referencesOnly: Bool = false,
+                                 matching query: String = "", limit: Int? = nil, chat: String = "",
+                                 chatType: String? = nil) throws -> [MediaCommittedResult] {
+        let source = canonical(requested)
+        guard start < end, (limit ?? 1) > 0, supports(source),
+              FileManager.default.fileExists(atPath: root.appendingPathComponent("oddot/" + filename).path),
+              let grant = try admission(root: root, source: source) else { return [] }
+        let selections = [grant.scope, wechatScope].compactMap { $0.map(ChatSelection.init) }
+        let native = source == "wechat"
+        let filter: ([MediaCommittedResult]) throws -> [MediaCommittedResult]
+        if native {
+            filter = try WeChatSnapshot.mediaParents(root: root)
+        } else {
+            filter = { try MemoryTools.visibleMediaParents($0, source: source, root: root) }
+        }
+        let results: [MediaCommittedResult] = try database(root, missing: []) { db in
+            var items = [MediaCommittedResult](), pending = [MediaCommittedResult]()
+            let ids = aliases(source)
+            var bindings: [String?] = [ids.first, ids.last, String(Int64(floor(start.timeIntervalSince1970 * 1000))),
+                                      String(Int64(ceil(end.timeIntervalSince1970 * 1000)))]
+            var fields = "source_ref,pack,message_time_ms,scope_key"
+            var whereSQL = ids.count == 1 ? "source=?1" : "source IN (?1,?2)"
+            whereSQL += " AND committed_batch_id IS NOT NULL AND message_time_ms>=?3 AND message_time_ms<?4"
+            if !referencesOnly {
+                fields += ",media_kind,chat_title,sender,mine,direct_key"
+                if limit != nil {
+                    // Literal search, matching the connector SQL (including % and _).
+                    fields += ",substr(extracted_text,max(1,instr(lower(extracted_text),lower(?5))-48),280)"
+                    whereSQL += """
+                         AND (?5='' OR instr(lower(chat_title),lower(?5))>0 OR instr(lower(extracted_text),lower(?5))>0
+                              OR instr(lower(CASE pack WHEN 'ocr' THEN ?6 WHEN 'frames' THEN ?7
+                                               WHEN 'transcribe' THEN ?8 ELSE ?9 END),lower(?5))>0)
+                         AND (?10='' OR instr(lower(chat_title),lower(?10))>0)
+                        """
+                    bindings += [query] + ["ocr","frames","transcribe","document"].map(MediaCommittedResult.label) + [chat]
+                } else { fields += ",extracted_text" }
+            }
+            func flush() throws {
+                guard !pending.isEmpty else { return }
+                let valid = try filter(pending)
+                items += valid.prefix((limit ?? Int.max) - items.count)
+                pending.removeAll(keepingCapacity: true)
+            }
+            // An indexed time-order scan stops as soon as the authorized
+            // result budget is filled. Only a bounded excerpt crosses to Swift.
+            struct Full: Error {}
+            var window = min(128, limit ?? 128)
+            let order = limit == nil ? "message_time_ms,source_ref,pack" : "message_time_ms DESC,source_ref||':'||pack"
+            do {
+                try db.run("SELECT \(fields) FROM results WHERE \(whereSQL) ORDER BY \(order)", bindings) { s in
+                    let date = Date(timeIntervalSince1970: sqlite3_column_double(s, 2) / 1000)
+                    guard start <= date, date < end else { return }
+                    let scope = text(s, 3)
+                    if !selections.isEmpty {
+                        guard let key = ChatKey(scope, native: native), selections.allSatisfy({ $0.includes(key) }),
+                              chatType == nil || key.kind.rawValue == chatType else { return }
+                    }
+                    let direct = referencesOnly ? "" : text(s, 8)
+                    let mine: Bool? = referencesOnly || sqlite3_column_type(s, 7) == SQLITE_NULL ? nil : sqlite3_column_int(s, 7) == 1
+                    pending.append(MediaCommittedResult(
+                        sourceRef: text(s, 0), pack: text(s, 1), mediaKind: referencesOnly ? "" : text(s, 4), messageDate: date,
+                        chatTitle: referencesOnly ? "" : text(s, 5), sender: referencesOnly ? "" : text(s, 6), mine: mine,
+                        directKey: direct.isEmpty ? nil : direct, scopeKey: scope, extractedText: referencesOnly ? "" : text(s, 9)))
+                    if pending.count >= window {
+                        try flush()
+                        if items.count == limit { throw Full() }
+                        // Avoid one parent query per stale hit on a sparse page.
+                        window = 128
+                    }
+                }
+                try flush()
+            } catch is Full {}
             return items
         }
+        guard !results.isEmpty, try admission(root: root, source: source) == grant else { return [] }
+        return results
     }
 
     static func cachedText(root: URL, source: String, sourceRef: String) -> String? {
@@ -291,14 +455,23 @@ enum MediaQueueStore: Sendable {
     // One indexed lookup per projection batch instead of reopening SQLite for
     // every photo in a long conversation. Staged text never enters a search.
     static func cachedText(root: URL, source: String, refs: [String], scope: WeChatImportScope? = nil) -> [String: String] {
-        (try? database(root, missing: [String: String]()) { db in
+        guard isMultimodalEnabled(source: source, root: root) else { return [:] }
+        let ids = aliases(source)
+        let selection: ChatSelection?
+        if source == "wechat" {
+            guard let current = scope ?? (try? WeChatImportScope.load(root)) else { return [:] }
+            selection = ChatSelection(current)
+        } else { selection = scope.map(ChatSelection.init) }
+        return (try? database(root, missing: [String: String]()) { db in
             let keys = String(decoding: try JSONEncoder().encode(refs), as: UTF8.self)
             var values = [String: String]()
             try db.run("""
-                SELECT source_ref,extracted_text,scope_key FROM results WHERE source=? AND committed_batch_id IS NOT NULL
+                SELECT source_ref,extracted_text,scope_key FROM results WHERE source IN (?,?) AND committed_batch_id IS NOT NULL
                 AND source_ref IN (SELECT value FROM json_each(?)) ORDER BY source_ref,pack
-                """, [source, keys]) { s in
-                if let scope, !includes(text(s, 2), source: source, scope: scope) { return }
+                """, [ids.first, ids.last, keys]) { s in
+                if let selection {
+                    guard let key = ChatKey(text(s, 2), native: source == "wechat"), selection.includes(key) else { return }
+                }
                 let key = text(s, 0)
                 if values[key] != nil { values[key]?.append("\n") }
                 values[key, default: ""] += text(s, 1)
@@ -308,27 +481,47 @@ enum MediaQueueStore: Sendable {
     }
 
     static func enqueueWeChatMedia(root: URL, jobs: [WeChatMediaJob]) throws {
-        guard !jobs.isEmpty else { return }
+        guard !jobs.isEmpty, isMultimodalEnabled(source: "wechat", root: root) else { return }
+        let packs = installedPacks(root: root)
+        guard jobs.contains(where: { packs.contains($0.pack) }) else { return }
         let inserted = try database(root, access: .write, missing: false) { db in
             try db.exec("BEGIN IMMEDIATE")
+            guard isMultimodalEnabled(source: "wechat", root: root) else { return false }
+            let selection = ChatSelection(try WeChatImportScope.load(root))
             let enqueued = String(Int64(Date().timeIntervalSince1970 * 1000))
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            for job in jobs {
-                let bytes = try encoder.encode(job.locator)
+            for job in jobs where packs.contains(job.pack) {
+                let pointer = job.locator
+                guard pointer.valid, pointer.sourceRef == job.sourceRef,
+                      let key = ChatKey(pointer.peer, native: true), selection.includes(key),
+                      let ms = Int64(exactly: Double(pointer.time) * 1000) else { continue }
+                let scope = key.kind.rawValue + ":" + key.identity
+                let bytes = try encoder.encode(pointer)
+                guard bytes.count <= 16384 else { continue }
                 let locator = String(decoding: bytes, as: UTF8.self)
                 let hash = DreamInputs.hex(SHA256.hash(data: bytes))
                 let identity = "wechat\0\(job.sourceRef)\0\(job.pack)\0\(hash)"
                 let id = DreamInputs.hex(SHA256.hash(data: Data(identity.utf8)).prefix(16))
-                guard let ms = Int64(exactly: Double(job.locator.time) * 1000) else { continue }
+                var current = false
+                try db.run("SELECT status,error FROM jobs WHERE job_id=? AND scope_key=?", [id, scope]) { s in
+                    current = text(s, 0) != "skipped" || sqlite3_column_type(s, 1) != SQLITE_NULL
+                }
+                if current { continue }
+                // Replacing a locator invalidates the old claim (including a
+                // running decoder) and its draft, never the last published text.
+                let match = " WHERE source='wechat' AND source_ref=? AND pack=?"
+                let values = [job.sourceRef, job.pack]
+                try db.run("DELETE FROM jobs" + match, values)
+                try db.run("DELETE FROM staged_results" + match, values)
+                try db.run("DELETE FROM results" + match + " AND committed_batch_id IS NULL", values)
                 try db.run("""
-                    INSERT OR IGNORE INTO jobs(job_id,source,source_ref,pack,media_kind,locator_json,message_time_ms,
+                    INSERT INTO jobs(job_id,source,source_ref,pack,media_kind,locator_json,message_time_ms,
                         chat_title,sender,mine,direct_key,scope_key,status,attempts,enqueued_at)
-                    SELECT ?1,'wechat',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'pending',0,?12
-                    WHERE NOT EXISTS(SELECT 1 FROM results WHERE source='wechat' AND source_ref=?2 AND pack=?3)
-                    """, [id,
-                          job.sourceRef, job.pack, job.mediaKind, locator, String(ms), job.chatTitle, job.sender,
-                          job.mine.map { $0 ? "1" : "0" }, job.directKey, job.locator.peer, enqueued])
+                    VALUES(?,'wechat',?,?,?,?,?,?,?,?,?,?,'pending',0,?)
+                    """, [id, job.sourceRef, job.pack, job.mediaKind, locator, String(ms),
+                          String(job.chatTitle.prefix(500)), String(job.sender.prefix(200)),
+                          job.mine.map { $0 ? "1" : "0" }, job.directKey, scope, enqueued])
             }
             try db.exec("COMMIT")
             return sqlite3_total_changes(db.db) > 0
@@ -338,21 +531,66 @@ enum MediaQueueStore: Sendable {
 
     static func committedWatermark(root: URL, source: String) -> String? {
         try? database(root, missing: nil as String?) { db in
+            let ids = aliases(source)
             var result: String?
-            try db.run("SELECT max(committed_batch_id),count(*) FROM results WHERE source=? AND committed_batch_id IS NOT NULL",
-                       [source]) { s in
+            try db.run("SELECT value FROM meta WHERE key=?", ["source_gen:" + canonical(source)]) { result = text($0, 0) }
+            if let result { return result }
+            try db.run("SELECT max(committed_batch_id),count(*) FROM results WHERE source IN (?,?) AND committed_batch_id IS NOT NULL",
+                       [ids.first, ids.last]) { s in
                 if sqlite3_column_int64(s, 1) > 0 { result = "b\(sqlite3_column_int64(s, 0)):c\(sqlite3_column_int64(s, 1))" }
             }
             return result
         }
     }
 
+    private static func advance(_ source: String, in db: Database) throws {
+        try db.run("""
+            INSERT INTO meta(key,value) VALUES(?,'1')
+            ON CONFLICT(key) DO UPDATE SET value=CAST(meta.value AS INTEGER)+1
+            """, ["source_gen:" + canonical(source)])
+    }
+
     static func clearSource(root: URL, source: String) throws {
+        try revoke(root: root, source: source, disconnect: true) { commit in try commit() }
+    }
+
+    // Disconnect erases the source. An opt-out only retires unpublished
+    // claims. Such jobs may be picked up again on explicit re-enablement.
+    fileprivate static func revoke(root: URL, source: String, disconnect: Bool, obsolete: Candidate? = nil,
+                                   publish: (() throws -> Void) throws -> Void) throws {
         try database(root, access: .write, missing: ()) { db in
             try db.exec("BEGIN IMMEDIATE")
-            try db.run("DELETE FROM jobs WHERE source=?", [source])
-            try db.run("DELETE FROM results WHERE source=?", [source])
-            try db.exec("COMMIT")
+            let ids = aliases(source)
+            let values = [ids.first, ids.last]
+            let match = " WHERE source IN (?,?)"
+            if let obsolete {
+                // A reconnect may race a decoder's exit. Only retire the exact
+                // job that was in flight, never the replacement import.
+                let claim = "SELECT source,source_ref,pack FROM jobs WHERE job_id=? AND enqueued_at=?"
+                let key = [obsolete.id, obsolete.enqueued]
+                let owned = " WHERE (source,source_ref,pack) IN (\(claim))"
+                try db.run("DELETE FROM staged_results" + owned, key)
+                try db.run("DELETE FROM results" + owned + " AND committed_batch_id IS NULL", key)
+                try db.run("""
+                    UPDATE jobs SET status='skipped',started_at=NULL,finished_at=NULL,error=NULL,retry_at=0
+                    WHERE job_id=? AND enqueued_at=?
+                    """, key)
+            } else if disconnect {
+                try db.run("DELETE FROM jobs" + match, values)
+                try db.run("DELETE FROM results" + match, values)
+                try advance(source, in: db)
+            } else {
+                try db.run("""
+                    UPDATE jobs SET status='skipped',started_at=NULL,finished_at=NULL,error=NULL,retry_at=0
+                    WHERE source IN (?,?) AND (status IN ('pending','processing') OR
+                        (source,source_ref,pack) IN (SELECT source,source_ref,pack FROM staged_results
+                           UNION ALL SELECT source,source_ref,pack FROM results WHERE committed_batch_id IS NULL))
+                    """, values)
+                try db.run("DELETE FROM results" + match + " AND committed_batch_id IS NULL", values)
+            }
+            if obsolete == nil { try db.run("DELETE FROM staged_results" + match, values) }
+            try Task.checkCancellation()
+            try publish { try db.exec("COMMIT") }
         }
     }
 
@@ -373,6 +611,40 @@ enum MediaQueueStore: Sendable {
         try database(root, access: .coordinate, missing: State(), state)
     }
 
+    fileprivate struct Candidate: Sendable {
+        let source, id, enqueued: String
+    }
+
+    // Pin the CLI to a source so disconnecting A never kills B's decoder.
+    // W1 reclaims stale leases and reopens eligible skipped jobs on drain.
+    fileprivate static func nextJob(root: URL, now: Date) throws -> Candidate? {
+        try database(root, access: .coordinate, missing: nil as Candidate?) { db in
+            var target: Candidate?
+            var ready = "status='processing' OR (status='pending' AND retry_at<=?)"
+            var bindings = [String(Int64(now.timeIntervalSince1970))]
+            try db.run("SELECT 1 FROM jobs WHERE status='skipped' AND error IS NULL LIMIT 1") { _ in
+                let packs = installedPacks(root: root)
+                guard !packs.isEmpty else { return }
+                // Match the backend's recovery before ORDER BY, including a
+                // previously skipped job that predates the first pending job.
+                ready += """
+                     OR (status='skipped' AND error IS NULL AND source IN (SELECT value FROM json_each(?))
+                          AND pack IN (SELECT value FROM json_each(?)))
+                    """
+                for values in [enabledSources(root: root), packs] {
+                    bindings.append(String(decoding: try JSONEncoder().encode(values), as: UTF8.self))
+                }
+            }
+            try db.run("""
+                SELECT source,job_id,enqueued_at FROM jobs WHERE \(ready)
+                ORDER BY enqueued_at,rowid LIMIT 1
+                """, bindings) {
+                target = Candidate(source: text($0, 0), id: text($0, 1), enqueued: text($0, 2))
+            }
+            return target
+        }
+    }
+
     private static func state(_ db: Database) throws -> State {
         var value = State()
         try db.run("""
@@ -383,7 +655,10 @@ enum MediaQueueStore: Sendable {
                    (SELECT value FROM meta WHERE key='last_result_at'),
                    (SELECT value FROM meta WHERE key='last_batch_at'),
                    (SELECT max(started_at) FROM jobs WHERE status='processing')
-            FROM results WHERE committed_batch_id IS NULL
+            FROM (SELECT created_at FROM staged_results
+                  UNION ALL SELECT created_at FROM results r WHERE committed_batch_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM staged_results s WHERE s.source=r.source
+                                    AND s.source_ref=r.source_ref AND s.pack=r.pack))
             """) { s in
             value.pending = Int(sqlite3_column_int64(s, 0))
             value.processing = Int(sqlite3_column_int64(s, 1))
@@ -415,8 +690,23 @@ enum MediaQueueStore: Sendable {
             guard current.staged > 0, gate == nil || current.delay(at: now) == 0 else { return (batch, 0) }
             guard batch >= 0, batch < Int.max else { throw unavailable }
             let id = String(batch + 1), time = String(Int64(now.timeIntervalSince1970 * 1000))
+            var sources = Set<String>()
+            try db.run("SELECT source FROM staged_results UNION SELECT source FROM results WHERE committed_batch_id IS NULL") {
+                sources.insert(canonical(text($0, 0)))
+            }
             try db.run("UPDATE results SET committed_batch_id=?,committed_at=? WHERE committed_batch_id IS NULL",
                        [id, time])
+            // The newer staged copy wins if a legacy draft shares its key.
+            let fields = """
+                source,source_ref,pack,media_kind,message_time_ms,chat_title,sender,mine,
+                direct_key,scope_key,content_hash,extracted_text,created_at
+                """
+            try db.run("""
+                INSERT OR REPLACE INTO results(\(fields),committed_batch_id,committed_at)
+                SELECT \(fields),?,? FROM staged_results
+                """, [id, time])
+            try db.exec("DELETE FROM staged_results")
+            for source in sources { try advance(source, in: db) }
             try db.run("INSERT OR REPLACE INTO meta(key,value) VALUES('last_batch_id',?),('last_batch_at',?)",
                        [id, time])
             try Task.checkCancellation()
@@ -435,7 +725,7 @@ enum MediaQueueStore: Sendable {
     typealias Runner = @Sendable (URL) async throws -> Void
     typealias Busy = @MainActor @Sendable () -> Bool
     private let clock: @Sendable () -> Date
-    private let runner: Runner
+    private let runner: Runner?
     private let busy: Busy
     private var observers = Set<AnyCancellable>()
     private var root: URL?
@@ -443,11 +733,15 @@ enum MediaQueueStore: Sendable {
     private var wake: Task<Void, Never>?
     private var again = false
     private var removals = [String: Task<Void, Never>]()
+    private var runGeneration = [String: UInt64]()
+    private var drainingJob: MediaQueueStore.Candidate?
+    private var retired = [String: MediaQueueStore.Candidate]()
+    private var grants = Set<String>()
     private var backoff = 1.0
 
     init(clock: @escaping @Sendable () -> Date = { Date() },
          busy: @escaping Busy = { DreamRuntime.shared.busy },
-         runner: @escaping Runner = { try await MediaQueueRuntime.runPython($0) }) {
+         runner: Runner? = nil) {
         self.clock = clock
         self.busy = busy
         self.runner = runner
@@ -463,20 +757,31 @@ enum MediaQueueStore: Sendable {
         if self.root == root { kick(); return }
         stop()
         self.root = root
+        grants = MediaQueueStore.enabledSources(root: root)
         let clear = Notification.Name("oddot.mediaQueue.clearSource")
-        for name in [Notification.Name("oddot.mediaQueue.kick"), Notification.Name("oddot.multimodal.changed"),
-                     clear, NSApplication.didBecomeActiveNotification] {
+        let changed = Notification.Name("oddot.multimodal.changed")
+        for name in [Notification.Name("oddot.mediaQueue.kick"), changed, clear, NSApplication.didBecomeActiveNotification] {
             NotificationCenter.default.publisher(for: name).sink { [weak self] note in
-                let source = note.userInfo?["source"] as? String
-                Task { @MainActor [weak self] in
+                let source = (note.userInfo?["source"] as? String).map(MediaQueueStore.canonical)
+                let enabled = note.userInfo?["enabled"] as? Bool
+                let handle: @MainActor @Sendable () -> Void = { [weak self] in
                     guard let self, self.root == root else { return }
-                    if name == clear {
-                        guard let source, !source.isEmpty else { return }
-                        self.clear(source, root: root)
-                    } else {
+                    if let source, !source.isEmpty, name == clear || name == changed {
+                        let active = name != clear && (enabled ?? MediaQueueStore.isMultimodalEnabled(source: source, root: root))
+                        self.transition(source, root: root, active: active, disconnect: name == clear)
+                    } else if name != clear {
+                        if name == changed || name == NSApplication.didBecomeActiveNotification {
+                            let current = MediaQueueStore.enabledSources(root: root)
+                            for id in current.symmetricDifference(self.grants) {
+                                self.transition(id, root: root, active: current.contains(id), disconnect: false)
+                            }
+                        }
                         self.kick()
                     }
                 }
+                // Preserve the order of back-to-back disconnect/re-enable events.
+                if Thread.isMainThread { MainActor.assumeIsolated { handle() } }
+                else { DispatchQueue.main.async(execute: handle) }
             }.store(in: &observers)
         }
         kick()
@@ -489,6 +794,10 @@ enum MediaQueueStore: Sendable {
         wake = nil
         // Keep the slot occupied until its child has actually exited.
         drain?.cancel()
+        drainingJob = nil
+        retired.removeAll()
+        grants.removeAll()
+        for source in runGeneration.keys { runGeneration[source, default: 0] += 1 }
         for task in removals.values { task.cancel() }
         removals.removeAll()
         again = false
@@ -499,28 +808,53 @@ enum MediaQueueStore: Sendable {
         NotificationCenter.default.post(name: .init("oddot.mediaQueue.updated"), object: nil)
     }
 
-    // Python finishes only a still-claimed job. Delete that claim immediately
-    // on disconnect without terminating a decoder working on another source.
-    private func clear(_ source: String, root: URL) {
-        guard removals[source] == nil else { return }
+    // A reconnect supersedes *all* retries for the earlier disconnect. The
+    // token is checked at COMMIT too, in case SQLite waited for a writer.
+    private func transition(_ source: String, root: URL, active: Bool, disconnect: Bool) {
+        if active { grants.insert(source) } else { grants.remove(source) }
+        runGeneration[source, default: 0] += 1
+        let generation = runGeneration[source]!
+        removals.removeValue(forKey: source)?.cancel()
+        if !active, let job = drainingJob, MediaQueueStore.canonical(job.source) == source {
+            retired[source] = job
+            drain?.cancel()
+        }
+        let obsolete = active ? retired[source] : nil
+        guard !active || obsolete != nil else { kick(); return }
+        let prior = retired[source] == nil ? nil : drain
+        let wasDisabled = !MediaQueueStore.isMultimodalEnabled(source: source, root: root)
+        let current: Busy = { [weak self] in self?.root == root && self?.runGeneration[source] == generation }
         removals[source] = Task.detached(priority: .utility) { [weak self] in
+            // A runner that ignores cancellation may still write a draft.
+            // Retire it before the next drain is allowed to publish anything.
+            await prior?.value
             var delay = 1
-            while !Task.isCancelled {
+            while !Task.isCancelled, await current() {
                 do {
-                    try MediaQueueStore.clearSource(root: root, source: source)
+                    try MediaQueueStore.revoke(root: root, source: source, disconnect: disconnect, obsolete: obsolete) { commit in
+                        try DispatchQueue.main.sync {
+                            try MainActor.assumeIsolated {
+                                guard current(), !Task.isCancelled,
+                                      active || !wasDisabled || !MediaQueueStore.isMultimodalEnabled(source: source, root: root)
+                                else { return }
+                                try commit()
+                            }
+                        }
+                    }
                     break
                 } catch {
                     do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                     delay = min(delay * 2, 60)
                 }
             }
-            await self?.didClear(source, root: root)
+            await self?.didClear(source, root: root, generation: generation)
         }
     }
 
-    private func didClear(_ source: String, root: URL) {
-        guard self.root == root, !Task.isCancelled else { return }
+    private func didClear(_ source: String, root: URL, generation: UInt64) {
+        guard self.root == root, runGeneration[source] == generation, !Task.isCancelled else { return }
         removals[source] = nil
+        retired[source] = nil
         Self.updated()
         kick()
     }
@@ -529,11 +863,20 @@ enum MediaQueueStore: Sendable {
         guard let root else { return }
         wake?.cancel()
         wake = nil
-        guard drain == nil else { again = true; return }
+        guard drain == nil, removals.isEmpty else { again = true; return }
         again = false
-        drain = Task.detached(priority: .utility) { [weak self, clock, runner, busy] in
+        let generation = runGeneration
+        let blocked: Busy = { [weak self, busy] in
+            guard let self, self.root == root, self.runGeneration == generation, self.removals.isEmpty else { return true }
+            return busy()
+        }
+        drain = Task.detached(priority: .utility) { [weak self, clock, runner] in
             do {
-                let delay = try await Self.step(root: root, clock: clock, runner: runner, busy: busy)
+                let delay = try await Self.step(root: root, clock: clock, runner: runner, busy: blocked) { [weak self] job in
+                    guard let self, self.root == root, self.runGeneration == generation, self.removals.isEmpty
+                    else { throw CancellationError() }
+                    self.drainingJob = job
+                }
                 await self?.finished(delay: delay)
             } catch {
                 await self?.finished(delay: nil, failed: !Task.isCancelled)
@@ -543,6 +886,7 @@ enum MediaQueueStore: Sendable {
 
     private func finished(delay: TimeInterval?, failed: Bool = false) {
         drain = nil
+        drainingJob = nil
         guard root != nil else { return }
         if again { kick(); return }
         let interval = failed ? backoff : delay
@@ -571,7 +915,8 @@ enum MediaQueueStore: Sendable {
     }
 
     private nonisolated static func step(root: URL, clock: @escaping @Sendable () -> Date,
-                                         runner: Runner, busy: @escaping Busy) async throws -> TimeInterval? {
+                                         runner: Runner?, busy: @escaping Busy,
+                                         begin: @MainActor @Sendable (MediaQueueStore.Candidate) throws -> Void) async throws -> TimeInterval? {
         try Task.checkCancellation()
         let state = try MediaQueueStore.state(root: root)
         let now = clock()
@@ -581,9 +926,12 @@ enum MediaQueueStore: Sendable {
         }
         // Only the backend may reclaim a processing lease after a crash.
         if state.processing > 0 && now.timeIntervalSince1970 - state.started <= 300 { return min(delay ?? 10, 10) }
-        guard state.pending > 0 || state.processing > 0 else { return delay }
-        let retry = state.processing > 0 ? 0 : state.nextRetry - now.timeIntervalSince1970
-        guard retry <= 0 else { return min(delay ?? retry, retry) }
+        guard let job = try MediaQueueStore.nextJob(root: root, now: now) else {
+            guard state.pending > 0 else { return delay }
+            let retry = max(1, state.nextRetry - now.timeIntervalSince1970)
+            return min(delay ?? retry, retry)
+        }
+        try await begin(job)
 
         // A slow decoder must not postpone a quiet-window commit indefinitely.
         let timer = delay.map { seconds in
@@ -595,7 +943,8 @@ enum MediaQueueStore: Sendable {
         }
         defer { timer?.cancel() }
         try Task.checkCancellation()
-        try await runner(root)
+        if let runner { try await runner(root) }
+        else { try await runPython(root, source: job.source) }
         try Task.checkCancellation()
         // Reopen WAL sidecars before observers make their read-only badge queries.
         let next = try MediaQueueStore.state(root: root)
@@ -608,13 +957,13 @@ enum MediaQueueStore: Sendable {
         return 0
     }
 
-    private nonisolated static func runPython(_ root: URL) async throws {
+    private nonisolated static func runPython(_ root: URL, source: String) async throws {
         let resources = ConnectorRuntime.resources
         let process = Process()
         process.executableURL = resources.appendingPathComponent("python/bin/python3.12")
         process.currentDirectoryURL = resources.appendingPathComponent("modules")
         process.arguments = ["-B", "-m", "oddot_connectors.media_queue", "drain",
-                             "--data-home", root.path, "--limit", "1"]
+                             "--data-home", root.path, "--limit", "1", "--source", source]
         var env = OddotEdition.connectorEnvironment
         env["ODDOT_DATA_HOME"] = root.path
         env["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path

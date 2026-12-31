@@ -126,9 +126,10 @@ struct DreamInputs {
     // attachment may finish long after its original message was indexed.
     private mutating func media(_ source: String) throws {
         guard !lookupOnly.contains(source) else { return }
-        for item in try MediaQueueStore.visibleResults(root: root, source: source, start: start, end: end) {
+        for item in try MediaQueueStore.committedResults(root: root, source: source, start: start, end: end,
+                                                        referencesOnly: referencesOnly) {
             try Task.checkCancellation()
-            append(source, key: item.key, date: item.messageDate, title: item.title, text: item.extractedText,
+            append(source, key: item.key, date: item.messageDate, title: referencesOnly ? "" : item.title, text: item.extractedText,
                    mine: item.mine, directKey: item.directKey)
         }
     }
