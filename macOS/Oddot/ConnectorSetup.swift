@@ -39,7 +39,7 @@ struct SetupRequest: Encodable, Sendable {
         return payload
     }
 
-    func run() -> SetupReply {
+    func run(root: URL = OddotEdition.appSupportURL) -> SetupReply {
         let failed = SetupReply(ok: false, error: "runtime")
         guard let url = Bundle.main.executableURL, ConnectorRuntime.installed,
             let bytes = try? JSONEncoder().encode(wireRequest()), bytes.count <= 2_097_152
@@ -49,6 +49,7 @@ struct SetupRequest: Encodable, Sendable {
         let output = Pipe()
         p.executableURL = url
         p.environment = ProcessInfo.processInfo.environment.merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
+        p.environment?["ODDOT_DATA_HOME"] = root.path
         p.arguments = ConnectorAccount.arguments(source, "--setup")
         p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         p.standardInput = input
@@ -77,10 +78,10 @@ struct SetupRequest: Encodable, Sendable {
 enum ConnectorSetupDefaults {
     // Check configuration presence only. The provider validates the actual
     // identity on an explicit request to list supported repositories or chats.
-    static func preferCLI(_ id: String, home: URL) -> Bool {
+    static func preferCLI(_ id: String, home: URL, root: URL? = nil) -> Bool {
         guard ["github","feishu"].contains(id) else {return false}
         let fm = FileManager.default
-        let location = OddotEdition.appSupportURL(in: home).appendingPathComponent(id)
+        let location = (root ?? OddotEdition.appSupportURL(in: home)).appendingPathComponent(id)
         if fm.fileExists(atPath: location.appendingPathComponent("use-token").path) {return false}
         if id == "feishu" {
             return fm.isExecutableFile(atPath:location.appendingPathComponent("lark-cli").path)
@@ -118,7 +119,7 @@ struct ConnectorSetup: View {
     @State private var processingSlowly = false
     @State private var activeRequest: UUID?
     @State private var attemptedDefaults = false
-    @ObservedObject private var editingHub = ConnectorHub.shared
+    @ObservedObject var editingHub = ConnectorHub.shared
     func t(_ zh: String, _ en: String) -> String { app.t(zh, en) }
     func label(_ r: SetupRow) -> String {
         if id == "oddot" {
@@ -243,14 +244,15 @@ struct ConnectorSetup: View {
             source: item.id, operation: op, account: account, secret: ["token", "gmail_app", "feishu_oauth"].contains(op) ? secret : "", selected: selected.sorted(),
             revision: result?.revision ?? "", path: path, days: days, chat: chat)
         if ["token", "gmail_app", "feishu_oauth"].contains(op) {secret = ""}
+        let root = editingHub.root
         Task { @MainActor in
-            let reply = await Task.detached(priority: .userInitiated) { req.run() }.value
+            let reply = await Task.detached(priority: .userInitiated) { req.run(root: root) }.value
             activeRequest = nil
             processingSlowly = false
             busy = false
             failed = !reply.ok
             if reply.ok {
-                let hub=ConnectorHub.shared
+                let hub = editingHub
                 if op=="folder",["zoom","tencent-meeting"].contains(id), var choice=hub.items.first(where:{$0.id==id})?.timing {
                     choice.file=URL(fileURLWithPath:req.path).standardizedFileURL.path
                     if !hub.setTiming(id,choice){failed=true;feedback=t("无法保存所选目录","Could not remember folder");return}
@@ -276,6 +278,7 @@ struct ConnectorSetup: View {
                         ? t("已更新登录方式。请读取范围并勾选项目。", "Access updated. Load and select items.")
                         : t("已连接。请点「同步」并检查后台授权。", "Connected. Sync and check background access.")
                 case "disconnect":
+                    hub.mediaSourceDisconnected(item.id)
                     connectedThisVisit = false
                     result = nil
                     feedback = t("已移除本机凭据，历史缓存仍保留。", "Local credential removed. Cache retained.")
@@ -307,7 +310,7 @@ struct ConnectorSetup: View {
                 }
                 if code.hasPrefix("browser_bound_") || ["bound_pending","stale","missing_scope","account_changed","source_changed","wrong_profile"].contains(code) { result=nil }
             }
-            if !["inventory", "check"].contains(op) { ConnectorHub.shared.refresh() }
+            if !["inventory", "check"].contains(op) { editingHub.refresh() }
         }
     }
     func ask(_ op: String) { pending = op }
@@ -632,7 +635,7 @@ struct ConnectorSetup: View {
                     mode = 0
                     failed = true
                     feedback = failure.hint(item.title(app.english), english: app.english)
-                } else if social && ConnectorSetupDefaults.preferCLI(item.id, home: FileManager.default.homeDirectoryForCurrentUser) {
+                } else if social && ConnectorSetupDefaults.preferCLI(item.id, home: FileManager.default.homeDirectoryForCurrentUser, root: editingHub.root) {
                     mode = id == "feishu" ? 2 : 1
                 }
                 #if !ODDOT_MEMORY_TEST && !ODDOT_PREVIEW && !ODDOT_ASSISTANT_FIXTURE
@@ -659,7 +662,7 @@ struct ConnectorSetup: View {
             }
             .sheet(isPresented: $imap) {
                 ConnectorIMAP { action in
-                    ConnectorHub.shared.perform(action, id: id, project: app.projectRoot, english: app.english)
+                    editingHub.perform(action, id: id, project: app.projectRoot, english: app.english)
                     dismiss()
                 }.environmentObject(app)
             }

@@ -410,7 +410,7 @@ struct ConnectorExchange:View {
                 Button(app.t("刷新","Refresh"),systemImage:"arrow.clockwise"){Task{await refresh()}}
                     .disabled(waiting || downloading || catalogCache.stagingID != nil)
             }
-            Text(app.t("已连接","Connected")).font(.headline)
+            Text(app.t("分享已有连接", "Share connected sources")).font(.headline)
             if !hub.items.contains(where:\.connected) {
                 Text(app.t("还没有已连接的来源。可以从下方下载，也可以导入本机文件。","No connected sources. Download below or import a local file."))
                     .font(.callout).foregroundStyle(Aizuri.secondary)
