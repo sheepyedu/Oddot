@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import time
 import sys
 import traceback
 
@@ -23,7 +25,7 @@ def reply(body, restricted):
     prefix = "Current question (JSON): "
     token = json.loads(next(line[len(prefix):] for line in body.splitlines() if line.startswith(prefix)))
     assert re.fullmatch("DIR_[A-Z0-9_]+", token)
-    assert restricted == (token in {"DIR_MEMORY", "DIR_SELECTED", "DIR_MOBILE_A", "DIR_MOBILE_NEW"})
+    assert restricted == (token in {"DIR_MEMORY", "DIR_MEMORY_NEXT", "DIR_SELECTED", "DIR_SELECTED_NEXT", "DIR_MOBILE_A", "DIR_MOBILE_NEW", "DIR_MOBILE_GUIDE"})
     if restricted:
         assert CWD.parent == Path((WORLD / "temporary-root").read_text()).resolve()
         assert CWD.name.startswith("Oddot-DS-Claude-Home-" if WORLD.name == "DEEPSEEK" else "Oddot-Home-")
@@ -91,6 +93,13 @@ def codex():
             else:
                 assert restricted is not None
                 text = reply(prompt, restricted)
+                if text == "DIR_MOBILE_GUIDE restricted":
+                    assert select.select([sys.stdin], [], [], 12)[0], "timed out waiting for phone guidance"
+                    guide = json.loads(sys.stdin.readline())
+                    assert guide["method"] == "turn/steer" and guide["params"]["expectedTurnId"] == "turn"
+                    assert guide["params"]["input"][0]["text"] == "DIR_STEER"
+                    send(id=guide["id"], result={"turnId": "turn"})
+                    time.sleep(0.15)
             send(method="item/completed", params={"threadId": session, "turnId": "turn",
                  "item": {"id": "final", "type": "agentMessage", "text": text}})
             send(method="turn/completed", params={"threadId": session, "turn": {"id": "turn", "status": "completed"}})

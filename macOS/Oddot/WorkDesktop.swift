@@ -525,7 +525,19 @@ struct DesktopAwareDrop: ViewModifier {
             if let id=mark.stable,let directory=mark.directory,pinned[id]==nil {pinned[id]=directory}
         }
         for row in list where row.provider==agent {
-            let channel=known[row.native] ?? DesktopChannel(agent,folder:row.folder,record:row,restoring:pinned[row.managedID])
+            var channel=known[row.native] ?? DesktopChannel(agent,folder:row.folder,record:row,restoring:pinned[row.managedID])
+            // The first listing may have preceded a volume mount. Replace only
+            // an unused placeholder, never a channel whose pin stopped resolving.
+            let id=channel.id
+            if channel.directory == nil,known[row.native] != nil,id == row.managedID,
+               channel.folder.path == row.folder.path,pinned[id] == nil,
+               !bookmarks.contains(where:{$0.route==id && $0.directory != nil}),
+               NativeDestinations.shared.targets[id] == nil,
+               channel.live == nil,flight != id,loadingHistory != id,pagingHistory != id,
+               drafts[id]?.isEmpty != false,turns[id]?.isEmpty != false,!cards.contains(where:{$0.route==id}),
+               let pin=ChatDirectory.local(row.folder),pin.url.path == row.folder.standardizedFileURL.path {
+                channel=DesktopChannel(agent,folder:row.folder,record:row,restoring:pin)
+            }
             channel.refresh(row)
             registry[channel.id]=channel
             available.append(channel.entry)

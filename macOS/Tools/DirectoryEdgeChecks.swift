@@ -121,6 +121,30 @@ import Foundation
             try check(!wire.contains("workingDirectory") && !wire.contains("A-private") && !wire.contains("B-private"),
                       "mobile history exposed local paths")
         }
+        if OddotEdition.isCodex {
+            // The phone's default selected-only turn must allow guidance even
+            // when the Mac is set to Full and the original project is offline.
+            let offline = root.appendingPathComponent("offline")
+            try fm.moveItem(at: a, to: offline)
+            let start = try await rpc("chat.send", ["text": "DIR_MOBILE_GUIDE", "chat_id": origin.id.uuidString])
+            guard let turn = start.mobileString("turn_id") else { throw Failure.check("phone turn") }
+            let guide: MobileJSON = ["chat_id": origin.id.uuidString, "turn_id": turn, "text": "DIR_STEER"]
+            var accepted = false
+            for _ in 0..<100 where !accepted && app.isChatPending(origin.id) {
+                try await Task.sleep(for: .milliseconds(40))
+                let receipt = try await rpc("chat.steer", guide)
+                accepted = receipt.mobileBool("accepted") == true
+                if receipt.mobileString("status") != "declined" { break }
+            }
+            try check(accepted, "Mac Full must not block the phone's selected-only guidance")
+            try await DirectoryHomeChecks.waitForTurn(app, origin.id)
+            let entries = app.desk.chats.first(where: { $0.id == origin.id })?.entries.suffix(3) ?? []
+            try check(entries.map(\.text) == ["DIR_MOBILE_GUIDE", "DIR_STEER", "DIR_MOBILE_GUIDE restricted"]
+                && entries.allSatisfy { $0.scope == "selected" && $0.workingDirectory == aPin }
+                && app.draft == "Mac draft" && app.chatInput.folder == bPin.url && app.effectiveHomeAccess == .full,
+                "phone guidance changed scope or disturbed another draft")
+            try fm.moveItem(at: offline, to: a)
+        }
         app.setHomeGroup(WorkPeerGroup(), chat: landing)
         try check(app.activeChat?.workingDirectory == bPin, "first group ignored landing selection")
         app.openChat(nil, restoring: false)
@@ -133,7 +157,7 @@ import Foundation
         voice.cancel() // Synchronous cancellation precedes the fixture's text-model task.
 
         app.pending = origin.id
-        guard let latest = app.desk.chats.first(where: { $0.id == origin.id })?.entries.last(where: { $0.user }) else {
+        guard let latest = app.desk.chats.first(where: { $0.id == origin.id })?.entries.last(where: { $0.user && $0.guidance != true }) else {
             throw Failure.check("mobile question missing")
         }
         let delayed = WorkChain(chat: origin.id, question: latest.id, app: app, session: work)

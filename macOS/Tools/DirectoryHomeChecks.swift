@@ -232,12 +232,36 @@ import Foundation
         try report(app, old, in: p.workspace, content: "default")
         print("PASS separate-process relaunch, folder-only changes and same-name transcript files")
 
+        if OddotEdition.isDeepSeek {
+            // The queue uses the selected profile. ODDOT_MEMORY_TEST uses a process-only vault.
+            var profile = DeepSeekPreset.custom.profile()
+            profile.name = "Fixture"
+            profile.baseURL = "https://mock.invalid"
+            profile.wireFormat = .anthropicMessages
+            profile.model = "probe"
+            _ = try DeepSeekProviderStore.shared.save(profile, apiKey: "sk-directory-test-only", activate: true)
+        }
+        defer { DeepSeekProviderStore.profileDefaults.removePersistentDomain(forName: DeepSeekProviderStore.isolatedDomain) }
+        let offline = p.root.appendingPathComponent("offline")
+        try fm.moveItem(at: p.b, to: offline)
+        app.refreshChatDirectory()
+        try check(app.chatInput.folder == nil, "offline project should not redirect")
         for (access, token) in [(HomeAccess.memory, "DIR_MEMORY"), (.selected, "DIR_SELECTED")] {
             app.homeAccess = access
-            try await send(app, token, in: nil)
-            try check(!fm.fileExists(atPath: p.b.appendingPathComponent(token + ".marker").path), "read-only leak")
+            let chat = try start(app, token)
+            app.draft = token + "_NEXT"
+            try check(app.enqueueHome(mainChat: true) && app.upNext.count == 1, "offline restricted queue")
+            try await finish(app, chat, token + "_NEXT", in: nil)
+            try check(app.upNext.isEmpty && app.activeChat?.entries.dropLast(2).last?.text == token + " restricted",
+                      "restricted queue should run both turns in order")
+            try check(!fm.fileExists(atPath: p.b.path), "read-only turn recreated a missing project")
         }
         app.homeAccess = .full
+        app.draft = "DIR_OFFLINE_FULL"
+        submit(app)
+        try check(!app.currentChatBusy && app.draft == "DIR_OFFLINE_FULL", "full access must still fail closed")
+        try fm.moveItem(at: offline, to: p.b)
+        app.refreshChatDirectory()
         try active(app, p.b, "read-only turns preserve the full-access folder")
         try await send(app, "DIR_RESTORED", in: p.b)
         print("PASS read-only and selected-only temporary cwd and provider controls")

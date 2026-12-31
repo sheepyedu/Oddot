@@ -7,11 +7,45 @@ import Foundation
     private static func check(_ ok:Bool,_ label:String) throws {
         if !ok {throw Failure.check(label)}
     }
+    private static func checkLateMount(_ root:URL,other:URL) throws {
+        let fm=FileManager.default
+        let mount=root.appendingPathComponent("late-mount",isDirectory:true)
+        let tab=WorkDesktopSession()
+        func record() -> DesktopRecord {
+            DesktopRecord(provider:.codex,native:UUID().uuidString,title:"Offline",folder:mount,updated:Date())
+        }
+        let clean=record(),draft=record(),running=record(),saved=record(),moved=record()
+        var rows=[clean,draft,running,saved,moved]
+        tab.targets=tab.listedChannels(rows,agent:.codex)
+        try check(tab.targets.count==rows.count && tab.targets.allSatisfy{$0.channel?.directory == nil},
+                  "offline catalog rows have no initial directory identity")
+        tab.select(draft.managedID)
+        tab.draft="do not rebind"
+        tab.turns[running.managedID]=[.init(id:UUID(),text:"pending")]
+        let bookmark=DesktopBookmark(owner:UUID(),route:saved.managedID,stable:saved.managedID,
+                                     orcaHost:nil,windowMode:false,directory:ChatDirectory.local(other))
+        rows[4].folder=other
+        try fm.createSymbolicLink(at:mount,withDestinationURL:other)
+        tab.targets=tab.listedChannels(rows,agent:.codex,restoring:[bookmark])
+        try check(tab.targets.allSatisfy{$0.channel?.available == false},"offline path cannot redirect via symlink")
+        try fm.removeItem(at:mount)
+        try fm.createDirectory(at:mount,withIntermediateDirectories:false)
+        tab.targets=tab.listedChannels(rows,agent:.codex,restoring:[bookmark])
+        let recovered=tab.targets.filter{$0.channel?.available == true}
+        try check(recovered.map(\.id)==[clean.managedID] && recovered.first?.channel?.resolvedFolder?.path==mount.path &&
+                  tab.draft=="do not rebind" && tab.folderUnavailable,
+                  "only the unchanged, unused and unbookmarked offline channel recovers")
+        try fm.moveItem(at:mount,to:root.appendingPathComponent("unmounted"))
+        try fm.createDirectory(at:mount,withIntermediateDirectories:false)
+        tab.targets=tab.listedChannels(rows,agent:.codex,restoring:[bookmark])
+        try check(tab.targets.allSatisfy{$0.channel?.available == false},"recovered identity cannot be rebound again")
+    }
     static func run(_ root:URL) async throws {
         let fm=FileManager.default
         let a=root.appendingPathComponent("A 项目/same",isDirectory:true)
         let b=root.appendingPathComponent("B 项目/same",isDirectory:true)
         for url in [a,b] {try fm.createDirectory(at:url,withIntermediateDirectories:true)}
+        try checkLateMount(root,other:a)
         let builtin=ConnectorBridge.home.appendingPathComponent("Workspace",isDirectory:true)
         let alternate=WorkHost(id:"other",name:"Other")
         let tab=WorkDesktopSession()

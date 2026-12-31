@@ -571,7 +571,12 @@ struct PersonalDesk: Codable {
         var team: WorkJournal?
         var waiting: Date?
         let directory: ChatDirectory
-        init(chat: UUID, request: UUID, directory: ChatDirectory) {
+        let access: HomeAccess
+        // A phone can request selected-only access while the Mac stays on Full.
+        let hostAccess: HomeAccess
+        init(chat: UUID, request: UUID, directory: ChatDirectory, access: HomeAccess, hostAccess: HomeAccess) {
+            self.hostAccess = hostAccess
+            self.access = access
             self.chat = chat
             self.request = request
             self.directory = directory
@@ -708,8 +713,14 @@ struct PersonalDesk: Codable {
         loadedMemoryChat = session
         return session
     }
+    // A restricted turn uses a disposable cwd. Preserve the selected identity,
+    // even offline, but never let a different project or access level take over.
+    private func matchesHomeRoute(_ chat: UUID, _ access: HomeAccess, _ binding: ChatDirectory) -> Bool {
+        guard binding == chatDirectoryBinding(chat) else { return false }
+        return access != .full || binding.resolve() != nil
+    }
     private func guideRouteValid(_ run: HomeRun) -> Bool {
-        guard let url = run.directory.resolve(), directoryForChat(run.chat) == url else { return false }
+        guard run.hostAccess == effectiveHomeAccess, matchesHomeRoute(run.chat, run.access, run.directory) else { return false }
         if OddotEdition.isDeepSeek {
             guard let digest = run.routeDigest,
                   digest == DeepSeekHarness.interactiveConfig?.routeDigest,
@@ -756,9 +767,9 @@ struct PersonalDesk: Codable {
     private var pausedChats = Set<UUID>()
     var upNext: [FollowUp] { followUps.filter { $0.chat == chatID } }
     private func sameContext(_ card: FollowUp, steering: Bool = false) -> Bool {
-        guard chatID == card.chat, effectiveHomeAccess == card.access,
-              let folder = card.binding?.resolve(), folder == card.directory,
-              directoryForChat(card.chat) == folder, chatInput.folder == folder else { return false }
+        guard chatID == card.chat, effectiveHomeAccess == card.access, let binding = card.binding,
+              matchesHomeRoute(card.chat, card.access, binding),
+              card.access != .full || (binding.url == card.directory && chatInput.folder == binding.url) else { return false }
         if OddotEdition.isDeepSeek { return card.route?.stillSelected == true && homeProviderReady }
         return chatInput.agent == card.provider && (!steering || (guideDriver?.options ?? chatInput.options) == card.model)
     }
@@ -811,10 +822,11 @@ struct PersonalDesk: Codable {
         guard attachmentBatch(agent: OddotEdition.isDeepSeek ? .claude : chatInput.agent, selection: chatInput.composerOptions,
                               access: effectiveHomeAccess, promptBytes: body.utf8.count, interactive: interactiveAttachments,
                               queued: true, includeRejected: mainChat, prepared: prepared) != nil else { return false }
-        guard let binding = chatDirectoryBinding(chatID), let url = binding.resolve(),
-              url == chatInput.folder else { showDirectoryError(); return false }
+        guard let binding = chatDirectoryBinding(chatID),
+              effectiveHomeAccess != .full || (binding.resolve() != nil && binding.url == chatInput.folder)
+        else { showDirectoryError(); return false }
         followUps.append(FollowUp(chat:chatID, access:effectiveHomeAccess, model:chatInput.composerOptions,
-                                  provider:chatInput.agent, directory:url, binding:binding, text:body,
+                                  provider:chatInput.agent, directory:binding.url, binding:binding, text:body,
                                   files:chatInput.files, memories:chosen, route:mainChat ? route?.frozenForHomeTurn() : route, mainChat:mainChat))
         chatInput.files = []
         chosen = []
@@ -876,7 +888,7 @@ struct PersonalDesk: Codable {
     }
     func canGuide(_ item: FollowUp) -> Bool {
         !item.guiding && !item.uncertain && item.files.isEmpty && item.memories.isEmpty
-            && item.text.utf8.count <= 32000 && homeRuns[item.chat] != nil && sameContext(item, steering: true)
+            && item.text.utf8.count <= 32000 && homeRuns[item.chat]?.access == item.access && sameContext(item, steering: true)
             && !hasPrivateTodoReference(item.text)
             && canSteerCurrentTurn
             && (!OddotEdition.isDeepSeek || item.route?.routeDigest == guideRouteDigest)
@@ -1537,7 +1549,7 @@ struct PersonalDesk: Codable {
             thread.configuration = ConversationConfiguration(agent, selection)
         }
         thread.entries.append(question)
-        let run = HomeRun(chat: id, request: request, directory: binding)
+        let run = HomeRun(chat: id, request: request, directory: binding, access: access, hostAccess: effectiveHomeAccess)
         desk.chats = [thread] + desk.chats.filter { $0.id != id }
         chatID = id
         homeRuns[id] = run
