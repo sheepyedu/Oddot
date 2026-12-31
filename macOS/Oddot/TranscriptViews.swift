@@ -13,6 +13,8 @@ extension EnvironmentValues {
 
 struct TranscriptUserText: View {
     let text: String
+    var size: CGFloat = 15
+    var english = OddotLanguage.english
     @State private var expanded = false
     var body: some View {
         if let reply = TranscriptQuote.split(text) {
@@ -24,14 +26,17 @@ struct TranscriptUserText: View {
                         Image(systemName:expanded ? "chevron.down" : "arrowshape.turn.up.left")
                     }
                 }.buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(Aizuri.accent)
-                Text(verbatim:reply.excerpt)
-                    .font(.callout).foregroundStyle(Aizuri.secondary).lineLimit(expanded ? nil : 2)
-                    .textSelection(.enabled).padding(.leading,9)
+                SelectablePlainTextView(text: reply.excerpt, english: english, size: 12, color: Aizuri.secondary,
+                                        lineLimit: expanded ? 0 : 2)
+                    .padding(.leading,9)
                     .overlay(alignment:.leading) { Rectangle().fill(Aizuri.accent).frame(width:2) }
-                if !reply.rest.isEmpty { Text(verbatim:reply.rest).textSelection(.enabled) }
+                if !reply.rest.isEmpty {
+                    SelectablePlainTextView(text: reply.rest, english: english, size: size)
+                        .environment(\.transcriptBlock, 1)
+                }
             }
         } else {
-            Text(verbatim:text).textSelection(.enabled)
+            SelectablePlainTextView(text: text, english: english, size: size)
         }
     }
 }
