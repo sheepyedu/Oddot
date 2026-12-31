@@ -33,9 +33,11 @@ enum DreamCoverageBuilder {
     ) -> [SourceCoverageSnapshot] {
         var counts = [String: Int]()
         var excerpts = Set<String>()
+        var noteGaps = Set<String>()
         for row in batch.rows where start <= row.date && row.date < end {
             counts[row.source, default: 0] += 1
             if row.text.hasSuffix(" [节选]") { excerpts.insert(row.source) }
+            if let reason = row.noteReadback?.gap { noteGaps.insert(reason) }
         }
         let missing = Set(batch.unavailable)
         // Desktop activity can be included automatically, outside the connector selection.
@@ -52,6 +54,7 @@ enum DreamCoverageBuilder {
                 // The clipping counter belongs to the whole batch, not to a single source.
                 status = .partial
                 note = excerpts.contains(source) ? "truncated" : "batch_clipped_\(batch.clipped)"
+                if source == "notes", !noteGaps.isEmpty { note = noteGaps.sorted().joined(separator: ",") }
             } else {
                 status = .complete
             }

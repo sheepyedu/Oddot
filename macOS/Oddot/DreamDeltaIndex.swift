@@ -26,6 +26,7 @@ struct DreamDeltaIndex: Sendable {
     let offsets: [String: Int]
     let deltaRefs: Set<String>
     let sourceCount: Int
+    let corrections: [DreamCorrectionReview.Event]
 
     // Resolve the macOS temporary directory alias, never the final component.
     fileprivate static func physicalPath(_ file: URL) throws -> String {
@@ -73,6 +74,7 @@ struct DreamDeltaIndex: Sendable {
         let entries = changes.values.filter { $0.changeKind == .deleted || live[$0.ref] != nil }
             .sorted { $0.occurred == $1.occurred ? $0.ref < $1.ref : $0.occurred < $1.occurred }
         live.removeAll()
+        var corrections = [DreamCorrectionReview.Event]()
         var offsets = [String: Int]()
         offsets.reserveCapacity(rows.count)
         var groups = [String: Int](), byTopic = [Int: Int]()
@@ -115,11 +117,11 @@ struct DreamDeltaIndex: Sendable {
                 CREATE TABLE event(n INTEGER PRIMARY KEY,ref TEXT UNIQUE NOT NULL,ts REAL NOT NULL,
                     day TEXT NOT NULL,source TEXT NOT NULL,topic INTEGER NOT NULL,kind TEXT NOT NULL,
                     is_delta INTEGER NOT NULL,change_kind TEXT NOT NULL,is_late INTEGER NOT NULL,
-                    discovered_ts REAL,mine INTEGER,label TEXT,body TEXT);
+                    discovered_ts REAL,mine INTEGER,label TEXT,body TEXT,read_gap TEXT,correction INTEGER NOT NULL);
                 CREATE TABLE deleted_delta(ref TEXT PRIMARY KEY,source TEXT NOT NULL,day TEXT NOT NULL,
                     discovered_ts REAL NOT NULL);
                 """)
-            let stmt = try prepare("INSERT INTO event VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            let stmt = try prepare("INSERT INTO event VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
             defer { sqlite3_finalize(stmt) }
             var until = Date.distantPast, day = ""
             for (i, row) in rows.enumerated() {
@@ -130,6 +132,9 @@ struct DreamDeltaIndex: Sendable {
                 }
                 let item = changes[row.ref]
                 guard item == nil || item?.source == row.source else { throw unavailable }
+                if let item, row.source == "notes", item.signature != DreamStamp.signature(row) {
+                    throw unavailable
+                }
                 let change = item?.changeKind ?? .context
                 let kind = row.directKey != nil ? "direct" : row.sessionRef != nil ? "session" : "label"
                 let key = row.source + "\0" + kind + "\0" + (row.directKey ?? row.sessionRef ?? row.title)
@@ -154,7 +159,16 @@ struct DreamDeltaIndex: Sendable {
                 if let mine = row.mine { sqlite3_bind_int(stmt, 12, mine ? 1 : 0) }
                 else { sqlite3_bind_null(stmt, 12) }
                 try bind(stmt, 13, row.title)
-                try bind(stmt, 14, row.text)
+                try bind(stmt, 14, row.readableText)
+                if let gap = row.readGap { try bind(stmt, 15, gap) }
+                else { sqlite3_bind_null(stmt, 15) }
+                // Mark once, off the main thread, while constructing the sealed index.
+                let correction = change != .context && DreamCorrectionReview.Event.marked(row.title + "\n" + row.readableText)
+                if correction {
+                    corrections.append(.init(id: "e\(i + 1)", ref: row.ref, text: row.title + "\n" + row.readableText,
+                                             date: row.date, gap: row.readGap != nil))
+                }
+                sqlite3_bind_int(stmt, 16, correction ? 1 : 0)
                 guard sqlite3_step(stmt) == SQLITE_DONE else { throw unavailable }
             }
             let removed = try prepare("INSERT INTO deleted_delta VALUES(?,?,?,?)")
@@ -201,7 +215,7 @@ struct DreamDeltaIndex: Sendable {
             """
         complete = true
         return Self(file: url, digest: digest, rows: rows, deltas: entries, overview: overview,
-                    offsets: offsets, deltaRefs: deltaRefs, sourceCount: sources.count)
+                    offsets: offsets, deltaRefs: deltaRefs, sourceCount: sources.count, corrections: corrections)
     }
 
     func row(_ key: String) -> DreamEvidence? {
@@ -273,7 +287,7 @@ enum DreamDeltaReader {
         ]
     }
 
-    private static let columns = "n,ref,ts,day,source,topic,kind,is_delta,change_kind,is_late,label,body,mine"
+    private static let columns = "n,ref,ts,day,source,topic,kind,is_delta,change_kind,is_late,label,body,mine,read_gap"
     private static let invalid = MemoryTools.Issue.invalidArguments
 
     private static func string(_ s: OpaquePointer, _ i: Int32) -> String {
@@ -319,7 +333,30 @@ enum DreamDeltaReader {
         ]
         if body.count > offset + 1500 { result["next_text_offset"] = offset + 1500 }
         if sqlite3_column_type(s, 12) != SQLITE_NULL { result["mine"] = number(s, 12) == 1 }
+        if sqlite3_column_type(s, 13) != SQLITE_NULL { result["read_gap"] = string(s, 13) }
         return result
+    }
+
+    /// Derive obligations from the same sealed snapshot as evidence_get.
+    /// Reading the index here does not grant an evidence receipt to the model.
+    static func correctionEvents(file: URL) throws -> [DreamCorrectionReview.Event] {
+        try MemoryTools.withReadOnlyDatabase(path: DreamDeltaIndex.physicalPath(file)) { handle in
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            let query = "SELECT n,ref,label,body,read_gap,ts FROM event WHERE is_delta=1 AND correction=1 ORDER BY n"
+            guard sqlite3_prepare_v2(handle, query, -1, &stmt, nil) == SQLITE_OK, let s = stmt else {
+                throw MemoryTools.Issue.unavailable
+            }
+            var events = [DreamCorrectionReview.Event]()
+            while true {
+                let step = sqlite3_step(s)
+                if step == SQLITE_DONE { return events }
+                guard step == SQLITE_ROW else { throw MemoryTools.Issue.unavailable }
+                events.append(.init(id: "e\(number(s, 0))", ref: string(s, 1), text: string(s, 2) + "\n" + string(s, 3),
+                                    date: Date(timeIntervalSince1970: sqlite3_column_double(s, 5)),
+                                    gap: sqlite3_column_type(s, 4) != SQLITE_NULL))
+            }
+        }
     }
 
     static let lowSignalSources: Set<String> = [

@@ -395,6 +395,10 @@ struct MemoryTools {
             guard let row = rows.first(where: { $0.id == id }) else { throw Issue.notFound }
             if name == "memory_get" {
                 var result = Self.metadata(row)
+                if canReadPrivateTasks, row.category == .projects,
+                   (try? DreamHistory.read(home).hasPendingCorrection(for: row.id)) == true {
+                    result["pending_correction"] = true
+                }
                 if includePrivate {
                     let visible = Set(rows.map(\.id))
                     result["links"] = row.links.filter(visible.contains).map(\.uuidString)

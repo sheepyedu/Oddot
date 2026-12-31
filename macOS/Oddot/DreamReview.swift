@@ -139,6 +139,7 @@ struct DreamInspector {
     private let deltaMode: Bool
     private let deltaRefs: Set<String>
     private let cardVersions: [String: String]
+    private let corrections: DreamCorrectionReview
     private var read = Set<String>()
     private var cards = Set<String>()
     private var events = Set<String>()
@@ -205,7 +206,9 @@ struct DreamInspector {
     }
 
     init(stage: DreamStage?, corpus: [DreamRow], reviewIDs: Set<String> = [], deltaMode: Bool,
-         deltaRefs: Set<String> = [], verifiedCardVersions: [String: String] = [:]) {
+         deltaRefs: Set<String> = [], verifiedCardVersions: [String: String] = [:],
+         corrections: DreamCorrectionReview = DreamCorrectionReview()) {
+        self.corrections = corrections
         self.stage = stage
         self.deltaMode = deltaMode
         self.deltaRefs = deltaRefs
@@ -214,7 +217,7 @@ struct DreamInspector {
             let duplicates = Self.duplicateCandidates(inventory)
             let horizon = Date().addingTimeInterval(48 * 3600)
             var versions = [String: String]()
-            var focus = Set<String>()
+            var focus = corrections.required
             for row in inventory {
                 let version = Self.cardVersion(row)
                 versions[row.id] = version
@@ -309,6 +312,7 @@ struct DreamInspector {
         }
         let rows = Dictionary(uniqueKeysWithValues: corpus.filter { $0.collection != "event" }.map { ($0.id, $0) })
         if deltaMode {
+            _ = try corrections.evaluate(args, audit: receipt, requireDisposition: true)
             if !deltaRefs.isEmpty && events.isDisjoint(with: deltaRefs) {
                 throw Rejection("Verify a current delta event with timeline_search or evidence_get. Complete long text before submitting.")
             }

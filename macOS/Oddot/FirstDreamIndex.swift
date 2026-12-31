@@ -178,7 +178,7 @@ struct FirstDreamIndex: Sendable {
                 sqlite3_bind_int(stmt, 8, current ? 1 : 0)
                 if let mine = row.mine { sqlite3_bind_int(stmt, 9, mine ? 1 : 0) } else { sqlite3_bind_null(stmt, 9) }
                 try bind(10, row.title)
-                try bind(11, row.text)
+                try bind(11, row.readableText)
                 guard sqlite3_step(stmt) == SQLITE_DONE else { throw unavailable }
             }
             try exec(

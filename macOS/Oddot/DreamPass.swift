@@ -190,6 +190,7 @@ struct DreamTaskPairIndex {
         var response: Object
         var creates: [(String, Object, Date)]
         var index: [String: DreamEvidence]
+        var corrections: [DreamCorrectionReview.Decision] = []
     }
 
     func prepare() async throws -> Draft {
@@ -278,7 +279,7 @@ struct DreamTaskPairIndex {
             index[row.ref] = row
             corpus.append(
                 DreamRow(
-                    id: short, collection: "event", label: row.title, body: row.text, at: row.date,
+                    id: short, collection: "event", label: row.title, body: row.readableText, at: row.date,
                     source: row.source, ref: row.ref, mine: row.mine))
             if answer != nil {
                 lines.append(try DreamHarness.json(row))
@@ -305,10 +306,11 @@ struct DreamTaskPairIndex {
             index[row.ref] = row
             corpus.append(
                 DreamRow(
-                    id: key, collection: "event", label: row.title, body: row.text,
+                    id: key, collection: "event", label: row.title, body: row.readableText,
                     at: row.date, source: row.source, ref: row.ref, mine: row.mine))
         }
         let pairs = DreamTaskPairIndex(app.desk.taskPairs ?? [])
+        let correctionEvents = deltaIndex?.corrections ?? []
         let visible = Set(records.values.map(\.id))
         let shortIDs = Dictionary(uniqueKeysWithValues: records.map { ($0.value.id, $0.key) })
         for (id, row) in records.sorted(by: { $0.key < $1.key }) {
@@ -333,6 +335,7 @@ struct DreamTaskPairIndex {
             let aliases = deltaIndex == nil ? "" : (row.formerNames ?? []).joined(separator: " ")
             let body =
                 "\(metadata) \(row.stateName(false)) \(row.body)\n\(try DreamHarness.json(row.fields))\n\(row.source) links=\(linked)" + (aliases.isEmpty ? "" : "\n别名 " + aliases)
+            let checkProject = row.category == .projects && !correctionEvents.isEmpty
             corpus.append(
                 DreamRow(
                     id: id, collection: "memory", label: row.title, body: body,
@@ -346,7 +349,9 @@ struct DreamTaskPairIndex {
                     emptyBody: row.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? true : nil,
                     bodyLength: row.body.trimmingCharacters(in: .whitespacesAndNewlines).count,
                     evidenceCount: row.evidenceIDs.count,
-                    linkCount: links.count))
+                    linkCount: links.count,
+                    projectBody: checkProject ? row.body : nil, projectFields: checkProject ? row.fields : nil,
+                    latestEvidence: checkProject ? row.evidenceIDs.compactMap { deltaIndex?.row($0)?.date }.max() : nil))
         }
         for (id, t) in todos.sorted(by: { $0.key < $1.key }) {
             let taskID = pairs.taskID(for: t)
@@ -364,7 +369,10 @@ struct DreamTaskPairIndex {
                     due: discovery == nil ? t.due : nil, isOpen: discovery == nil ? state == "open" : nil))
         }
         if let discovery {return try await explore(discovery, inventory:corpus)}
-        if let deltaIndex { return try await generateDelta(deltaIndex, inventory: corpus) }
+        if let deltaIndex {
+            return try await generateDelta(deltaIndex, inventory: corpus,
+                corrections: DreamCorrectionReview(events: correctionEvents, corpus: corpus))
+        }
         let previous = corpus.filter { item in
             if let record = records[item.id] {
                 return !record.isFrozen && (initialSummaryIDs?.contains(record.id.uuidString) ?? true)
@@ -509,7 +517,7 @@ struct DreamTaskPairIndex {
         return history.verifiedVersion(kind, id: id, matching: version)
     }
 
-    func generateDelta(_ index: DreamDeltaIndex, inventory: [DreamRow]) async throws -> Draft {
+    func generateDelta(_ index: DreamDeltaIndex, inventory: [DreamRow], corrections: DreamCorrectionReview) async throws -> Draft {
         let readableDeltaRefs = index.deltas.filter {
             $0.changeKind != .deleted && index.offsets[$0.ref] != nil
         }.map(\.ref)
@@ -553,6 +561,10 @@ struct DreamTaskPairIndex {
             \(index.overview)
             \(omitted > 0 ? "另有 \(omitted) 条受限材料仅保留本地，请在摘要中说明缺口。" : "")
 
+            \(corrections.events.isEmpty ? "" : """
+            timeline_overview 的 correction_events 必须读完，每个 correction_projects（事件/项目/状态）核对原卡及可用历史引证，区分主体、期间、指标和计量单位。不能用旧补件回滚新事实，明确不变的项目不动。同名冲突或原件缺失时待核验。落实更正须在原项目用一条 memory_update 引用该事件，重写 body 将当前口径放在前 240 字内，同步修正涉及的字段，保留上期数据和不相关事实。不要只追加、另建或删除。
+            未改时提交 correctionReview=[{"event":"e1","id":"m1","result":"pending","reason":"conflict"}]。已一致用 consistent/already_matches，明确不变、有更新依据或已撤回用 retained/explicitly_unchanged、newer_evidence 或 withdrawn，待核用 pending/missing_evidence、different_scope、ambiguous、conflict 或 insufficient_context。摘要说明保留原因。
+            """)
             工作方式（自主探索，重点抓准质量）：
             1. 全面看变化、挑重点深挖：先调用 timeline_overview(scope="delta") 了解所有新增、修改与迟到分布，覆盖微信、飞书、邮件、录音、待办、手记、开发会话等有实质内容的分组，用 timeline_search / timeline_context / evidence_get 核查完整上下文；低价值噪声（如零散前台切换）可快速略过。需要核对前因后果时用 scope="all" 查历史；长文按 next_text_offset 续读，仅引用实际读完的事件 ID。
             2. 串联历史、先查重再建卡：把今天的新进展同步到已有的人物、项目、任务、知识和生活记忆中，更新现状、下一步与截止时间。新建任何记忆或待办前，先用 memory_lookup / todo_lookup 检查同名、别名与相近标题，确认是同一事项直接用 memory_update 更新旧卡，绝不重复建卡。
@@ -593,6 +605,10 @@ struct DreamTaskPairIndex {
                 }
             }
             var draft = try parse(text, index: cited)
+            guard answer != nil || trace.audit != nil || corrections.events.isEmpty else {
+                throw DreamCompletion.Problem.invalid_receipt
+            }
+            draft.corrections = try corrections.evaluate(response, audit: trace.audit, requireDisposition: answer == nil)
             draft.entry.trace = trace
             let inspected = Set(trace.audit?.inspectedCards ?? [])
             draft.entry.checked = Set(inventory.filter { inspected.contains($0.id) }.compactMap(\.source)).sorted()
@@ -813,6 +829,7 @@ extension DreamPass {
             copy.app = desk
             copy.library = store
             var receipt = try copy.commit(draft, history: &current)
+            try copy.recordCorrections(draft, receipt: &receipt, current: &current)
             #if ODDOT_SANDBOX
             // Daily/late and review ordering compare this stamp to report generation.
             receipt.saved = SandboxRuntime.shared.now()
@@ -857,7 +874,7 @@ extension DreamPass {
                     guard item.changeKind != .deleted, item.changeKind != .context,
                           let offset = deltaIndex.offsets[item.ref] else { return nil }
                     let row = deltaIndex.rows[offset]
-                    if item.isLate { late.append(row) }
+                    if item.isLate && current.isNew(row) { late.append(row) }
                     return row
                 }
                 if stage == .increment || stage == .daily || stage == .late {

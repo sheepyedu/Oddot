@@ -288,8 +288,11 @@ extension MemoryTools {
         pattern:
             #"验证码|校验码|授权码|密码|口令|密钥|敏感内容已隐藏|verification code|\botp\b|pass(word|code|phrase)|bearer\s+\S|private key|(?:token|secret|authorization|api.?key)\s*[:=]|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{8,}"#,
         options: [.caseInsensitive])
+    // Only test the start of each candidate. Retrying the local part of an
+    // email at every character is quadratic on unbroken paragraphs. \G
+    // preserves adjacent matches (e.g. a@b.c+d@e.f).
     private static let identifier = try! NSRegularExpression(
-        pattern: #"(?:https?://|www\.|file:|mailto:)\S+|[\w+.-]+@[\w.-]+\.\w+|\b[a-z0-9_-]{32,}\b"#,
+        pattern: #"(?:https?://|www\.|file:|mailto:)\S+|(?:\G|(?<![\w+.-]))[\w+.-]+@[\w.-]+\.\w+|\b[a-z0-9_-]{32,}\b"#,
         options: [.caseInsensitive])
 
     static func excerpt(_ text: String) -> String {
