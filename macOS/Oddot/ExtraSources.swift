@@ -431,7 +431,7 @@ struct ExtraSource:Identifiable,Sendable {
         init(_ code:String){self.code=code}
     }
     // Never consume code, server URLs or process arguments from a downloaded package.
-    static func execute(_ path:String,_ args:[String],input:Data?=nil,seconds:Double=90)throws->Data {
+    static func execute(_ path:String,_ args:[String],input:Data?=nil,seconds:Double=90,environment:[String:String]=[:])throws->Data {
         let proc=Process(),out=Pipe(),stream=Pipe()
         proc.executableURL=URL(fileURLWithPath:path)
         proc.arguments=args
@@ -440,6 +440,7 @@ struct ExtraSource:Identifiable,Sendable {
         proc.standardInput=input == nil ? FileHandle.nullDevice : stream.fileHandleForReading
         proc.environment=["PATH":"/usr/bin:/bin","HOME":NSHomeDirectory(),"LC_ALL":"en_US.UTF-8"]
             .merging(OddotEdition.connectorEnvironment) { _, isolated in isolated }
+            .merging(environment) { _, override in override }
         try proc.run()
         let timeout=DispatchWorkItem { if proc.isRunning {proc.terminate()} }
         DispatchQueue.global().asyncAfter(deadline:.now()+seconds,execute:timeout)
@@ -703,7 +704,8 @@ struct ExtraSource:Identifiable,Sendable {
         }
         let data=try Self.execute(ConnectorRuntime.resources.appendingPathComponent("python/bin/python3.12").path,
             ["-I","-S","-B",resources.appendingPathComponent("OddotID/connector_sources.py").path],
-            input:try JSONSerialization.data(withJSONObject:request),seconds:180)
+            input:try JSONSerialization.data(withJSONObject:request),seconds:180,
+            environment:["ODDOT_DATA_HOME":root.path])
         guard let response=try JSONSerialization.jsonObject(with:data) as? [String:Any],let count=response["count"] as? Int else {
             throw Failure((try? JSONSerialization.jsonObject(with:data) as? [String:Any])?["error"] as? String ?? "format")
         }
@@ -715,16 +717,15 @@ struct ExtraSource:Identifiable,Sendable {
         let previous = staging.appendingPathComponent("previous.sqlite3")
         if applied != nil {
             guard receiptData.count <= WeChatImportScope.maxBytes else { throw Failure("size") }
-            if fm.fileExists(atPath: destination.path) { try fm.linkItem(at: destination, to: previous) }
         }
+        let hadPrevious = fm.fileExists(atPath: destination.path)
+        if hadPrevious { try fm.linkItem(at: destination, to: previous) }
         guard rename(source.path,destination.path)==0 else{throw Failure("save")}
         do {
             try receiptData.write(to:file(root,"receipt.json"),options:.atomic)
         } catch {
-            if applied != nil {
-                if fm.fileExists(atPath: previous.path) { _ = rename(previous.path, destination.path) }
-                else { try? fm.removeItem(at: destination) }
-            }
+            if hadPrevious, fm.fileExists(atPath: previous.path) { _ = rename(previous.path, destination.path) }
+            else { try? fm.removeItem(at: destination) }
             throw Failure("save")
         }
         try? fm.removeItem(at:file(root,"failure"))
@@ -754,6 +755,9 @@ struct ExtraSource:Identifiable,Sendable {
                 try await source.sync(root,scope:scope,secret:secret,interactive:selection != nil,wechatScope:wechatScope)
             }.value
             errors[id]=nil
+            if id == "feishu-workspace" || id == "wechat-export" {
+                NotificationCenter.default.post(name: Notification.Name("oddot.mediaQueue.kick"), object: nil)
+            }
             return true
         } catch {
             let code=(error as? ExtraSource.Failure)?.code ?? "sync"

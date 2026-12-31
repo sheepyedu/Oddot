@@ -789,7 +789,7 @@ private struct HomeTranscript: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     if offset > 0 {
-                        OlderMessages(offset:offset,en:app.english,autoLoad:paging) {
+                        TranscriptHistoryBoundary(offset:offset,en:app.english,autoLoad:paging) {
                             window.show(offset-TranscriptWindow.batch,in:chat)
                             let row=TranscriptFind.Row.message(entries[offset].id)
                             DispatchQueue.main.async {proxy.scrollTo(row,anchor:.top)}
@@ -808,16 +808,19 @@ private struct HomeTranscript: View {
                     HomeIncomingMessages(chat:chat)
                     if !transcript.isEmpty {
                         VoiceLiveUserBubble(text: transcript)
+                            .environment(\.transcriptTurn, .voice)
                     }
                     if showLive {
                         if let frame = liveFrame {
                             ChatLiveReply(frame: frame, en: app.english, voice: voiceHere).findRow(.live)
+                                .environment(\.transcriptTurn, .live)
                                 .environment(\.chatProjectRoots,entries.last?.scope == HomeAccess.full.rawValue ? projects : [])
                             if !voiceHere, let team = app.liveTeam {
                                 WorkRunGroup(journal:team,en:app.english,driver:app.guideDriver)
                             }
                         } else if voiceHere, !app.voice.liveAssistantText.isEmpty {
                             StreamText(text: app.voice.liveAssistantText, english: app.english).equatable().findRow(.live)
+                                .environment(\.transcriptTurn, .live)
                         } else if waiting, let since = app.waitingForWork {
                             HStack {
                                 ProgressView().controlSize(.small)
@@ -868,7 +871,21 @@ private struct HomeTranscript: View {
                         }
                         return rows
                     }))
+        }.transcriptSelection(selectionTurns(entries, voice: transcript,
+            live: showLive ? liveFrame?.text ?? (voiceHere ? app.voice.liveAssistantText : "") : "")) { text in
+            guard app.chatID == chat else { return }
+            app.draft = TranscriptQuote.draft(app.draft, replyingTo: text,
+                by: app.t("对话摘录", "Conversation"), english: app.english)
+            app.composing = true
+            app.chatInput.requestFocus()
         }.id(chat)
+    }
+
+    private func selectionTurns(_ entries: [Entry], voice: String, live: String) -> [TranscriptTurn] {
+        var turns = entries.map { TranscriptTurn(.message($0.id), $0.text, $0.user ? .user : .reply) }
+        if !voice.isEmpty { turns.append(TranscriptTurn(.voice, voice, .user)) }
+        if !live.isEmpty { turns.append(TranscriptTurn(.live, live, .reply)) }
+        return turns
     }
 }
 
@@ -907,7 +924,9 @@ struct ChatEntryView: View {
                     Label(labels.joined(separator: "  ·  "), systemImage: "paperclip").lineLimit(2).font(.caption)
                         .foregroundStyle(Aizuri.secondary)
                 }
-                TranscriptUserText(text:item.text).font(.system(size: 15))
+                TranscriptUserText(text: item.text, english: app.english)
+                    .environment(\.transcriptTurn, .message(item.id))
+                    .environment(\.transcriptQuote, quote)
                     .padding(.vertical, 11).padding(.horizontal, 16)
                     .foregroundStyle(Aizuri.ink).lineSpacing(3)
                     .messageBubble()
@@ -918,6 +937,7 @@ struct ChatEntryView: View {
                     WorkRunGroup(journal:team,en:app.english,driver:nil)
                 }
                 WorkReply(source: item.text, english: app.english).equatable().id(item.id)
+                    .environment(\.transcriptTurn, .message(item.id))
                     .environment(\.transcriptQuote,quote)
                     .environment(\.chatMediaRoot,app.transcriptFolder)
                 if let folder=app.transcriptFolder, item.text.contains("](") || item.text.contains("`") || item.text.contains("/") {

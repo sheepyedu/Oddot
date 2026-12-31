@@ -1,7 +1,52 @@
 import SwiftUI
 
+private enum DesktopTurnsKey: EnvironmentKey {
+    static let defaultValue = Set<TranscriptTurn.ID>()
+}
+
+private extension EnvironmentValues {
+    var desktopTurns: Set<TranscriptTurn.ID> {
+        get { self[DesktopTurnsKey.self] }
+        set { self[DesktopTurnsKey.self] = newValue }
+    }
+}
+
+/// DesktopWorkView creates temporary WorkLine values for local turns. Match
+/// those by their persisted start/end dates, and history by its message IDs.
+struct DesktopTranscriptScope: ViewModifier {
+    @EnvironmentObject private var app: OddotStore
+    @ObservedObject var session: WorkDesktopSession
+
+    func body(content: Content) -> some View {
+        let route = session.selected
+        var turns = (session.history[route] ?? []).map(TranscriptTurn.init)
+        for turn in session.turns[route] ?? [] {
+            turns.append(TranscriptTurn(.desktop(turn.started, true), turn.text, .user))
+            if let reply = turn.reply, let date = turn.ended {
+                turns.append(TranscriptTurn(.desktop(date, false), reply, .reply))
+            } else if turn.reply == nil && !turn.partial.isEmpty {
+                turns.append(TranscriptTurn(.live, turn.partial, .reply))
+            }
+            turns += (session.nativeFollowups[turn.id] ?? []).map(TranscriptTurn.init)
+        }
+        return content.environment(\.desktopTurns, Set(turns.map(\.id)))
+            .environment(\.transcriptTurn, .live)
+            .transcriptSelection(turns) { text in
+                guard session.selected == route, !session.opening, !session.lostTarget else { return }
+                session.draft = TranscriptQuote.draft(session.draft, replyingTo: text,
+                    by: app.t("对话摘录", "Conversation"), english: app.english)
+            }
+    }
+}
+
 struct WorkBubble: View {
     @EnvironmentObject private var app: OddotStore
+    @Environment(\.desktopTurns) private var desktopTurns
+    private var turnID: TranscriptTurn.ID {
+        if let date = row.sentAt, !desktopTurns.contains(.message(row.id)),
+           desktopTurns.contains(.desktop(date, row.mine)) { return .desktop(date, row.mine) }
+        return .message(row.id)
+    }
     let row: WorkLine
     let agent: WorkAgent
     var fromOddot = false
@@ -20,7 +65,9 @@ struct WorkBubble: View {
                     Label(fromOddot ? app.t("由奇异点派发","Sent by Oddot") : app.t("我","You"),
                           systemImage:fromOddot ? "sparkles" : "person")
                         .font(.caption).foregroundStyle(fromOddot ? Aizuri.accent : Aizuri.secondary)
-                    TranscriptUserText(text:row.text)
+                    TranscriptUserText(text: row.text, size: 14.5, english: app.english)
+                        .environment(\.transcriptTurn, turnID)
+                        .environment(\.transcriptQuote, quote)
                         .font(.system(size:14.5)).lineSpacing(3).padding(.vertical,11).padding(.horizontal,15)
                         .printSurface(fromOddot ? Aizuri.selected : Aizuri.well, radius: 8)
                 }
@@ -34,7 +81,8 @@ struct WorkBubble: View {
                         Spacer()
                         if fork==nil && !showFooter {WorkCopy(text: row.text, title: app.t("复制完整回复", "Copy full response"))}
                     }
-                    WorkReply(source: row.text, english: app.english).equatable().id(row.id)
+                    WorkReply(source: row.text, english: app.english).equatable().id(turnID)
+                        .environment(\.transcriptTurn, turnID)
                         .environment(\.transcriptQuote,quote)
                         .environment(\.chatMediaRoot,folder)
                     if let folder, row.text.contains("](") || row.text.contains("`") || row.text.contains("/") {
@@ -317,7 +365,8 @@ struct WorkOrcaPanel: View {
                         ForEach(history) { row in WorkBubble(row: row, agent: chat.agent) }
                         Color.clear.frame(height: 1).id("end")
                     }.padding(.trailing, 8)
-                }.onChange(of: history.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                }.transcriptSelection(history.map(TranscriptTurn.init))
+                    .onChange(of: history.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             }
             if let receipt = ticket {
                 HStack {

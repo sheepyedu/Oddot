@@ -16,7 +16,9 @@ struct DreamImports: Sendable {
     var revisions = [String: String]()
     var wechatTables: [String: String]?
 
-    init(_ items: [ConnectorInfo] = []) {
+    init(_ items: [ConnectorInfo] = [], root: URL? = nil) {
+        let resolvedRoot = root ?? OddotEdition.appSupportURL
+        let grants = MediaQueueStore.grants(Set(items.map(\.id)), root: resolvedRoot)
         for item in items where item.dreamEnabled && !item.issue && item.local == nil && item.id != "oddot" {
             guard !DreamSchedulerPolicy.forecastSources.contains(item.id), let synced = item.lastSync else { continue }
             if item.id == "wechat" {
@@ -25,6 +27,10 @@ struct DreamImports: Sendable {
                 wechatTables = inventory.tables
             } else {
                 revisions[item.id] = String(synced.timeIntervalSinceReferenceDate)
+            }
+            if grants.contains(MediaQueueStore.canonical(item.id)),
+               let watermark = MediaQueueStore.committedWatermark(root: resolvedRoot, source: item.id) {
+                revisions[item.id]?.append("|mm:" + watermark)
             }
         }
     }
@@ -177,7 +183,7 @@ struct DreamImports: Sendable {
             self.waitingOffers += notices.offers.filter {
                 answers[$0.source] != $0.id && self.importOffer?.id != $0.id
             }
-            let latest = DreamImports(self.hub.items)
+            let latest = DreamImports(self.hub.items, root: root)
             self.presentNextImport(latest, app: app)
             if latest.revisions != imports.revisions && !self.hub.refreshing {
                 self.inspectImports(latest, app: app)
@@ -187,7 +193,7 @@ struct DreamImports: Sendable {
 
     func respondToImport(_ offer: DreamImportOffer, runNow: Bool, app: OddotStore, memories: MemoryStore) {
         guard profile == app.home, importOffer == offer else { return }
-        let current = DreamImports(hub.items)
+        let current = DreamImports(hub.items, root: engine.sourceRoot ?? hub.root)
         guard runNow else {
             do { try DreamImportMonitor.acknowledge(offer, home: app.home) }
             catch { app.flash(app.t("无法保存选择，请重试。", "Could not save your choice. Try again.")); return }
@@ -215,22 +221,28 @@ struct DreamImports: Sendable {
     private var lastRequestedImports = [String: String]()
     private var activeInputs: DreamInputSnapshot?
     private var rescan: (home: URL, manual: Bool)?
-    private var activeChatScopes = [String: String]()
+    private var activeChatScopes: [String: String]?
 
     private func chatScopes(_ sources: Set<String>, root: URL) -> [String: String] {
         var scopes = [String: String]()
         for id in sources.intersection(["wechat", "wechat-export"]) {
             scopes[id] = WeChatImportScope.dreamScope(id, root: root)
         }
+        // Bind the grant, never the queue file, job count or staging timestamps.
+        // Disabling access can revoke a running pass. File completions cannot.
+        for id in MediaQueueStore.grants(sources, root: root) {
+            scopes["media:" + id] = "enabled"
+        }
         return scopes
     }
 
     private func stillAuthorized(_ sources: Set<String>, app: OddotStore) -> Bool {
         guard !paused, app.dreamRouteAuthorized, app.homeAccess == .full, sources == engine.loadSources() else { return false }
-        guard !activeChatScopes.isEmpty else { return true }
+        guard let activeChatScopes else { return true }
         let root = engine.sourceRoot ?? app.home.deletingLastPathComponent()
-        return (!sources.contains("wechat") || WeChatSnapshot.permitted(root))
-            && chatScopes(sources, root: root) == activeChatScopes
+        guard !sources.contains("wechat") || WeChatSnapshot.permitted(root) else { return false }
+        let current = chatScopes(sources, root: root)
+        return current == activeChatScopes
     }
 
     init(engine: DreamingEngine, hub: ConnectorHub? = nil) {
@@ -420,7 +432,9 @@ struct DreamImports: Sendable {
                 supplementing = false
                 running = nil
                 load(app)
-                if !DreamImports(hub.items).changes(since: history).isEmpty { tick(app: app, memories: library) }
+                if !DreamImports(hub.items, root: engine.sourceRoot ?? hub.root).changes(since: history).isEmpty {
+                    tick(app: app, memories: library)
+                }
             }
             do {
                 try await engine.supplement(original,app:app,library:library,scope:scope)
@@ -469,7 +483,7 @@ struct DreamImports: Sendable {
         else { return }
         if let setup = app.firstDream, setup.stage != .authorized { return }
         guard app.dreamRouteAuthorized else { app.requireDreamConfirmation(); return }
-        let imports = DreamImports(hub.items)
+        let imports = DreamImports(hub.items, root: engine.sourceRoot ?? hub.root)
         let changed = imports.changes(since: history)
         // Import receipts may still wake an unfinished first pass. Once it
         // has a cursor, only the configured schedule, recovery or the user can
@@ -566,7 +580,7 @@ struct DreamImports: Sendable {
             // A changed sync timestamp alone must not start another pass.
             if !paused, !hub.refreshing, app.homeAccess == .full, app.dreamRouteAuthorized,
                history.cursor != nil, !app.needsDreamConfirmation {
-                inspectImports(DreamImports(hub.items), app: app)
+                inspectImports(DreamImports(hub.items, root: engine.sourceRoot ?? hub.root), app: app)
             }
         }
         // At login the app may start before Codex. Probe again on the
@@ -692,7 +706,7 @@ struct DreamImports: Sendable {
             case let problem as MemoryTools.Issue:
                 // A new source can change the authorized set mid-pass. The
                 // captured work has stopped, let the follow-up use the new set.
-                if problem == .unavailable && DreamImports(hub.items).revisions != imports.revisions { return }
+                if problem == .unavailable && DreamImports(hub.items, root: engine.sourceRoot ?? hub.root).revisions != imports.revisions { return }
                 code = problem.rawValue
             default: code = "model_or_storage_error"
             }
@@ -729,7 +743,7 @@ struct DreamImports: Sendable {
         let project = app.evidenceProject
         let sessionRoot = engine.sessionRoot
         activeChatScopes = chatScopes(sources, root: root)
-        defer { activeChatScopes = [:] }
+        defer { activeChatScopes = nil }
         let home = app.home
         func syncManifest(_ rows: [DreamEvidence], phase: String) async throws {
             let committed = history.seen

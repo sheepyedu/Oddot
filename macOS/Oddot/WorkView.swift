@@ -1353,7 +1353,8 @@ struct WorkStage: View {
                 RemoteChatStatus(work:work,en:app.english)
             }
             if work.surface == .desktop {
-                DesktopWorkView(session: work.desktop, address:work.address).transition(.opacity)
+                DesktopWorkView(session: work.desktop, address:work.address)
+                    .modifier(DesktopTranscriptScope(session: work.desktop)).transition(.opacity)
             } else if work.cli {
                 TerminalSurface(work:work,tty:work.tty,en:app.english){console}.transition(.opacity)
             } else {
@@ -1673,7 +1674,7 @@ struct WorkStage: View {
                         }
                     }
                     if offset > 0 {
-                        OlderMessages(offset:offset,en:app.english,autoLoad:paging) {
+                        TranscriptHistoryBoundary(offset:offset,en:app.english,autoLoad:paging) {
                             guard work.lines.indices.contains(offset) else{return}
                             let row=TranscriptFind.Row.message(work.lines[offset].id)
                             historyWindow.show(offset-TranscriptWindow.batch,in:work.address)
@@ -1712,6 +1713,7 @@ struct WorkStage: View {
                     if work.active {
                         if !work.liveText.isEmpty {
                             StreamText(text: work.liveText, english: app.english).equatable().id(work.lines.last?.id).findRow(.live)
+                                .environment(\.transcriptTurn, .live)
                         } else if work.lines.last.flatMap({ work.journals[$0.id] })?.activity == nil {
                             ProgressView(t("正在处理…", "Working…")).controlSize(.small)
                         }
@@ -1738,7 +1740,16 @@ struct WorkStage: View {
                     if work.active && !work.liveText.isEmpty { rows.append(.init(.live,work.liveText)) }
                     return rows
                 }))
+        }.transcriptSelection(work.lines.map(TranscriptTurn.init) + liveSelectionTurns) { text in
+            draft.wrappedValue = TranscriptQuote.draft(draft.wrappedValue, replyingTo: text,
+                by: t("对话摘录", "Conversation"), english: app.english)
+            focus = true
+            work.requestFocus()
         }.id(work.address)
+    }
+
+    private var liveSelectionTurns: [TranscriptTurn] {
+        work.active && !work.liveText.isEmpty ? [TranscriptTurn(.live, work.liveText, .reply)] : []
     }
 
     private var composer: some View {
@@ -2095,15 +2106,17 @@ struct WorkStage: View {
                             let line = work.output[i]
                             if let reply = replies[i] {
                                 WorkConsoleReply(source: reply.text, english: app.english).id(reply.id)
+                                    .environment(\.transcriptTurn, .console(i))
                                     .environment(\.chatMediaRoot,work.folder)
                                 if let root=work.folder { TranscriptFiles(source:reply.text,root:root,english:app.english) }
                             } else {
-                                Text(verbatim: line).foregroundStyle(
+                                SelectablePlainTextView(text: line, english: app.english, size: 13, monospaced: true, color:
                                     line.hasPrefix("!")
                                         ? Aizuri.danger
                                         : line.hasPrefix("✓")
                                             ? Aizuri.jade
                                             : line.hasPrefix("$") ? Aizuri.secondary : Aizuri.ink)
+                                    .environment(\.transcriptTurn, .console(i))
                             }
                         }
                         if work.active {
@@ -2113,6 +2126,7 @@ struct WorkStage: View {
                             if !work.liveText.isEmpty {
                                 StreamText(text: work.liveText, english: app.english).equatable().id(
                                     work.lines.last?.id)
+                                    .environment(\.transcriptTurn, .live)
                             } else {
                                 ProgressView().controlSize(.small)
                             }
@@ -2121,6 +2135,9 @@ struct WorkStage: View {
                     }.font(.system(size: 13, design: .monospaced)).textSelection(.enabled).frame(
                         maxWidth: .infinity, alignment: .leading
                     ).padding(18).environment(\.chatMediaRoot,work.folder)
+                        .transcriptSelection(work.output.enumerated().map { i, line in
+                            TranscriptTurn(.console(i), line, replies[i] == nil ? .plain : .reply)
+                        } + liveSelectionTurns)
                 }.modifier(
                     WorkScrollFollow(
                         proxy: proxy, target: "cli-tail",

@@ -20,6 +20,6 @@ mkdir -p "$snapshot/home" "$snapshot/Contents/Resources/OddotID" "$snapshot/Cont
 cp Resources/OddotID/connector_sources.py "$snapshot/Contents/Resources/OddotID/"
 modules="$snapshot/Contents/Resources/Connector/modules/oddot_connectors"
 mkdir -p "$modules"
-cp ../connectors/oddot_connectors/{__init__,wechat,wechat_content,wechat_media,media,runtime_env}.py "$modules/"
+cp ../connectors/oddot_connectors/{__init__,wechat,wechat_content,wechat_media,media,media_queue,runtime_env}.py "$modules/"
 ln -s "$python" "$snapshot/Contents/Resources/Connector/python/bin/python3.12"
 HOME="$snapshot/home" CFFIXED_USER_HOME="$snapshot/home" /usr/bin/sandbox-exec -f Tools/check-preferences.sb "$snapshot/run"

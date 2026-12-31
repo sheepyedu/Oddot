@@ -8,6 +8,55 @@ extension MemoryTools {
         WHERE c.active=1 AND COALESCE(c.error,'')='' AND m.deleted=0 AND m.sender NOT IN ('','unknown')
         """
 
+    /// Recheck attachment parents against the installed snapshot, never the
+    /// queue's own copy of title, peer or timestamp. The caller batches IDs.
+    static func visibleMediaParents(_ media: [MediaCommittedResult], source: String, root: URL) throws -> [MediaCommittedResult] {
+        let im = ConnectorAccount.provider(source) == "feishu"
+        guard im || source == "feishu-workspace" || source == "wechat-export",
+              let file = projection(source)?.file else { return [] }
+        func strippingIndex(_ key: String, _ separator: String) -> String {
+            guard let marker = key.range(of: separator, options: .backwards),
+                  Int(key[marker.upperBound...]) != nil else { return key }
+            return String(key[..<marker.lowerBound])
+        }
+        let parents: [[String]] = media.map { item in
+            let id = strippingIndex(item.sourceRef, im ? ":img:" : ":attachment:")
+            return source == "feishu-workspace" ? [id, strippingIndex(id, ":part:")] : [id]
+        }
+        return try withCache(root: root, file: file) { db in
+            let sql = im ? """
+                SELECT m.id,c.id,m.ts \(visibleFeishu)
+                  AND m.kind IN ('image','audio','media','video','file','post')
+                  AND m.id IN (SELECT value FROM json_each(?))
+                """ : "SELECT id,'',ts FROM events WHERE id IN (SELECT value FROM json_each(?))"
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            let keys = String(decoding: try JSONEncoder().encode(parents.flatMap { $0 }), as: UTF8.self)
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement,
+                  sqlite3_bind_text(statement, 1, keys, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK
+            else { throw Issue.unavailable }
+            var visible = [String: (chat: String, time: Int64)]()
+            while true {
+                try Task.checkCancellation()
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW:
+                    if let id = sqlite3_column_text(statement, 0), let chat = sqlite3_column_text(statement, 1) {
+                        visible[String(cString: id)] = (String(cString: chat), sqlite3_column_int64(statement, 2))
+                    }
+                case SQLITE_DONE:
+                    return zip(media, parents).compactMap { item, ids in
+                        let time = Int64((item.messageDate.timeIntervalSince1970 * 1000).rounded())
+                        return ids.contains { id in
+                            guard let parent = visible[id], parent.time == time else { return false }
+                            return !im || item.scopeKey.isEmpty || item.scopeKey == parent.chat
+                        } ? item : nil
+                    }
+                default: throw Issue.unavailable
+                }
+            }
+        }
+    }
+
     /// Each fixed projection returns a stable key, epoch milliseconds, direction, title and body.
     /// Query input is always bound, even when it contains SQL punctuation or LIKE metacharacters.
     // Local meeting snapshots may contain projections from a separately revocable source.
@@ -198,8 +247,11 @@ extension MemoryTools {
                 return false
             }
             if ExtraSource.ids.contains(source) {
-                guard includePrivate, !memoryOnly, let feed=ExtraSource.info(source),feed.installed(root),feed.receipt(root) != nil,
-                    (try? ConnectorTiming.load(root)[source]?.enabled) != false else {return false}
+                guard includePrivate, !memoryOnly, let feed = ExtraSource.info(source), feed.installed(root),
+                    feed.receipt(root) != nil,
+                    let timingRules = try? ConnectorTiming.load(root),
+                    timingRules[source]?.enabled != false
+                else { return false }
             }
             if let slug = OpenConnector.slug(fromRuntimeID: source) {
                 let openBase = OpenConnector.baseFolder(root: root)
@@ -335,8 +387,27 @@ extension MemoryTools {
     {
         guard let source = args.values["source"] as? String else { throw Issue.invalidArguments }
         let indexOnly = projection.file.hasSuffix("/refs")
+        var projectionSQL = Self.timelineSQL(source, projection.sql, db)
+        var bindings = try Self.scopeValues(source, root: root)
+        let media = try MediaQueueStore.committedResults(root: root, source: source, start: args.day?.start ?? .distantPast,
+                                                        end: args.day?.end ?? .distantFuture, matching: args.query,
+                                                        limit: args.offset + args.limit + 1)
+        if !media.isEmpty {
+            // Union before LIMIT/OFFSET so native and extracted hits share a
+            // single chronological page and the same opaque Dreaming refs.
+            let rows = media.map { item -> [Any] in
+                return [item.key, Int64((item.messageDate.timeIntervalSince1970 * 1000).rounded()),
+                        item.mine.map { $0 ? 1 : 0 } as Any? ?? NSNull(), item.title, item.extractedText]
+            }
+            projectionSQL += """
+
+                UNION ALL SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
+                                 json_extract(value,'$[3]'),json_extract(value,'$[4]') FROM json_each(?\(6 + bindings.count))
+                """
+            bindings.append(String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self))
+        }
         let sql = """
-            WITH data(key,ms,mine,title,body) AS (\(Self.timelineSQL(source,projection.sql,db)))
+            WITH data(key,ms,mine,title,body) AS (\(projectionSQL))
             SELECT key,ms,mine,substr(title,1,140),
                    substr(body,max(1,instr(lower(body),lower(?1))-48),280)
             FROM data
@@ -353,7 +424,7 @@ extension MemoryTools {
             sqlite3_bind_int64(stmt, 4, Int64(args.limit + 1)) == SQLITE_OK,
             sqlite3_bind_int64(stmt, 5, Int64(args.offset)) == SQLITE_OK
         else { throw Issue.unavailable }
-        for (i, value) in try Self.scopeValues(source, root: root).enumerated() {
+        for (i, value) in bindings.enumerated() {
             guard
                 sqlite3_bind_text(stmt, 6 + Int32(i), value, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
                     == SQLITE_OK

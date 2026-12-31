@@ -134,7 +134,7 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
         guard !rows.isEmpty else { throw URLError(.cannotLoadFromNetwork) }
         return rows
     }
-    static let registry = URL(string: "https://raw.githubusercontent.com/sheepyedu/Oddot-connectors/main/catalog/0.11/")!
+    static let registry = URL(string: "https://raw.githubusercontent.com/sheepyedu/Oddot-connectors/main/catalog/0.11-7/")!
     static func request(_ path:String, market: ConnectorMarket = .oddot, post:Data?=nil,directSubmission:Bool=false) async throws->Data {
         let url = try market.endpoint(path, submitting: post != nil)
         let retry = post == nil && (UserDefaults.standard.object(forKey:retryKey) as? Bool ?? retryDefault)
@@ -183,8 +183,12 @@ struct ExchangePackage: Codable, Identifiable, Sendable {
         if market == .oddot {
             let hash = digest(data)
             if sourceDigests[source.id] == hash { return true }
-            // Build 5 distributed this exact definition. No wildcard for old or unsigned community kits.
-            if source.id == "feishu-workspace" && hash == "7b9d95eb63cc1732d2a7258fd617dce2adf2946e5985214457cd06a84e9123c4" { return true }
+            // Previous official builds distributed these exact unsigned definitions. No wildcard for old or unsigned community kits.
+            if source.id == "feishu-workspace"
+                && (hash == "7b9d95eb63cc1732d2a7258fd617dce2adf2946e5985214457cd06a84e9123c4"
+                    || hash == "0bb1efaf4b817c904528f3892a97dc1a35b9409cdbba7b4c1447b5aad03ea880") { return true }
+            if source.id == "wechat-export"
+                && hash == "7337841186c527c8bddeea6193018e226ab4bca4862ee173880cf2e6d9ae4822" { return true }
         }
         return verify(data, signature:signature)
     }
@@ -410,7 +414,7 @@ struct ConnectorExchange:View {
                 Button(app.t("刷新","Refresh"),systemImage:"arrow.clockwise"){Task{await refresh()}}
                     .disabled(waiting || downloading || catalogCache.stagingID != nil)
             }
-            Text(app.t("已连接","Connected")).font(.headline)
+            Text(app.t("分享已有连接", "Share connected sources")).font(.headline)
             if !hub.items.contains(where:\.connected) {
                 Text(app.t("还没有已连接的来源。可以从下方下载，也可以导入本机文件。","No connected sources. Download below or import a local file."))
                     .font(.callout).foregroundStyle(Aizuri.secondary)

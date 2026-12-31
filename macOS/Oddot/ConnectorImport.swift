@@ -143,6 +143,10 @@ struct ConnectorImport: View {
         }
         .scrollIndicators(.hidden)
         .onAppear { consumeDeepLink() }
+        .onDisappear {
+            cleanupCurrentCandidate()
+            candidate = nil
+        }
         .onChange(of: deepLink.pendingDraft?.stagingDir) { _, _ in consumeDeepLink() }
         .onChange(of: deepLink.pendingError) { _, _ in consumeDeepLink() }
     }
@@ -208,7 +212,9 @@ struct ConnectorImport: View {
             .contentShape(face)
             .dropDestination(for: URL.self) { urls, _ in
                 guard urls.count == 1, let url = urls.first, url.isFileURL else {
+                cleanupCurrentCandidate()
                     candidate = nil
+                openFailure = nil
                     failure = .invalid
                     return false
                 }
@@ -435,9 +441,9 @@ struct LocalConnectorPanel: View {
         let normalized = OpenConnector.normalizeSlug(rawBase)
         return hub.items.first { row in
             guard let openConn = row.openConnector else { return false }
-            if openConn.manifest.upgradesFrom?.contains(rawBase) == true { return true }
             if openConn.manifest.sourceFormat == "v1.upgraded",
-               openConn.slug == normalized || openConn.slug == normalized + "-v2" {
+               openConn.manifest.upgradesFrom?.contains(rawBase) == true ||
+                openConn.slug == normalized || openConn.slug == normalized + "-v2" {
                 return true
             }
             return false
@@ -453,7 +459,7 @@ struct LocalConnectorPanel: View {
                     Text(verbatim: source.scope).foregroundStyle(Aizuri.secondary).lineLimit(1)
                 }
                 Spacer()
-                if item.connected {
+                if item.connected || !item.selected {
                     Toggle(
                         app.t("用于奇异点", "Use in Oddot"),
                         isOn: Binding(
@@ -595,6 +601,7 @@ struct LocalConnectorPanel: View {
     }
 
     private func sync(_ file: URL) {
+        guard item.selected else { return }
         var revised = source
         do {
             let entries = try source.records(at: file)

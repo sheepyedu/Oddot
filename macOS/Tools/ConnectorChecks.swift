@@ -1,8 +1,299 @@
 import AppKit
+import Combine
 import SwiftUI
 import SQLite3
 
 @main struct ConnectorChecks {
+    @MainActor static func checkMedia(root: URL, defaults: UserDefaults) async throws {
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("oddot")
+        let file = folder.appendingPathComponent("multimodal.json")
+        let database = folder.appendingPathComponent("media-queue-v1.sqlite3")
+        let slot = "account-feishu-2"
+        let legacy = "feishu@2"
+        let center = NotificationCenter.default
+        var tokens = Set<AnyCancellable>()
+        defer { tokens.removeAll() }
+        var kicks = 0, changes = [String](), cleared = [String]()
+        center.publisher(for: Notification.Name("oddot.mediaQueue.kick")).sink { _ in kicks += 1 }.store(in: &tokens)
+        center.publisher(for: Notification.Name("oddot.multimodal.changed")).sink { note in
+            let id = note.userInfo!["source"] as! String
+            let enabled = note.userInfo!["enabled"] as! Bool
+            precondition(enabled == MultimodalConfigStore.isEnabled(id, root: root))
+            changes.append(id)
+        }.store(in: &tokens)
+        center.publisher(for: Notification.Name("oddot.mediaQueue.clearSource")).sink { note in
+            cleared.append(note.userInfo!["source"] as! String)
+        }.store(in: &tokens)
+
+        precondition(!MultimodalConfigStore.isEnabled(slot, root: root))
+        precondition(!fm.fileExists(atPath: folder.path))
+        try MultimodalConfigStore.setEnabled(true, for: slot, root: root)
+        let directoryMode = try fm.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
+        let fileMode = try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        precondition(directoryMode == 0o700 && fileMode == 0o600)
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        precondition(json["version"] as? Int == 1)
+        precondition(json["sources"] as? [String: Bool] == [
+            "feishu": false, "wechat": false, "wechat-export": false, "feishu-workspace": false, slot: true,
+        ])
+        try MultimodalConfigStore.setEnabled(true, for: "wechat-export", root: root)
+        try MultimodalConfigStore.setEnabled(false, for: slot, root: root)
+        precondition(!MultimodalConfigStore.isEnabled(slot, root: root))
+        precondition(MultimodalConfigStore.isEnabled("wechat-export", root: root))
+        precondition(changes == [slot, "wechat-export", slot] && kicks == 2 && cleared.isEmpty)
+        precondition(MultimodalConfigStore.canonicalID(legacy) == slot && MultimodalConfigStore.supports(slot))
+        for id in ["feishu@1", "feishu@0", "feishu@02", "feishu@-2", "account-feishu-1", "account-github-2"] {
+            precondition(!MultimodalConfigStore.supports(id))
+        }
+        func writeSources(_ sources: [String: Bool]) throws {
+            let data = try JSONSerialization.data(withJSONObject: ["version": 1, "sources": sources])
+            try data.write(to: file)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+        func readSources() throws -> [String: Bool] {
+            let document = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+            return document["sources"] as! [String: Bool]
+        }
+        try writeSources(["feishu": true, "wechat-export": true])
+        precondition(!MultimodalConfigStore.isEnabled(legacy, root: root) && !MultimodalConfigStore.isEnabled(slot, root: root))
+        try writeSources(["feishu": false, legacy: true, "wechat-export": true])
+        precondition(MultimodalConfigStore.isEnabled(slot, root: root))
+        try MultimodalConfigStore.setEnabled(false, for: legacy, root: root)
+        let normalized = try readSources()
+        precondition(normalized[slot] == false && normalized[legacy] == nil && changes.last == slot)
+        try writeSources(["feishu": true, slot: false, legacy: true, "wechat-export": true])
+        precondition(!MultimodalConfigStore.isEnabled(legacy, root: root))
+        try MultimodalConfigStore.setEnabled(true, for: legacy, root: root)
+        let migrated = try readSources()
+        precondition(migrated[slot] == true && migrated[legacy] == nil && migrated["feishu"] == true)
+        try MultimodalConfigStore.setEnabled(false, for: slot, root: root)
+        precondition(!MultimodalConfigStore.isEnabled(legacy, root: root) && kicks == 3)
+
+        func reject(_ path: URL) {
+            precondition(!MultimodalConfigStore.isEnabled("wechat-export", root: path))
+            precondition((try? MultimodalConfigStore.setEnabled(true, for: "wechat", root: path)) == nil)
+        }
+        let real = root.appendingPathComponent("original.json")
+        let bytes = try Data(contentsOf: file)
+        try fm.moveItem(at: file, to: real)
+        try fm.createSymbolicLink(at: file, withDestinationURL: real)
+        reject(root)
+        let unchanged = try Data(contentsOf: real)
+        precondition(bytes == unchanged && kicks == 3)
+        try fm.removeItem(at: file)
+        try fm.createSymbolicLink(at: file, withDestinationURL: root.appendingPathComponent("missing"))
+        reject(root)
+        try fm.removeItem(at: file)
+        try fm.moveItem(at: real, to: file)
+        let alias = root.appendingPathComponent("alias")
+        try fm.createDirectory(at: alias, withIntermediateDirectories: false)
+        try fm.createSymbolicLink(at: alias.appendingPathComponent("oddot"), withDestinationURL: folder)
+        reject(alias)
+        print("PASS multimodal config schema, account isolation, permissions, symlink rejection and enable/disable notifications")
+
+        func waitUntil(_ predicate: () -> Bool) async throws {
+            for _ in 0..<250 {
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            preconditionFailure("media update timed out")
+        }
+        let empty = Dictionary(uniqueKeysWithValues: MediaPack.allCases.map { ($0, PackQueueStats()) })
+        precondition(MediaQueueObserver.read(root: root) == empty && !fm.fileExists(atPath: database.path))
+        var db: OpaquePointer?
+        precondition(sqlite3_open(database.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        precondition(MediaQueueObserver.read(root: root) == empty)
+        let jobs = """
+            CREATE TABLE jobs(pack TEXT, status TEXT);
+            INSERT INTO jobs VALUES ('ocr','pending'),('ocr','pending'),('ocr','processing'),('frames','done'),
+              ('document','failed'),('transcribe','pending'),('unknown','pending'),('ocr','skipped'),('ocr','denied');
+            """
+        precondition(sqlite3_exec(db, jobs, nil, nil, nil) == SQLITE_OK)
+        let queue = MediaQueueObserver(root: root)
+        queue.refresh(root: root)
+        try await waitUntil { queue.totalPending == 3 }
+        precondition(queue.stats[.ocr] == PackQueueStats(pending: 2, processing: 1))
+        precondition(queue.stats[.frames]?.done == 1 && queue.stats[.document]?.failed == 1)
+        precondition(sqlite3_exec(db, "UPDATE jobs SET status='done' WHERE pack='ocr'", nil, nil, nil) == SQLITE_OK)
+        center.post(name: Notification.Name("oddot.mediaQueue.updated"), object: nil)
+        try await waitUntil { queue.totalPending == 1 && queue.stats[.ocr]?.done == 5 }
+        let rootLink = root.appendingPathComponent("linked-profile")
+        try fm.createSymbolicLink(at: rootLink, withDestinationURL: root)
+        precondition(MediaQueueObserver.read(root: rootLink) == empty && MediaQueueObserver.read(root: alias) == empty)
+        let dbLink = root.appendingPathComponent("linked-db")
+        try fm.createDirectory(at: dbLink.appendingPathComponent("oddot"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: dbLink.appendingPathComponent("oddot/media-queue-v1.sqlite3"), withDestinationURL: database)
+        precondition(MediaQueueObserver.read(root: dbLink) == empty)
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = URL(fileURLWithPath: database.path + suffix)
+            try fm.createSymbolicLink(at: sidecar, withDestinationURL: root.appendingPathComponent("nonexistent"))
+            precondition(MediaQueueObserver.read(root: root) == empty)
+            try fm.removeItem(at: sidecar)
+        }
+        precondition(MediaQueueObserver.read(root: root)[.transcribe]?.pending == 1)
+        precondition(sqlite3_exec(db, "PRAGMA journal_mode=WAL; INSERT INTO jobs VALUES ('frames', 'pending')",
+                                  nil, nil, nil) == SQLITE_OK)
+        precondition(MediaQueueObserver.read(root: root)[.frames]?.pending == 1)
+        print("PASS queue counts and notifications, missing DB/table, linked root, directory, database and sidecars")
+
+        // All installation and consent fixtures use this hub's disposable root.
+        let packs = folder.appendingPathComponent("media-v1")
+        try fm.createDirectory(at: packs, withIntermediateDirectories: true)
+        func path(_ pack: MediaPack) -> URL { packs.appendingPathComponent(pack.rawValue + ".json") }
+        func install(_ pack: MediaPack) throws {
+            let fixture = URL(fileURLWithPath: "../connectors/open-platform/media/\(pack.rawValue).json")
+            try fm.copyItem(at: fixture, to: path(pack))
+        }
+        var attempted = [MediaPack]()
+        var failSpeech = true
+        var failAfterWrite = false
+        var pause: CheckedContinuation<Void, Never>?
+        var suspendInstall = false
+        let bridge = MediaNavigationBridge(root: root) { pack in
+            attempted.append(pack)
+            if pack == .transcribe && failSpeech { throw URLError(.timedOut) }
+            try install(pack)
+            if suspendInstall { await withCheckedContinuation { pause = $0 } }
+            if failAfterWrite { throw CocoaError(.fileWriteUnknown) }
+        }
+        var enabled = [String]()
+        func request(_ source: String) -> UUID {
+            precondition(bridge.requestDownload(MediaPack.allCases, for: source))
+            let token = bridge.pendingRequestID!
+            precondition(!bridge.requestDownload([.ocr], for: "wechat"))
+            bridge.consumeRequest { enabled.append($0) }
+            return token
+        }
+        func noConsent() {
+            precondition(bridge.pendingRequestID == nil && bridge.pendingAutoDownload.isEmpty && bridge.pendingEnableSource == nil)
+            precondition(enabled.isEmpty && !MultimodalConfigStore.isEnabled(slot, root: root))
+            precondition(kicks == 3)
+        }
+        let first = request(legacy)
+        try await waitUntil { bridge.busy == nil }
+        precondition(attempted == [.ocr, .frames, .transcribe] && bridge.ready.count == 2)
+        precondition(bridge.result == .downloadFailed(.transcribe) && bridge.outcomes[.transcribe] == .failed)
+        noConsent()
+        failSpeech = false
+        bridge.download(MediaPack.allCases)
+        try await waitUntil { bridge.busy == nil }
+        precondition(attempted.suffix(2) == [.transcribe, .document] && bridge.ready.count == 4)
+        noConsent()
+
+        // A prepare error is authoritative even if the file became valid before it threw.
+        bridge.disable(.ocr)
+        failAfterWrite = true
+        let second = request(slot)
+        try await waitUntil { bridge.busy == nil }
+        precondition(first != second && bridge.ready.count == 4 && bridge.result == .downloadFailed(.ocr))
+        noConsent()
+        failAfterWrite = false
+        bridge.disable(.document)
+        suspendInstall = true
+        let third = request(slot)
+        try await waitUntil { pause != nil }
+        bridge.cancelEnable(legacy)
+        noConsent()
+        pause?.resume()
+        try await waitUntil { bridge.busy == nil }
+        precondition(bridge.result == .cancelled && bridge.outcomes[.document] == .cancelled && bridge.ready.count == 4)
+        noConsent()
+        suspendInstall = false
+        bridge.disable(.frames)
+        let last = request(legacy)
+        try await waitUntil { bridge.busy == nil }
+        precondition(third != last && bridge.outcomes == [.frames: .verified] && bridge.pendingRequestID == nil)
+        precondition(enabled == [slot] && bridge.result == .enabled(slot) && bridge.ready.count == 4 && kicks == 4)
+        precondition(MultimodalConfigStore.isEnabled(slot, root: root))
+        print("PASS isolated installs, unique requests, failed and cancelled batches, unrelated manual retry and explicit opt-in")
+
+        let linkProfile = root.appendingPathComponent("pack-link")
+        try fm.createDirectory(at: linkProfile.appendingPathComponent("oddot"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: linkProfile.appendingPathComponent("oddot/media-v1"), withDestinationURL: packs)
+        for profile in [rootLink, alias, linkProfile] {
+            precondition(!MediaPack.ocr.installed(root: profile))
+            let redirected = MediaNavigationBridge(root: profile)
+            redirected.disable(.ocr)
+            precondition(redirected.result == .disableFailed && MediaPack.ocr.installed(root: root))
+        }
+        let original = packs.appendingPathComponent("real-ocr.json")
+        try fm.moveItem(at: path(.ocr), to: original)
+        try fm.createSymbolicLink(at: path(.ocr), withDestinationURL: original)
+        bridge.disable(.ocr)
+        precondition(bridge.result == .disableFailed && !bridge.ready.contains(.ocr))
+        let destination = try fm.destinationOfSymbolicLink(atPath: path(.ocr).path)
+        precondition(destination == original.path && fm.fileExists(atPath: original.path))
+        try fm.removeItem(at: path(.ocr))
+        try fm.createDirectory(at: path(.ocr), withIntermediateDirectories: false)
+        let sentinel = path(.ocr).appendingPathComponent("keep")
+        try Data("keep".utf8).write(to: sentinel)
+        bridge.disable(.ocr)
+        precondition(bridge.result == .disableFailed && fm.fileExists(atPath: sentinel.path))
+        print("PASS pack removal rejects linked ancestors, linked files and directories without recursive deletion")
+
+        let hub = ConnectorHub(defaults: defaults, root: root)
+        precondition(hub.mediaBridge.root == root && hub.mediaBridge !== MediaNavigationBridge.shared)
+        let base = root.appendingPathComponent(ConnectorAccount.folder(slot))
+        let receipt = base.appendingPathComponent("status.json")
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: base.appendingPathComponent("settings.json"))
+        try Data(#"{"time":100,"errors":[]}"#.utf8).write(to: receipt)
+        await hub.refreshAndWait()
+        try Data(#"{"time":200,"errors":[]}"#.utf8).write(to: receipt)
+        await hub.refreshAndWait()
+        precondition(kicks == 5)
+        hub.setSelected(slot, false)
+        await hub.refreshAndWait()
+        precondition(cleared.isEmpty && MultimodalConfigStore.isEnabled(slot, root: root))
+        let temporarilyUnavailable = root.appendingPathComponent("offline")
+        try fm.moveItem(at: base, to: temporarilyUnavailable)
+        await hub.refreshAndWait()
+        precondition(!hub.items.contains { $0.id == slot && $0.connected })
+        precondition(cleared.isEmpty && MultimodalConfigStore.isEnabled(slot, root: root))
+        try fm.moveItem(at: temporarilyUnavailable, to: base)
+        await hub.refreshAndWait()
+        precondition(hub.items.contains { $0.id == slot && $0.connected } && cleared.isEmpty)
+        try writeSources(["feishu": true, slot: true, legacy: true, "wechat-export": true])
+        precondition(hub.mediaBridge.requestDownload([.ocr], for: slot))
+        hub.mediaSourceDisconnected(legacy)
+        let revoked = try readSources()
+        precondition(revoked[slot] == nil && revoked[legacy] == nil && revoked["feishu"] == true)
+        precondition(hub.mediaBridge.pendingEnableSource == nil && hub.mediaBridge.pendingAutoDownload.isEmpty)
+        precondition(cleared == [slot] && !MultimodalConfigStore.isEnabled(legacy, root: root))
+        precondition(MultimodalConfigStore.isEnabled("wechat-export", root: root))
+        print("PASS scheduled kick, disable and transient scan omission preserve work, explicit removal revokes both spellings")
+
+        let exports = LocalImportHelper.importDirectory(for: "wechat-export", root: hub.root)
+        precondition(exports.path.hasPrefix(root.path + "/"))
+        let media = exports.appendingPathComponent("media")
+        try fm.createDirectory(at: media, withIntermediateDirectories: true)
+        for name in ["media/voice.mp3", "media/metadata.json", "ignore.log"] {
+            try Data().write(to: exports.appendingPathComponent(name))
+        }
+        func detect(_ id: String) -> (files: [URL], target: URL) {
+            LocalImportHelper.detect(id, in: exports, extensions: LocalImportHelper.defaultExtensions(for: id)!)
+        }
+        precondition(detect("wechat-export").files.isEmpty)
+        let archive = exports.appendingPathComponent("archive.zip")
+        try Data().write(to: archive)
+        // Directory enumeration expands the system /var alias to /private/var.
+        precondition(detect("wechat-export").target.resolvingSymlinksInPath().path == archive.resolvingSymlinksInPath().path)
+        let transcript = exports.appendingPathComponent("messages.jsonl")
+        try Data().write(to: transcript)
+        try fm.createSymbolicLink(at: exports.appendingPathComponent("redirect.jsonl"), withDestinationURL: transcript)
+        let detected = detect("wechat-export")
+        precondition(detected.files.map { $0.resolvingSymlinksInPath().path } == [transcript.resolvingSymlinksInPath().path])
+        precondition(detected.target.path == exports.path)
+        try Data().write(to: exports.appendingPathComponent("minutes-demo.mp3"))
+        try Data().write(to: exports.appendingPathComponent("preview.heic"))
+        let workspace = detect("feishu-workspace")
+        precondition(Set(workspace.files.map(\.lastPathComponent)) == ["metadata.json", "messages.jsonl", "minutes-demo.mp3", "preview.heic"])
+        precondition(workspace.target.path == exports.path)
+        print("PASS profile-specific detection counts WeChat transcripts and supported Feishu inputs only")
+    }
+
     @MainActor static func main() async throws {
         let suite = "local.oddot.groups." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -13,6 +304,9 @@ import SQLite3
             defaults.removePersistentDomain(forName: suite)
             try? fm.removeItem(at: test)
         }
+        let mediaDefaults = UserDefaults(suiteName: suite + ".media")!
+        defer { mediaDefaults.removePersistentDomain(forName: suite + ".media") }
+        try await checkMedia(root: test.appendingPathComponent("media-checks"), defaults: mediaDefaults)
         for id in ["wechat", "messages", "browser"] {
             let base = root.appendingPathComponent(id)
             try fm.createDirectory(at: base, withIntermediateDirectories: true)
@@ -139,10 +433,25 @@ import SQLite3
         hub.setSelected("messages", false)
         let stopped=try ConnectorTiming.load(root)
         precondition(stopped["messages"]?.enabled==false && stopped["browser"]?.minutes==37)
-        precondition(hub.items.filter { $0.group == .active }.map(\.id) == ["browser"])
-        precondition(hub.items.filter { $0.group == .connected }.map(\.id) == ["messages"])
+        precondition(ConnectorGroup.allCases == [.active, .available, .media, .imports, .filter])
+        precondition(ConnectorGroup.allCases.map { $0.title(true) } == ["In use", "Available", "Media", "Import", "Hook"])
+        precondition(ConnectorGroup.allCases.map { $0.title(false) } == ["正在使用", "可使用", "媒体处理", "导入连接器", "Hook"])
+        precondition(ConnectorGroup.media.pickerTitle(false, items: hub.items, pending: 0) == "媒体处理")
+        precondition(ConnectorGroup.media.pickerTitle(true, items: hub.items, pending: 3) == "Media  3")
+        precondition(ConnectorGroup.active.pickerTitle(true, items: hub.items, pending: 3) == "In use  3")
+        precondition(ConnectorGroup.available.pickerTitle(true, items: hub.items, pending: 3) == "Available  \(baseIDs.count - 2)")
+        precondition(ConnectorGroup.active.rows(in: hub.items).map(\.id) == ["browser", "messages"])
+        var paused = ConnectorInfo.wechat
+        paused.connected = true
+        paused.paused = true
+        precondition(!paused.enabled && !paused.canEditUsage && paused.group == .active)
+        var archived = paused
+        archived.paused = false
+        archived.readOnlyArchive = true
+        precondition(!archived.enabled && !archived.canEditUsage && archived.group == .active)
+        precondition(ConnectorGroup.active.rows(in: [paused] + hub.items).map(\.id) == ["browser", "wechat", "messages"])
         hub.setSelected("browser", false)
-        precondition(hub.items.filter { $0.group == .connected }.count == 2 && !hub.items.contains(where: \.enabled))
+        precondition(hub.items.filter { $0.group == .active }.count == 2 && !hub.items.contains(where: \.enabled))
         let archive = Bundle.main.executableURL!.deletingLastPathComponent()
             .appendingPathComponent("Oddot-WeChat.zip")
         let bad = test.appendingPathComponent("broken.zip")
@@ -175,9 +484,15 @@ import SQLite3
         var wxRule = relaunch.items.first { $0.id == "wechat" }!.timing
         wxRule.minutes = 37
         precondition(relaunch.setTiming("wechat",wxRule))
+        try MultimodalConfigStore.setEnabled(true, for: "wechat", root: root)
+        var removals = [String]()
+        let observer = NotificationCenter.default.publisher(for: Notification.Name("oddot.mediaQueue.clearSource"))
+            .sink { event in removals.append(event.userInfo?["source"] as? String ?? "") }
         relaunch.refresh()
         try relaunch.removeWeChat()
         try await finish(relaunch)
+        observer.cancel()
+        precondition(removals == ["wechat"] && !MultimodalConfigStore.isEnabled("wechat", root: root))
         precondition(!relaunch.items.contains { $0.id == "wechat" })
         precondition(fm.fileExists(atPath: root.appendingPathComponent("wechat/status.json").path))
         try relaunch.importWeChat(package)
