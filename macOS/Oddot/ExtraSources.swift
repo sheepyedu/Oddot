@@ -393,13 +393,23 @@ struct ExtraSource:Identifiable,Sendable {
         return OddotLanguage.guide(text, english: english)
     }
     func guide(_ root:URL, en:Bool)->String {
+        // Already distributed packages contain a pre-bodies guide. Keep signed
+        // definitions byte-for-byte intact and fix only this known display text.
+        func display(_ text: String) -> String {
+            guard id == "feishu-workspace" else { return text }
+            return text
+                .replacingOccurrences(of: "其中 `docs` 读取云盘列表及可访问的 Docx 正文。",
+                                      with: "其中 `docs` 只读取文件列表。需要正文请加 `,bodies`，同时需要配图请选 `docs,bodies,images`。")
+                .replacingOccurrences(of: "Drive listings include readable Docx text.",
+                                      with: "Use docs for file listings, docs,bodies for text, or docs,bodies,images for text and images.")
+        }
         if thirdParty,installed(root),let data=try? LocalConnector.read(file(root,"definition.json"),max:262144),
            let pkg=try? JSONDecoder().decode(LocalConnector.Package.self,from:data) {
-            return Self.catalogGuide(pkg.guide, agent: pkg.agent, english: en)
+            return display(Self.catalogGuide(pkg.guide, agent: pkg.agent, english: en))
         }
         guard let dir=Bundle.main.resourceURL else{return ""}
         let text = (try? String(contentsOf:dir.appendingPathComponent("SourceGuides/"+id+"/"+(en ? "en":"zh-Hans")+"-human.md"),encoding:.utf8)) ?? ""
-        return OddotLanguage.guide(text, english: en)
+        return display(OddotLanguage.guide(text, english: en))
     }
     static let keychainService = OddotEdition.keychainPrefix + ".source"
     func keychain(_ root:URL,_ value:String?=nil,remove:Bool=false)throws->String {

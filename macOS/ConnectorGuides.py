@@ -354,8 +354,8 @@ guide(
     "feishu",
     "飞书|Feishu",
     "整理选定组织的单聊、群聊和消息时间。|Read selected direct and group messages with timestamps.",
-    "使用应用中的浏览器授权，填入自建应用的 App ID 与 App Secret，完成授权后读取会话并选择范围。已有 CLI 和临时令牌为备选。"
-    "|Use Browser OAuth in Oddot with your app ID and secret. Authorize, load chats and choose a scope. An existing CLI or temporary token is optional.",
+    "优先在飞书 CLI 页点「安装并连接飞书」，通过官方网页授权。确认账号后选择会话。已有浏览器授权不自动切换，也可使用临时令牌。"
+    "|Start with Install and connect Feishu on the Feishu CLI tab, approve access in the browser, confirm the account and choose chats. Existing OAuth stays active until explicitly switched. Temporary tokens remain available.",
     "授权目标飞书应用读取会话、单聊和群聊消息、群成员与基础用户信息。核对身份与离线续期项。组织可能要求管理员审批。无需发信、编辑或管理群聊。"
     "|Allow the selected Feishu app to read chats, direct and group messages, members and basic user details. Check identity and offline renewal grants. The organization may require approval. No sending, editing or chat administration.",
     "飞书授权可能比所选会话更宽。只同步当前账号可见且选中的会话。更换组织须重新核对身份。"

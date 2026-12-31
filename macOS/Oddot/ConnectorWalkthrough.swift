@@ -48,7 +48,7 @@ enum ConnectorWalkthrough {
         add("whatsapp",5,"choose","选择私聊和群聊","Choose direct and group conversations")
         add("github",5,"token","在令牌页验证账号","Verify your access token")
         add("github",6,"repositories","核对账号，选择仓库","Choose repositories")
-        add("feishu",5,"authorize","填写应用标识并授权登录","Enter the app ID and authorize")
+        add("feishu",5,"authorize","可选 · 手动配置浏览器授权","Optional manual browser setup")
         add("feishu",6,"chats","选择飞书会话","Select Feishu chats")
         add("notion",5,"integration","验证连接密钥","Verify your connection")
         add("gmail",3,"oauth","连接 Gmail 账号","Connect your Gmail account")

@@ -54,6 +54,7 @@ struct ConnectorAccount: Hashable, Sendable {
         guard !fm.fileExists(atPath: folder.appendingPathComponent("paused").path) else { return false }
         if provider == "github" || provider == "feishu" {
             guard fm.fileExists(atPath: folder.appendingPathComponent("settings.json").path) else { return false }
+            if provider == "feishu", fm.fileExists(atPath: folder.appendingPathComponent("cli-disconnected").path) { return false }
             if !fm.fileExists(atPath: folder.appendingPathComponent("use-token").path) { return true }
         }
         return ConnectorBridge.binding(dir, provider, legacy: false)
@@ -65,7 +66,10 @@ struct ConnectorAccount: Hashable, Sendable {
         let files = ["connectors/records.sqlite3", "connectors/connections/" + provider + ":default.ref",
                      provider + "/settings.json", provider + "/status.json", provider + "/messages.sqlite3",
                      provider + "/events.sqlite3"].map { dir.appendingPathComponent($0) }
-        return (paths + files).allSatisfy { (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true }
+        let markers = provider == "feishu" ? ["global-cli.json", "cli-disconnected", "use-token"].map {
+            dir.appendingPathComponent("feishu/" + $0)
+        } : []
+        return (paths + files + markers).allSatisfy { (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true }
     }
 }
 
@@ -302,6 +306,16 @@ enum ConnectorBridge {
         return data.allSatisfy{(48...57).contains($0) || (97...102).contains($0)}
     }
 
+    /// A saved CLI login may be waiting for its first range selection. Do not
+    /// infer that login from a token that was retained when switching to CLI.
+    static func feishuCLIBound(_ folder: URL) -> Bool {
+        let file = folder.appendingPathComponent("global-cli.json")
+        guard !FileManager.default.fileExists(atPath: folder.appendingPathComponent("use-token").path),
+              !FileManager.default.fileExists(atPath: folder.appendingPathComponent("cli-disconnected").path),
+              let flags = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+        return flags.isRegularFile == true && flags.isSymbolicLink == false
+    }
+
     static func unifiedSchedule(_ file: URL) -> Set<String> {
         guard let data = try? Data(contentsOf: file),
             let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
@@ -404,9 +418,13 @@ enum ConnectorBridge {
                     item.issue = errors(statusFile(base.appendingPathComponent("background.json")))
                 }
             case "messages", "whatsapp", "feishu", "github", "browser":
+                if id == "feishu", exists("cli-disconnected") { return item }
                 item.connected = exists("settings.json")
                 if ["feishu","github"].contains(id) && exists("use-token") {
                     item.connected = item.connected && binding(root,id,legacy:providerOnly == nil)
+                }
+                if id == "feishu", !item.connected, feishuCLIBound(base) {
+                    item.awaitingSelection = true
                 }
                 guard item.connected else { return item }
                 let st = statusFile(base.appendingPathComponent(id == "browser" ? "background.json" : "status.json"))
@@ -424,8 +442,10 @@ enum ConnectorBridge {
                 } else if !item.issue {
                     item.lastSync = timestamp(st["time"])
                 }
-                if id == "feishu", exists("use-token") {
+                if id == "feishu", exists("use-token") || feishuCLIBound(base) {
                     item.feishuAuthorizedAt = timestamp(statusFile(base.appendingPathComponent("oauth-success.json"))["time"])
+                }
+                if id == "feishu", exists("use-token") {
                     // Inventory can encounter an expired grant before the next sync.
                     let blocked = statusFile(base.appendingPathComponent("oauth-error.json"))
                     if let reason = ConnectorReadFailure.fromStatus(blocked, for: id), reason.requiresFeishuAuthorization {
@@ -586,11 +606,13 @@ enum ConnectorBridge {
                 next = slot.number + 1
                 guard slot.safe(root), var item = inspect(root: dir, providerOnly: base.id).first else { continue }
                 let receipt = dir.appendingPathComponent("connectors/connections/\(base.id):default.ref")
+                let disconnected = base.id == "feishu" && file.fileExists(atPath: dir.appendingPathComponent("feishu/cli-disconnected").path)
                 let retained = file.fileExists(atPath: receipt.path)
                     || file.fileExists(atPath: dir.appendingPathComponent(base.id + "/settings.json").path)
                     || file.fileExists(atPath: dir.appendingPathComponent("connectors/records.sqlite3").path)
+                    || disconnected
                 // An interrupted range picker can be resumed with its own credentials.
-                if !item.connected && !binding(dir, base.id, legacy: false) {
+                if !item.connected && !item.awaitingSelection && (disconnected || !binding(dir, base.id, legacy: false)) {
                     if !retained { next = slot.number }
                     continue
                 }
@@ -866,6 +888,10 @@ final class ConnectorHub: ObservableObject {
         if selected { disabled.remove(id) } else { disabled.insert(id) }
         defaults.set(disabled.sorted(), forKey: preference)
         items[i].selected = selected
+        if ConnectorAccount.provider(id) == "feishu" || id == "feishu-workspace" {
+            NotificationCenter.default.post(name: Notification.Name("oddot.mediaQueue.usageChanged"), object: nil,
+                                            userInfo: ["source": id, "enabled": selected])
+        }
         updateDigests()
     }
 
@@ -1065,6 +1091,7 @@ enum ConnectorReadFailure: Equatable, Sendable {
     case access, unavailable, missing, busy, schema, damaged, calendar, binding, cache, storage, unknown
     case mailNetwork, mailLogin, mailCertificate, mailOther, readerSignature
     case feishuRevoked, feishuExpired, feishuLogin, feishuClient, feishuNetwork, feishuBusy, feishuCode, feishuToken, feishuOther
+    case feishuCLI, feishuCLIInstall, feishuCLINetwork, feishuCLIScope, feishuCLIBusy
     case remoteFolder, remoteEnvironment, remoteIdentity, remoteProfileChanged
 
     static func isMail(_ id: String) -> Bool {
@@ -1120,6 +1147,11 @@ enum ConnectorReadFailure: Equatable, Sendable {
             case "feishu_oauth_busy": return .feishuBusy
             case "feishu_oauth_code_invalid": return .feishuCode
             case "feishu_token_error": return .feishuToken
+            case "feishu_cli_setup_required": return .feishuCLI
+            case "install_cli_first", "cli_incompatible", "cli_install_failed": return .feishuCLIInstall
+            case "cli_network": return .feishuCLINetwork
+            case "missing_scope", "invalid_scope": return .feishuCLIScope
+            case "sync_busy": return .feishuCLIBusy
             case "account_changed", "wrong_profile": return .binding
             default: return nil
             }
@@ -1216,6 +1248,19 @@ enum ConnectorReadFailure: Equatable, Sendable {
             detail = ("飞书授权码已失效，请重新点击「在浏览器授权飞书」。", "The Feishu authorization code is invalid. Choose Authorize in browser again.")
         case .feishuToken:
             detail = ("飞书未能签发令牌。请核对应用权限、回调地址和授权设置。", "Feishu did not issue a token. Check the app permissions, redirect URL and authorization settings.")
+        case .feishuCLI:
+            detail = ("请在「设置连接」中打开「飞书 CLI」，用原账号完成授权，再读取会话。",
+                      "Open Feishu CLI in Set up, authorize the original account, then load chats.")
+        case .feishuCLIInstall:
+            detail = ("请在「设置连接」中选择「飞书 CLI」，安装兼容版本并连接。",
+                      "Choose Feishu CLI in Set up to install a compatible version and connect.")
+        case .feishuCLINetwork:
+            detail = ("暂时无法连接飞书。请检查网络，稍后重试。", "Feishu is unavailable. Check your network and retry.")
+        case .feishuCLIScope:
+            detail = ("飞书应用缺少读取会话所需的权限。请确认权限已开通并发布，再重新授权。",
+                      "Enable and publish chat read permissions for your Feishu app, then authorize again.")
+        case .feishuCLIBusy:
+            detail = ("飞书正在同步或授权。请在完成后再试。", "Feishu is syncing or authorizing. Try again when it finishes.")
         case .feishuOther:
             detail = ("飞书同步未完成。请核对连接方式和所选会话，再尝试同步。", "Feishu sync did not finish. Check the connection method and selected chats, then retry.")
         case .mailNetwork:
