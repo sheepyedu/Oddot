@@ -10175,7 +10175,7 @@ def _bind_cs_adapter(fn):
 # Pure Python 3.12 closure factories (zero exec(), zero circular imports).
 # Bundled modules: 11
 
-# --- Staged Adapter: batch_a1_personal_office.py (sha256:b9782950bf8c13dd) ---
+# --- Staged Adapter: batch_a1_personal_office.py (sha256:42f042b1d6deb568) ---
 def _load_batch_a1_personal_office():
     """Staged Batch A1 personal & office Oddot adapters (pure Python 3.12 stdlib only).
 
