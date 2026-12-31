@@ -21,6 +21,18 @@
 
 7. In Oddot, click Save & sync. Check the numbers added and removed, then click Confirm. When you change the selection later, keep all the items you still want checked. Oddot may clear local copies of excluded items.
 
+## Multimodal checks
+
+Verify the account and chat scope. Change multimodal settings only on request. If text sync succeeds before image text appears, check the queue and retry a known keyword after the batch is saved.
+
+Only selected chats visible to this account are synced. Multimodal is off by default. Text, cards and forwarded quotes sync without any media packs. If browser access is revoked, authorize again. Temporary tokens and existing CLI logins are also supported.
+
+To process attachments and embedded images in rich-text messages (`post`), choose Enable multimodal in the Feishu panel. Oddot checks four local packs under Connectors → Media (Media processing). These are Text recognition (OCR), Video frames, Transcription and Rich messages & files. If any are missing, click Start download to open Media and download them. Processing starts automatically when all four are ready. Choose Disable multimodal to return to text-only sync.
+
+Your Mac processes one item at a time. Media shows a live pending count for each pack. By default, Oddot saves only redacted extracted text and keeps no original images, audio or video in app storage. Completed results are added in batches as new records for search and Dreaming, subject to your permissions. Existing captions remain available for oversized or unreadable files.
+
+Turning off Use in Oddot leaves the connection in place under In use with its switch off. Turn it back on there to resume. There is no separate Connected tab.
+
 ## CLI notes
 
 Use Browser OAuth in Oddot with your app ID and secret. Authorize, load chats and choose a scope. An existing CLI or temporary token is optional.

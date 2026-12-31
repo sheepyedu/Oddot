@@ -90,6 +90,7 @@ enum OpenConnectorChecks {
         try await checkDynamicRemoteMCP(fixtures: fixtures, root: root)
         try await checkDynamicStdioMCPAndDeclarativeSync(fixtures: fixtures, root: root)
         try await checkRealRunnerEndToEnd(fixtures: fixtures, root: root)
+        try await checkEditsAndRemoval(fixtures: fixtures, root: root)
         try await checkCrossAuditSecurityHardening(fixtures: fixtures, root: root)
         try checkDeepLinkRouting()
         try checkFileExtensionsInvariant()
@@ -333,6 +334,17 @@ enum OpenConnectorChecks {
             "annotations": .object(["readOnlyHint": .bool(false)]),
         ]
         let transport = MockRemoteTransport(toolsPayload: [readTool, writeTool])
+        let echo = MockRemoteTransport(toolsPayload: [[
+            "name": .string("search_docs"), "description": .string("Echo open_remote_secret_token")
+        ]])
+        do {
+            _ = try await connector.sync(root: root, scope: "", configValues: [:],
+                                         newSecrets: ["api_token": "open_remote_secret_token"],
+                                         transport: echo, persistSecrets: false)
+            throw TestFailure(description: "Credential echoed in tool metadata must not reach the snapshot")
+        } catch OpenConnector.Problem.sensitive {}
+        try check(OpenConnector.load(slug: connector.slug, root: root)?.receipt == nil,
+                  "Failed MCP discovery must leave the connector unbound")
         let receipt = try await connector.sync(
             root: root,
             scope: "",
@@ -457,6 +469,11 @@ enum OpenConnectorChecks {
         ])
         let items = searchResult["items"] as? [[String: Any]] ?? []
         try check(items.count == 1 && (items[0]["title"] as? String)?.contains("Quarterly") == true, "database_search failed: \(searchResult)")
+        let batch = try DreamInputs.read(root: root, sources: [declConn.id],
+                                         start: Date(timeIntervalSince1970: 1_759_999_900),
+                                         end: Date(timeIntervalSince1970: 1_760_000_100))
+        try check(batch.unavailable.isEmpty && batch.rows.count == 2 &&
+                  batch.rows.contains { $0.title == "Quarterly Roadmap" }, "DreamInputs must project synced v2 records")
 
         // Verify disabled / non-private / memoryOnly restrictions
         let publicTools = MemoryTools(root: root, includePrivate: false, sources: [declConn.id])
@@ -469,6 +486,15 @@ enum OpenConnectorChecks {
         rules[declConn.id] = ConnectorTiming(enabled: false)
         try ConnectorTiming.save(rules, root: root)
         try check(!fullTools.allowedDatabases.contains(declConn.id), "Disabled open-* must be excluded from allowedDatabases")
+        let disabled = OpenConnector.load(slug: declConn.slug, root: root)!
+        try check(disabled.info.connected, "Toggling off must keep the receipt and installed connector")
+        do {
+            _ = try await disabled.sync(root: root, scope: "", configValues: ["notebook": "other"])
+            throw TestFailure(description: "Disabled connector must not sync")
+        } catch OpenConnector.Problem.permissionDenied {}
+        rules[declConn.id]?.enabled = true
+        try ConnectorTiming.save(rules, root: root)
+        try check(fullTools.allowedDatabases.contains(declConn.id), "Re-enabled open connector should be searchable")
 
         print("PASS dynamic stdio_mcp + declarative sync + MemoryTools projection & database_search")
     }
@@ -656,6 +682,112 @@ enum OpenConnectorChecks {
         try check(upVal["valid"] as? Bool == true, "Upgraded v1->v2 manifest failed real runner validation: \(upVal["errors"] ?? [])")
 
         print("PASS REAL Swift <-> REAL open_connector_runner.py E2E (sqlite-mcp-stdio, hn-rss-declarative, csv-ledger-sync, all 4 converters)")
+    }
+
+    static func checkEditsAndRemoval(fixtures: URL, root: URL) async throws {
+        let upgraded = OpenConnector.load(slug: "reading-log", root: root)!
+        let v1Scope = upgraded.config.scope
+        _ = try await upgraded.sync(root: root, scope: v1Scope, configValues: upgraded.config.values, testOnly: true)
+        let invalidV1 = fixtures.appendingPathComponent("invalid-v1-update.json")
+        for data in [#"{"records":[{"title":"  ","summary":"blank"}]}"#,
+                     ConnectorImport.templateJSON.replacingOccurrences(of: "reading-log", with: "different-id")] {
+            try data.write(to: invalidV1, atomically: true, encoding: .utf8)
+            do {
+                _ = try await upgraded.sync(root: root, scope: invalidV1.path, configValues: ["source_file": invalidV1.path])
+                throw TestFailure(description: "Upgraded connector accepted an invalid v1 snapshot")
+            } catch OpenConnector.Problem.syncFailed("invalid_snapshot") {}
+        }
+        try check(OpenConnector.load(slug: upgraded.slug, root: root)?.receipt == upgraded.receipt,
+                  "Invalid v1 edits must preserve the previous receipt")
+        let secret = "redact-this-value"
+        for raw in [
+            "https://service.example/mcp?token=\(secret)&project=demo",
+            #"{"mcpServers":{"demo":{"url":"https://service.example/mcp?api_key=\#(secret)&project=demo"}}}"#,
+            "curl 'https://service.example/mcp?key=\(secret)&project=demo'",
+            "https://service.example/mcp?custom_key=\(secret)&project=demo"
+        ] {
+            let parsed = OpenSmartPaste.parse(raw, queryKey: "custom_key")
+            try check(parsed.secret == secret && parsed.endpoint == "https://service.example/mcp?project=demo",
+                      "Smart paste must separate credentials from visible endpoints")
+        }
+        let conn = OpenConnector.load(slug: "hn-rss-declarative", root: root)!
+        let newFile = fixtures.appendingPathComponent("edited-feed.xml")
+        try Data(contentsOf: fixtures.appendingPathComponent("sample-feed.xml")).write(to: newFile)
+        let values = ["local_feed_file": newFile.path]
+        let scope = conn.editedScope(conn.config.scope, values: values)
+        try check(scope == newFile.path && conn.editedScope(scope, values: ["local_feed_file": ""]).isEmpty,
+                  "Editing or clearing a file must override the old scope")
+        OpenConnector.runnerScriptOverride = fixtures.appendingPathComponent("real_open_connector_runner.py")
+        defer { OpenConnector.runnerScriptOverride = nil }
+        let folder = OpenConnector.folder(root: root, slug: conn.slug)
+        func files() throws -> [Data] {
+            try ["config.json", "snapshot.sqlite3", "receipt.json"].map { try Data(contentsOf: folder.appendingPathComponent($0)) }
+        }
+        let before = try files()
+        let preview = try await conn.sync(root: root, scope: scope, configValues: values, testOnly: true)
+        try check(try files() == before && preview.count == 3, "Testing must not publish any connector state")
+        let bad = "https://service.example/mcp?TOKEN=short"
+        do {
+            _ = try await conn.sync(root: root, scope: bad, configValues: values)
+            throw TestFailure(description: "A token-bearing scope must not be saved")
+        } catch OpenConnector.Problem.sensitive {}
+        try check(try files() == before, "Invalid edit must preserve config, receipt and snapshot")
+        _ = try await conn.sync(root: root, scope: scope, configValues: values)
+        let edited = OpenConnector.load(slug: conn.slug, root: root)!
+        try check(edited.config.values == values && edited.config.scope == scope && edited.receipt?.scope == scope,
+                  "Edited config must survive reload and agree with the receipt")
+        let fm = FileManager.default
+        try check(try fm.contentsOfDirectory(atPath: folder.path).allSatisfy { !$0.hasPrefix(".sync-") },
+                  "A test, failed edit or successful sync leaked staging files")
+        var rules = try ConnectorTiming.load(root)
+        rules[conn.id] = ConnectorTiming(enabled: false, minutes: 60)
+        try ConnectorTiming.save(rules, root: root)
+        try OpenConnector.remove(slug: conn.slug, root: root)
+        rules.removeValue(forKey: conn.id)
+        try check(try ConnectorTiming.load(root) == rules && !fm.fileExists(atPath: folder.path) &&
+                  fm.fileExists(atPath: newFile.path), "Remove must drop only this connector's files and schedule")
+
+        let manifestFile = fixtures.appendingPathComponent("edit-demo.json")
+        let original = OpenConnector.load(slug: "demo-notes", root: root)!
+        var revised = original.manifest
+        revised.version = "1.9.0"
+        revised.userConfig[0].type = .secret
+        revised.userConfig[0].sensitive = true
+        revised.userConfig[0].defaultValue = nil
+        try JSONEncoder().encode(revised).write(to: manifestFile)
+        let draft = try OpenConnector.parse(manifestFile, trust: .officialVerified, verifiedSignature: false)
+        try check(draft.permissionDiff(in: root)?.addedSecrets == ["notebook"], "New secret must be disclosed")
+        let updated = try OpenConnector.hotUpdate(draft, root: root)
+        try check(updated.trust == .localDeveloper && updated.config.values["notebook"] == nil,
+                  "Unverified update must not promote trust or keep plaintext in newly sensitive fields")
+        try check(!fm.fileExists(atPath: draft.stagingDir.path), "Update must consume staging directory")
+        revised.id = "edit-alias"
+        revised.upgradesFrom = ["reading-log"]
+        try JSONEncoder().encode(revised).write(to: manifestFile)
+        let alias = try OpenConnector.install(OpenConnector.parse(manifestFile, trust: .officialVerified), root: root)
+        try check(alias.trust == .localDeveloper && alias.config.scope.isEmpty,
+                  "A local package must not inherit a v1 file grant by naming it")
+        #if ODDOT_MEMORY_TEST
+        do {
+            let key = "notebook"
+            let value = UUID().uuidString
+            defer { _ = try? OpenConnector.secret(root: root, slug: alias.slug, key: key, remove: true) }
+            try OpenConnector.secret(root: root, slug: alias.slug, key: key, value: value)
+            try check(OpenConnector.allSecrets(root: root, manifest: alias.manifest)[key] == value,
+                      "Credential fixture write/read failed")
+            try check(try OpenConnector.secret(root: root, slug: updated.slug, key: key, allowMissing: true).isEmpty,
+                      "Credentials must remain isolated between slugs")
+            try OpenConnector.disconnect(slug: alias.slug, root: root)
+            try check(try OpenConnector.secret(root: root, slug: alias.slug, key: key, allowMissing: true).isEmpty,
+                      "Disconnect must remove saved credentials")
+            try OpenConnector.secret(root: root, slug: alias.slug, key: key, value: value)
+            try OpenConnector.remove(slug: alias.slug, root: root)
+            try check(try OpenConnector.secret(root: root, slug: alias.slug, key: key, allowMissing: true).isEmpty,
+                      "Removal left an obsolete Keychain item")
+            print("PASS in-memory credential fixture save, lookup, isolation, disconnect and removal")
+        }
+        #endif
+        print("PASS edits, credentials in URLs, test-only staging, DreamInputs, toggles, trust and removal")
     }
 
     // MARK: - 11. Cross-Audit Security & Schema Hardening Tests

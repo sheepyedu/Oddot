@@ -89,10 +89,12 @@ private func checkWeChatGuideVersions(latest: WeChatPackage) throws {
         ("../output/0.993/Oddot-WeChat.zip", PreviousWeChatPackageIndex.sha256),
         ("../output/0.994/Oddot-WeChat.zip", Released994WeChatPackageIndex.sha256),
         (ProcessInfo.processInfo.environment["ODDOT_WECHAT_PACKAGE_62658610"], GuidePack62658610Index.sha256),
+        (ProcessInfo.processInfo.environment["ODDOT_WECHAT_PACKAGE_FA0CAAE7"], GuidePackFA0CAAE7Index.sha256),
+        (ProcessInfo.processInfo.environment["ODDOT_WECHAT_PACKAGE_7396E620"], GuidePack7396E620Index.sha256),
     ]
     precondition(!WeChatPackage.approved(nil) && !WeChatPackage.approved(String(repeating: "0", count: 64)))
     precondition(WeChatPackage.approved(latest.digest))
-    precondition(Set(legacy.map { $0.1 } + [latest.digest]).count == 4)
+    precondition(Set(legacy.map { $0.1 } + [latest.digest]).count == legacy.count + 1)
     for (path, digest) in legacy {
         precondition(WeChatPackage.approved(digest))
         guard let path, FileManager.default.fileExists(atPath: path) else { continue }

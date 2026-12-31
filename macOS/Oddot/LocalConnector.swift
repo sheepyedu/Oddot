@@ -80,7 +80,7 @@ struct LocalConnector: Codable, Identifiable, Sendable {
         return bytes
     }
 
-    private static func validate(_ entries: [Entry]) throws {
+    static func validate(_ entries: [Entry]) throws {
         guard entries.count <= 500 else { throw Problem.size }
         for row in entries {
             guard !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -240,6 +240,7 @@ struct WeChatPackage: Sendable {
     private static func guideRanges(for digest: String) -> [String: Range<Int>]? {
         switch digest {
         case WeChatPackageIndex.sha256: return WeChatPackageIndex.guides
+        case GuidePack7396E620Index.sha256: return GuidePack7396E620Index.guides
         case GuidePackFA0CAAE7Index.sha256: return GuidePackFA0CAAE7Index.guides
         case GuidePack62658610Index.sha256: return GuidePack62658610Index.guides
         case Released994WeChatPackageIndex.sha256: return Released994WeChatPackageIndex.guides
