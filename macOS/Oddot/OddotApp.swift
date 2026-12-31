@@ -120,6 +120,7 @@ private struct DesktopUI: App {
                         RemoteRuntimeClient.shared.restoreOnLaunch()
                         SharedDirectory.shared.resume()
                         WorkRecovery.shared.start(app)
+                        MediaQueueRuntime.shared.start(root: OddotEdition.appSupportURL)
                         DreamClock.shared.bind(app: app, memories: memories)
                         OddotWatchSync.shared.bind(app: app, memories: memories)
                         // Reopening the desk must not restart active phone sessions.

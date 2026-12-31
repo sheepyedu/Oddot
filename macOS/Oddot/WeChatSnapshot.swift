@@ -163,11 +163,12 @@ enum WeChatSnapshot {
             return people
         }
     }
-    private static func table(_ peer: String) -> String {
+    static func table(_ peer: String) -> String {
         // A table naming convention in the existing export, never an authentication decision.
         "Msg_" + Insecure.MD5.hash(data: Data(peer.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     private static func tables(_ db: OpaquePointer, people: Directory, scope: WeChatImportScope) throws -> [String: String] {
+        let selection = MediaQueueStore.ChatSelection(scope)
         var names = Set<String>()
         try scan(db, "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'Msg_*'") { s in
             let name = text(s, 0)
@@ -179,11 +180,77 @@ enum WeChatSnapshot {
             let group = peer.hasSuffix("@chatroom")
             guard !peer.isEmpty, !peer.hasPrefix("gh_"),
                   group || people.names[peer] != nil || peer == "filehelper",
-                  scope.includes(peer, kind: group ? .group : .direct) else { return }
+                  let chat = MediaQueueStore.ChatKey(peer, native: true), selection.includes(chat) else { return }
             let key = table(peer)
             if names.contains(key) { result[peer] = key }
         }
         return result
+    }
+
+    /// Check opaque references without decoding the message or scheduling work.
+    /// Only use table names discovered from the authorized snapshot, never from
+    /// a queue row. A server ID alone is not proof of a chat or attachment.
+    static func mediaParents(root: URL) throws -> ([MediaCommittedResult]) throws -> [MediaCommittedResult] {
+        guard permitted(root) else { return { _ in [] } }
+        let scope = try WeChatImportScope.load(root)
+        let dir = try directory(root)
+        let people = try names(dir.contacts)
+        var shards = [(URL, [String: String])]()
+        for file in dir.files {
+            let selected = try MemoryTools.withReadOnlyDatabase(path: file.path) {
+                try tables($0, people: people, scope: scope)
+            }
+            shards.append((file, selected))
+        }
+        return { items in
+            var byPeer = [String: [MediaCommittedResult]]()
+            for item in items {
+                guard let key = MediaQueueStore.ChatKey(item.scopeKey, native: true) else { continue }
+                let peer = String(key.identity.dropFirst(3))
+                byPeer[peer, default: []].append(item)
+            }
+            var valid = Set<String>()
+            for (file, selected) in shards where !Set(byPeer.keys).isDisjoint(with: selected.keys) {
+                try MemoryTools.withReadOnlyDatabase(path: file.path) { db in
+                    for (peer, rows) in byPeer {
+                        guard let t = selected[peer] else { continue }
+                        let serverPrefix = t + ":s", localPrefix = t + ":" + file.lastPathComponent + ":l"
+                        var server = [Int64](), local = [Int64]()
+                        for row in rows {
+                            let ref = row.sourceRef
+                            if ref.hasPrefix(serverPrefix), let id = Int64(ref.dropFirst(serverPrefix.count)), id != 0 {
+                                server.append(id)
+                            } else if ref.hasPrefix(localPrefix), let id = Int64(ref.dropFirst(localPrefix.count)) {
+                                local.append(id)
+                            }
+                        }
+                        guard !server.isEmpty || !local.isEmpty else { continue }
+                        func list(_ ids: [Int64]) -> String { ids.map { _ in "?" }.joined(separator: ",") }
+                        let sql = """
+                            SELECT local_id,server_id,create_time,(local_type & 4294967295) FROM \(t)
+                            WHERE server_id IN (\(list(server))) OR
+                                (coalesce(server_id,0)=0 AND local_id IN (\(list(local))))
+                            """
+                        try scan(db, sql, server + local) { s in
+                            let sid = sqlite3_column_int64(s, 1)
+                            let ref = sid == 0 ? localPrefix + String(sqlite3_column_int64(s, 0)) : serverPrefix + String(sid)
+                            let time = Date(timeIntervalSince1970: sqlite3_column_double(s, 2))
+                            let type = sqlite3_column_int64(s, 3)
+                            for item in rows where item.sourceRef == ref && item.messageDate == time {
+                                switch (type, item.pack) {
+                                case (3, "ocr"), (34, "transcribe"), (43, "frames"), (62, "frames"),
+                                     (49, "document"):
+                                    valid.insert(item.key)
+                                default: break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            guard try WeChatImportScope.load(root) == scope, permitted(root) else { return [] }
+            return items.filter { valid.contains($0.key) }
+        }
     }
 
     /// Let the user change an existing selection without reading message bodies
@@ -230,12 +297,14 @@ enum WeChatSnapshot {
     }
     static func read(
         root: URL, start: Date, end: Date, matching query: String? = nil, chat: String = "", chatType: String? = nil,
-        changedTables: Set<String>? = nil, referencesOnly: Bool = false, consume: (Message) throws -> Void
+        changedTables: Set<String>? = nil, referencesOnly: Bool = false, includeCachedText: Bool = true,
+        consume: (Message) throws -> Void
     ) throws {
         guard permitted(root) else { throw ErrorCode.unavailable }
         try scanMessages(
             root: root, start: start, end: end, matching: query, chat: chat, chatType: chatType,
-            changedTables: changedTables, referencesOnly: referencesOnly, requiresGrant: true, consume: consume)
+            changedTables: changedTables, referencesOnly: referencesOnly, requiresGrant: true,
+            includeCachedText: includeCachedText, consume: consume)
         guard permitted(root) else { throw ErrorCode.unavailable }
     }
 
@@ -265,7 +334,7 @@ enum WeChatSnapshot {
     private static func scanMessages(
         root: URL, start: Date, end: Date, matching query: String?, chat: String = "", chatType: String? = nil,
         changedTables: Set<String>? = nil, referencesOnly: Bool = false, requiresGrant: Bool = false,
-        consume: (Message) throws -> Void
+        includeCachedText: Bool = true, consume: (Message) throws -> Void
     ) throws {
         guard start < end else { throw ErrorCode.unavailable }
         let scope = try WeChatImportScope.load(root)
@@ -273,8 +342,9 @@ enum WeChatSnapshot {
         let people = try names(dir.contacts)
         let bounds = [Int64(ceil(start.timeIntervalSince1970)), Int64(ceil(end.timeIntervalSince1970))]
         var ids = Set<String>()
-        let deadline = ProcessInfo.processInfo.systemUptime + 30
-        var pending = [(Message, [String: Any])]()
+        let media = !referencesOnly && MediaQueueStore.isMultimodalEnabled(source: "wechat", root: root)
+        let packs = media ? MediaQueueStore.installedPacks(root: root) : []
+        var pending = [(message: Message, raw: [String: Any], locator: WeChatMediaJob.Locator)]()
         var bytes = 0
         func emit(_ row: Message) throws {
             guard !row.body.isEmpty || referencesOnly else { return }
@@ -287,15 +357,48 @@ enum WeChatSnapshot {
             try Task.checkCancellation()
             guard try WeChatImportScope.load(root) == scope, !requiresGrant || permitted(root)
             else { throw ErrorCode.unavailable }
-            let seconds = max(0, deadline - ProcessInfo.processInfo.systemUptime)
-            let data = try WeChatQuery.project(["batch": pending.map { $0.1 }, "seconds": seconds], timeout: seconds + 5)
+            let enabled = media && MediaQueueStore.isMultimodalEnabled(source: "wechat", root: root)
+            let cached = enabled && includeCachedText ? MediaQueueStore.cachedText(root: root, source: "wechat",
+                                                               refs: pending.map { $0.message.key }, scope: scope) : [:]
+            // Only parse embedded transcripts, captions, quotes and labels. No
+            // locator or media budget is ever given to the synchronous reader.
+            let batch = pending.map { ["message": $0.raw, "ref": NSNull()] as [String: Any] }
+            let data = try WeChatQuery.project(["batch": batch, "seconds": 0], timeout: 5)
             let bodies = try JSONDecoder().decode([String].self, from: data)
             guard bodies.count == pending.count else { throw ErrorCode.unavailable }
+            var jobs = [WeChatMediaJob]()
             for (pair, body) in zip(pending, bodies) {
                 try Task.checkCancellation()
-                var message = pair.0
+                var message = pair.message
                 message.body = body
+                if let text = cached[message.key] {
+                    // Dreaming and database_search use independent evidence refs.
+                    if includeCachedText { message.body += " · " + clean(text) }
+                }
+                if enabled && !packs.isEmpty {
+                    let kind: String, pack: String
+                    switch pair.locator.local_type {
+                    case 3: (kind, pack) = ("image", "ocr")
+                    case 34: (kind, pack) = ("audio", "transcribe")
+                    case 43, 62: (kind, pack) = ("video", "frames")
+                    case 49 where body.hasPrefix("[文件]"): (kind, pack) = ("file", "document")
+                    default: try emit(message); continue
+                    }
+                    guard packs.contains(pack) else { try emit(message); continue }
+                    let locator = pair.locator
+                    let direct = locator.peer.hasSuffix("@chatroom") ? nil : DreamInputs.reference("wechat-peer", locator.table)
+                    jobs.append(WeChatMediaJob(sourceRef: message.key, pack: pack, mediaKind: kind, locator: locator,
+                                               chatTitle: message.chat, sender: message.sender, mine: message.mine,
+                                               directKey: direct))
+                }
                 try emit(message)
+            }
+            if !jobs.isEmpty, try WeChatImportScope.load(root) == scope, !requiresGrant || permitted(root),
+               MediaQueueStore.isMultimodalEnabled(source: "wechat", root: root) {
+                // A queue storage problem must not hide the original message.
+                do {
+                    try MediaQueueStore.enqueueWeChatMedia(root: root, jobs: jobs)
+                } catch is CancellationError { throw CancellationError() } catch {}
             }
             pending.removeAll(keepingCapacity: true)
             bytes = 0
@@ -361,12 +464,11 @@ enum WeChatSnapshot {
                             raw["packed"] = Data(bytes: blob, count: size).base64EncodedString()
                             bytes += size
                         }
-                        let ref: [String: Any] = [
-                            "base": file.deletingLastPathComponent().deletingLastPathComponent().path,
-                            "shard": file.lastPathComponent, "table": t, "peer": peer,
-                            "server": sid, "local": local, "time": timestamp,
-                        ]
-                        pending.append((message, ["message": raw, "ref": ref]))
+                        let locator = WeChatMediaJob.Locator(
+                            base: file.deletingLastPathComponent().deletingLastPathComponent().path,
+                            shard: file.lastPathComponent, table: t, peer: peer, server: sid, local: local, time: timestamp,
+                            local_type: type)
+                        pending.append((message, raw, locator))
                         bytes += body.utf8.count
                         if pending.count >= 512 || bytes >= 2 * 1024 * 1024 { try flush() }
                     }
@@ -509,15 +611,20 @@ extension MemoryTools {
             a.date == b.date ? a.key < b.key : a.date > b.date
         }
         let chat = (args.values["chat"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        try WeChatSnapshot.read(
-            root: root, start: from, end: to, matching: args.query, chat: chat,
-            chatType: args.values["chat_type"] as? String
-        ) { row in
+        let type = args.values["chat_type"] as? String
+        func add(_ row: WeChatSnapshot.Message) {
             hits.append(row)
             if hits.count >= max(budget * 2, 512) {
                 hits.sort(by: newest)
                 hits.removeSubrange(budget...)
             }
+        }
+        try WeChatSnapshot.read(root: root, start: from, end: to, matching: args.query, chat: chat,
+                                chatType: type, includeCachedText: false, consume: add)
+        for item in try MediaQueueStore.committedResults(root: root, source: "wechat", start: from, end: to,
+                                                       matching: args.query, limit: budget, chat: chat, chatType: type) {
+            add(.init(key: item.key, title: item.title, date: item.messageDate, mine: item.mine,
+                      body: item.extractedText, chat: item.chatTitle, sender: item.sender))
         }
         let values: [Object] = hits.sorted(by: newest).dropFirst(args.offset).prefix(args.limit + 1).map { row in
             let match = row.body.range(of: args.query, options: .caseInsensitive)
