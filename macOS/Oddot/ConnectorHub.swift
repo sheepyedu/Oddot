@@ -110,7 +110,7 @@ struct ConnectorInfo: Identifiable, Sendable {
     var wechatLatest: Date? { wechatInventory?.latest }
     var wechatDreaming = false
     var readOnlyArchive = false
-    var dreamEnabled: Bool { capabilities.enrolled }
+    var dreamEnabled: Bool { capabilities.enrolled && timing.includesInDream(id) }
     var skippedRecordings=0
     var recordingInterrupted = false
     var recordingRunning = false
@@ -822,7 +822,14 @@ final class ConnectorHub: ObservableObject {
             changes[id]=rule
             try ConnectorTiming.save(changes,root:root)
             rules=changes
+            let old = items[i].timing
             items[i].timing=rule
+            if ConnectorTiming.localChats.contains(id), old.sessionAccess != rule.sessionAccess {
+                let folder = root.appendingPathComponent(id == "codex" ? "codex" : "local_agents")
+                if (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false {
+                    try? FileManager.default.removeItem(at: folder.appendingPathComponent(id + ".briefs.sqlite3"))
+                }
+            }
             return true
         } catch {noticeID=id; notice=OddotLanguage.text("无法保存同步设置", "Could not save sync preferences");return false}
     }
@@ -857,6 +864,7 @@ final class ConnectorHub: ObservableObject {
         }
         var rule=items[i].timing
         if id == "orca" { rule.orcaLink = selected }
+        if !selected { rule.sessionAccess = nil }
         rule.enabled=selected
         if !selected {rule.manualAt=nil}
         guard setTiming(id,rule) else {return}

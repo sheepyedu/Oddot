@@ -782,6 +782,7 @@ test('isolated connector service, Codex subprocess and review snapshot interoper
     connectors = createConnectors({ ...opts, agents: api })
   try {
     const { id } = await connectors.handle('connect', { source: 'codex', label: 'QA Codex' })
+    await connectors.handle('update', { id, dreaming: true })
     f.opts.agents = api
     f.opts.connectors = connectors
     f.restart()

@@ -222,7 +222,7 @@ struct MemoryTools {
                 ]), ["source"]),
         ]
         if includePrivate, channel != nil { list += AssistantChannel.definitions }
-        if canReadPrivateTasks { list.append(HomeConnectorSync.definition) }
+        if canReadPrivateTasks { list += [HomeConnectorSync.definition, SessionLookup.definition] }
         if memoryOnly {
             let permitted: Set<String> = [
                 "memory_catalog", "memory_search", "memory_get", "memory_related",
@@ -305,6 +305,9 @@ struct MemoryTools {
                 let schema = definition["inputSchema"] as? Object,
                 let args = (params["arguments"] ?? Object()) as? Object
             else { throw Issue.invalidArguments }
+            if name == SessionLookup.name, let channel, canReadPrivateTasks {
+                return try channel.call(name, args)
+            }
             if name == HomeConnectorSync.name, let channel, canReadPrivateTasks {
                 var reply = try channel.call(name, args)
                 synced.record(&reply)

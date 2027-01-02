@@ -12,6 +12,14 @@ struct ConnectorTiming: Codable, Equatable, Sendable {
     var enabled = true
     var minutes: Int?
     var orcaLink: Bool?
+    // Sync cadence, on-demand Home reading, and background processing are separate.
+    var sessionAccess: UUID?
+    var participatesInDream: Bool?
+    static let localChats: Set<String> = ["codex", "claude", "antigravity", "orca"]
+    static let agentChats = localChats.union(["codex-remote", "dsh"])
+    func includesInDream(_ id: String) -> Bool {
+        participatesInDream ?? !Self.agentChats.contains(id)
+    }
     var savedMinutes: Int?
     var manualAt: Int?
     var file: String?
@@ -79,6 +87,8 @@ extension ConnectorTiming {
         minutes = c.contains(.minutes) ? try c.decode(Int.self, forKey: .minutes) : nil
         savedMinutes = try c.decodeIfPresent(Int.self, forKey: .savedMinutes)
         orcaLink = try c.decodeIfPresent(Bool.self, forKey: .orcaLink)
+        sessionAccess = try c.decodeIfPresent(UUID.self, forKey: .sessionAccess)
+        participatesInDream = try c.decodeIfPresent(Bool.self, forKey: .participatesInDream)
         manualAt = try c.decodeIfPresent(Int.self, forKey: .manualAt)
         file = try c.decodeIfPresent(String.self, forKey: .file)
     }

@@ -46,6 +46,24 @@ import Foundation
             try check(c.enabled == fixture.enabled && c.home == fixture.home && c.dreaming == fixture.dreaming,
                       "shared capability contract " + row.id)
         }
+        let old = try JSONDecoder().decode(ConnectorTiming.self, from: Data(#"{"minutes":20}"#.utf8))
+        for id in ConnectorTiming.agentChats.subtracting(["dsh"]) {
+            var r = connected(id)
+            r.timing = old
+            if id == "orca" { r.timing.orcaLink = true }
+            try check(r.capabilities.home && !r.dreamEnabled && !r.capabilities.dreaming && r.timing.sessionAccess == nil,
+                      "legacy must not grant transcript access or automatic AI import")
+            r.timing.sessionAccess = UUID()
+            try check(!r.capabilities.dreaming && DreamImports([r],root:root).revisions[id] == nil,"lookup-only")
+            r.timing.participatesInDream = true
+            r.lastSync = Date()
+            try check(r.dreamEnabled && r.capabilities.dreaming && DreamImports([r],root:root).revisions[id] != nil,"opt-in")
+            r.timing.participatesInDream = false
+            try check(!r.capabilities.dreaming && r.capabilities.home && r.timing.sessionAccess != nil &&
+                DreamImports([r],root:root).revisions[id] == nil, "disabling Dream keeps sync and search")
+            let data = try JSONEncoder().encode(r.timing)
+            try check(try JSONDecoder().decode(ConnectorTiming.self,from:data) == r.timing, "persist independent access")
+        }
         let allIDs = Set(ConnectorInfo.allCatalog.map(\.id))
         let previous = Set(ConnectorInfo.catalog.map(\.id)).union(ConnectorInfo.legacyCatalog.map(\.id))
         try check(ConnectorInfo.managedSources == allIDs && allIDs == previous, "all existing source IDs retained")
@@ -197,6 +215,17 @@ import Foundation
         let host = try ChatHost(main)
         let list = host.tools!.definitions
         let names = list.compactMap { $0["name"] as? String }
+        try check(names.contains(SessionLookup.name),"full-access Home lookup")
+        for query: [String:Any] in [["query":"审批"],["source":"claude"],["day":"2026-12-30"],["cursor":UUID().uuidString],
+            ["ref":"codex:"+UUID().uuidString+":"+String(repeating:"a",count:24),"around":1]] {
+            try SessionLookup.validate(query)
+        }
+        for query: [String:Any] in [[:],["source":"wechat"],["file":"/tmp"],["source":"../codex"],["exact":true],
+            ["ref":"guess"],["around":true],["cursor":UUID().uuidString,"day":"2026-12-30"],["query":String(repeating:"x",count:201)]] {
+            try check((try? SessionLookup.validate(query)) == nil, "reject invalid session query")
+        }
+        let noGrant = try await SessionLookup().call(["query":"demo"],root:root) { [:] }
+        try check(noGrant["status"] as? String == "denied", "lookup requires independent consent")
         try check(names.contains(key) && Set(names).count == names.count && Set(names).isDisjoint(with:LiveMCP.toolNames),"tool name collision")
         let prompt = try main.prompt(question:"请查刚才飞书和微信的通知",history:[],attachments:[],english:false)
         try check(prompt.components(separatedBy:key).count == 2,"single policy hint")
@@ -210,7 +239,7 @@ import Foundation
             try check(try !outside.arguments().contains(approval),"outside Home approval")
             let regular = try ChatHost(outside)
             let other = regular.tools?.definitions.compactMap {$0["name"] as? String} ?? []
-            try check(!other.contains(key),"non-main exposure")
+            try check(!other.contains(key) && !other.contains(SessionLookup.name),"non-main exposure")
             let context=try outside.prompt(question:"1+1",history:[],attachments:[],english:true)
             try check(!context.contains(key),"unrelated policy")
         }
@@ -321,6 +350,46 @@ import Foundation
         }
         _ = try await cancelled.call(batch)
         try check(started == ["feishu"],"cancellation must stop the rest of the batch")
+        if FileManager.default.fileExists(atPath: root.deletingLastPathComponent().appendingPathComponent("session-runtime/run.py").path) {
+            try HomeSyncFixtures.session(root)
+            await hub.refreshAndWait()
+            let name = SessionLookup.name
+            var policy = ConnectorTiming()
+            policy.sessionAccess = UUID()
+            try check(hub.setTiming("codex",policy), "session consent")
+            let fresh = AssistantChannel(root:root,id:UUID())
+            try fresh.open(readPrivateTasks:true)
+            defer { fresh.close() }
+            let hostTask = Task { await fresh.serve(app:app,memories:library,connectorHub:hub) { true } }
+            defer { hostTask.cancel() }
+            let lookup = try ChannelChecks.Client(root:root,channel:fresh.id,full:true,mainChat:true)
+            defer { lookup.stop() }
+            let reply = try await lookup.call(name,["source":"codex","query":"Project"])
+            guard let entry = (reply["items"] as? [Object])?.first, let ref = entry["ref"] as? String else {
+                throw Failure(label:"session lookup stdio failed \(reply["error"] ?? "no results")")
+            }
+            try check((entry["preview"] as? [String:String])?["assistant"] == "test answer","rolling preview")
+            let read = try await lookup.call(name,["ref":ref])
+            try check((read["items"] as? [Object])?.compactMap{$0["role"] as? String} == ["user","assistant"],"session original")
+            let file = root.appendingPathComponent("filter/config-v1.json")
+            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            var filter = ConnectorFilterConfig()
+            filter.enabled = true
+            filter.enabledSources = ["codex"]
+            try JSONEncoder().encode(filter).write(to:file)
+            try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+            try check(try ConnectorFilterConfig.load(root:root).allowsOriginal("claude"),"unfiltered source")
+            let blocked = try await lookup.call(name,["ref":ref],error:"session_access_required")
+            try check(blocked["items"] == nil, "filter must not expose original")
+            let batch = try DreamInputs.userMessages(root:root,sources:["codex"],start:.distantPast,end:.distantFuture)
+            try check(batch.rows.isEmpty && batch.unavailable.isEmpty,"no native read through index filter")
+            try FileManager.default.removeItem(at:file)
+            policy.sessionAccess = nil
+            try check(hub.setTiming("codex",policy),"revoke")
+            let denied = try await lookup.call(name,["ref":ref],error:"session_access_required")
+            try check(denied["status"] as? String == "denied" && denied["items"] == nil,"reject stale transcript")
+            print("PASS Home stdio → live channel → isolated Python → preview and transcript, revoked on same turn")
+        }
         app.homeAccess = .selected
         try check((try? await session().call(single))==nil,"revoke full access")
         print("PASS no-op, offline, timeout, busy, independent job ownership and narrowed access")

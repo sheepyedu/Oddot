@@ -122,7 +122,15 @@ class Readers(unittest.TestCase):
             {"type": "session_meta", "payload": {"id": "a"}},
             {
                 "type": "event_msg",
-                "payload": {"type": "user_message", "message": "mirror"},
+                "payload": {"type": "user_message", "message": "distinct"},
+            },
+            {
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": "你好"},
+            },
+            {
+                "type": "response_item",
+                "payload": {"type":"agentMessage", "text":"private", "hidden":True},
             },
             {
                 "type": "response_item",
@@ -151,8 +159,8 @@ class Readers(unittest.TestCase):
             + '\n{"trunc',
         )
         rows = self.collect("codex", self.root)
-        self.assertEqual([r["body"] for r in rows], ["你好", "answer 🙂"])
-        self.assertEqual([r["mine"] for r in rows], [True, False])
+        self.assertEqual([r["body"] for r in rows], ["distinct", "你好", "answer 🙂"])
+        self.assertEqual([r["mine"] for r in rows], [True, True, False])
 
     def test_codex_sqlite(self):
         self.database(
@@ -956,6 +964,7 @@ END:VCALENDAR""",
         fetch = Mock(
             side_effect=[
                 {"results": [{"latitude": 20, "longitude": 10, "name": "Example"}]},
+                {"results": []},  # Second geocoding language
                 {"current": {"temperature_2m": 18, "weather_code": 2}},
             ]
         )

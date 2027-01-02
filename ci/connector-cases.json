@@ -9,6 +9,6 @@
   {"id": "gmail", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": true},
   {"id": "notion", "connected": true, "selected": true, "paused": true, "issue": true, "enabled": false, "home": false, "dreaming": false},
   {"id": "notion", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": true},
-  {"id": "codex", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": true},
+  {"id": "codex", "connected": true, "selected": true, "paused": false, "issue": false, "enabled": true, "home": true, "dreaming": false},
   {"id": "codex", "connected": false, "selected": false, "paused": false, "issue": true, "enabled": false, "home": false, "dreaming": false}
 ]

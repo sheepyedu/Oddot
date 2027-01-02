@@ -47,7 +47,7 @@ struct ConnectorCapabilities: Sendable {
     // Legacy local imports retain their UI enrollment but have no queryable
     // cache. A partial non-WeChat cache may still have readable records.
     var enrolled: Bool { enabled && hasSnapshotConsent && (item.id != "wechat" || !item.issue) }
-    var dreaming: Bool { enrolled && item.local == nil && cache != .none }
+    var dreaming: Bool { enrolled && item.timing.includesInDream(item.id) && item.local == nil && cache != .none }
     var work: Bool { enrolled && cache.supportsWork }
 
     enum HomeSync: String, Sendable {

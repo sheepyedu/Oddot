@@ -84,6 +84,20 @@ run_suite() (
             local sandbox=(-f Tools/check-preferences.sb)
             if [[ "$kind" == OddotHomeSync ]]; then
                 cp "$work/Oddot-WeChat.zip" ../ci/connector-cases.json "$root/"
+                if [[ -x ../connectors/.venv/bin/python ]]; then
+                    local reader="$profile/session-runtime"
+                    mkdir -p "$reader/python/bin"
+                    ln -s "$PWD/../connectors/.venv/bin/python" "$reader/python/bin/python3.12"
+                    ln -s "$PWD/../connectors" "$reader/modules"
+                    cat >"$reader/run.py" <<'PYTHON'
+from pathlib import Path
+import sys
+assert sys.argv[1:] == ["session-lookup"]
+sys.path.insert(0, str(Path(__file__).parent/"modules"))
+from oddot_connectors.session_lookup import main
+raise SystemExit(main())
+PYTHON
+                fi
             else
                 sandbox=(-p '(version 1) (allow default)
                     (deny network-outbound (remote tcp "*:*") (remote udp "*:*"))

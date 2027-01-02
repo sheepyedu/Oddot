@@ -2,6 +2,8 @@
 
 Use Orca’s local session history in reviews or continue an Orca chat in Work. Remote conversations require a paired device in Orca.
 
+If you already have local history, connect or choose Sync now. To find exact wording, turn on Allow Home to search conversations for this source and ask in a full-access Home chat. Sync keeps short local previews. A query may send matching excerpts to your current model. Turning off search clears previews. Include in Dreaming controls background review separately and is off by default.
+
 ## What to do
 
 1. In Orca on your Mac, open a local project you have permission to use and follow the prompts to set up a workspace. Choose an agent and complete its sign-in.

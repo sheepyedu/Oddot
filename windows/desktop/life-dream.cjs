@@ -376,7 +376,7 @@ function createDream(deps) {
         let offset = 0,
           total
         while (true) {
-          const result = await connectors.handle('records', { source, offset, limit: 2000 })
+          const result = await connectors.handle('records', { source, offset, limit: 2000, dreaming: true })
           check()
           const records = result.records
           assert(

@@ -187,16 +187,19 @@ def browser(file, blocked):
 
 
 def codex(path):
+    # Use the same visible-message policy as the local macOS connector.
+    native = leaf("codex", "reader")
     seen = set()
-    for file in sorted(path.glob("thread_history*.sqlite"), reverse=True)[:1]:
-        with ro(safe_path(str(file))) as db:
+    history = native.versioned(path, "thread_history")
+    if history:
+        with ro(safe_path(str(history))) as db:
             q = "SELECT thread_id,rollout_ordinal,item_type,created_at_ms,item_json FROM thread_items WHERE item_type IN ('userMessage','agentMessage') ORDER BY created_at_ms DESC"
             for sid, n, kind, ts, raw in db.execute(q):
                 item = json.loads(raw)
                 item["type"] = kind
-                pair = codex_reader.visible(item)
+                seen.add(sid)
+                pair = native._visible(item)
                 if pair:
-                    seen.add(sid)
                     yield row(
                         f"{sid}/{n}",
                         ts,
@@ -217,54 +220,25 @@ def codex(path):
         for file in files(folder, {".jsonl"}):
             if not file.name.startswith("rollout-"):
                 continue
-            pairs = []
-            canonical = set()
-            sid = file.stem[-36:]
-            with file.open("rb") as fd:
-                for n, line in enumerate(fd):
-                    if not line.strip() or len(line) > 8 * 1024 * 1024:
-                        continue
-                    try:
-                        item = json.loads(line)
-                    except ValueError:
-                        if not line.endswith(b"\n"):
-                            break
-                        raise ReaderError("format") from None
-                    kind = item.get("type")
-                    payload = item.get("payload") or {}
-                    if kind == "session_meta":
-                        if isinstance(payload.get("source"), dict) and payload[
-                            "source"
-                        ].get("subagent"):
-                            break
-                        sid = payload.get("id") or sid
-                        if sid in seen:
-                            break
-                    if kind not in ("response_item", "event_msg"):
-                        continue
-                    pair = codex_reader.visible(payload)
-                    if pair:
-                        if kind == "response_item":
-                            canonical.add(pair[0])
-                        pairs.append(
-                            (
-                                kind,
-                                n,
-                                item.get("timestamp") or file.stat().st_mtime,
-                                pair,
-                            )
-                        )
-            for kind, n, ts, (role, text) in pairs:
-                if kind == "response_item" or role not in canonical:
+            info = native._rollout_meta(file)
+            sid = info.get("id") or file.stem[-36:]
+            if (sid in seen or "subagent" in str(info.get("source")).lower()
+                or native.internal_project(info.get("cwd"))):
+                continue
+            try:
+                for n, ts, (role, text) in native._log_messages(file):
                     yield row(
                         f"{sid}/{n}",
-                        ts,
+                        ts or file.stat().st_mtime,
                         "Codex",
                         text,
                         role == "user",
                         role,
                         session=sid,
+                        approximate=not ts,
                     )
+            except ValueError:
+                raise ReaderError("format") from None
 
 
 def _sanitize_server_id(value, fallback):

@@ -417,6 +417,11 @@ def render(key, name, locale):
         "## 读取范围" if zh else "## Access and limits", text(scope),
         "## 确认结果" if zh else "## Verification",
     ]
+    if key in {"codex", "claude", "antigravity", "orca"}:
+        sections.insert(2, text(
+            "本机已有记录时，可直接连接或点「立即同步」，无需新建对话。需要查原话时，在此来源开启「允许主聊天检索会话原文」，再用完全访问的主聊天提问。同步会在本机保留短摘，查询时可能把相关片段发给当前模型。关闭检索会清除短摘。后台整理由「参与 Dreaming」单独控制，默认关闭。"
+            "|If you already have local history, connect or choose Sync now. To find exact wording, turn on Allow Home to search conversations for this source and ask in a full-access Home chat. Sync keeps short local previews. A query may send matching excerpts to your current model. Turning off search clears previews. Include in Dreaming controls background review separately and is off by default."
+        ))
     if key not in {"oddot", "zoom", "just-press-record", "oddot-pulse", "x", "antigravity"}:
         sections.append(text(STATUS))
     sections.append(text(check))
