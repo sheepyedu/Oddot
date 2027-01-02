@@ -13,6 +13,18 @@ enum ChatFileSource:AttributedStringKey {
     static let name="local.oddot.file.source"
 }
 
+// The default denies external paths in Work, memory, remote and nested previews.
+struct HomeFileAccess: EnvironmentKey, Sendable {
+    static let defaultValue: HomeFileAccess? = nil
+    let allows: @MainActor @Sendable () -> Bool
+}
+extension EnvironmentValues {
+    var homeFileAccess: HomeFileAccess? {
+        get { self[HomeFileAccess.self] }
+        set { self[HomeFileAccess.self] = newValue }
+    }
+}
+
 private struct ProjectRoots:EnvironmentKey { static let defaultValue=[URL]() }
 extension EnvironmentValues {
     var chatProjectRoots:[URL] {
@@ -51,6 +63,7 @@ extension EnvironmentValues {
 /// decode a bounded thumbnail only for a mounted row. Remote files are
 /// resolved exclusively through the authenticated server context.
 struct ChatRichParagraph:View {
+    @Environment(\.homeFileAccess) private var homeAccess
     let value:AttributedString
     let english:Bool
     @Environment(\.chatRootIdentity) private var origin
@@ -111,7 +124,7 @@ struct ChatRichParagraph:View {
                 if let index=InlineMath.fileIndex(url,count:links.count) {
                     let file=links[index]
                     let base = remote == nil ? file.base(root,projects:projects) : root
-                    ChatPreviewWindows.shared.show(file.pinned(to: origin, in: base), in: base, en: english, remote: remote)
+                    ChatPreviewWindows.shared.show(file.pinned(to: origin, in: base), in: base, en: english, remote: remote, home: homeAccess)
                     return .handled
                 }
                 if WorkMarkdown.permitted(url) {open(url);return .handled}
@@ -228,12 +241,14 @@ actor ThumbnailJobs {
 }
 
 struct ChatMediaCard:View {
+    @Environment(\.homeFileAccess) private var homeAccess
+    private var deferred: Bool { remote == nil && homeAccess != nil && file.outside(root) }
     let file:TranscriptFile
     let root:URL
     let english:Bool
     var remote:ChatRemoteContext? = nil
     private struct LoadKey:Equatable {
-        let root:URL, file:TranscriptFile, remote:ChatRemoteContext?, retry:Int, visible:Bool
+        let root:URL, file:TranscriptFile, remote:ChatRemoteContext?, retry:Int, visible:Bool, deferred:Bool
     }
     @State private var bitmap:CGImage?
     @State private var ratio:CGFloat=1.78
@@ -243,7 +258,7 @@ struct ChatMediaCard:View {
     @State private var needsSelection=false
     var body:some View {
         VStack(alignment:.leading,spacing:6) {
-        Button {ChatPreviewWindows.shared.show(file,in:root,en:english,remote:remote)} label:{
+        Button {ChatPreviewWindows.shared.show(file,in:root,en:english,remote:remote,home:homeAccess)} label:{
             VStack(alignment:.leading,spacing:7) {
                 if file.image || file.video {
                     ZStack {
@@ -267,14 +282,14 @@ struct ChatMediaCard:View {
             }
         }.buttonStyle(.plain).help(english ? "Preview":"预览")
         HStack(spacing:12) {
-            Button {ChatPreviewWindows.shared.show(file,in:root,en:english,remote:remote)} label:{
+            Button {ChatPreviewWindows.shared.show(file,in:root,en:english,remote:remote,home:homeAccess)} label:{
                 Label((file.path as NSString).lastPathComponent,systemImage:file.icon)
                     .font(.callout).lineLimit(1).truncationMode(.middle)
             }
             if missing {
                 if needsSelection {
                     Button(english ? "Choose original…" : "选择原文件…") {
-                        ChatPreviewWindows.shared.show(file, in: root, en: english)
+                        ChatPreviewWindows.shared.show(file, in: root, en: english, home: homeAccess)
                     }
                 }
                 Button(english ? "Retry":"重新加载") {retry+=1}
@@ -291,7 +306,7 @@ struct ChatMediaCard:View {
         .onScrollVisibilityChange(threshold:0.01) {visible=$0}
         .onAppear {visible=true}
         .onDisappear {visible=false;bitmap=nil}
-        .task(id:LoadKey(root:root,file:file,remote:remote,retry:retry,visible:visible)) {
+        .task(id:LoadKey(root:root,file:file,remote:remote,retry:retry,visible:visible,deferred:deferred)) {
             guard visible else {
                 try? await Task.sleep(for:.seconds(2))
                 if !Task.isCancelled {bitmap=nil}
@@ -301,6 +316,8 @@ struct ChatMediaCard:View {
             missing=false
             needsSelection=false
             bitmap=nil
+            // Never probe or generate a thumbnail for a new external path on scroll.
+            guard !deferred else { return }
             if let remote {
                 bitmap=nil
                 do {

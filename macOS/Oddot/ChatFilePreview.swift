@@ -82,7 +82,15 @@ struct ChatFilePreview: View {
                 }
                 else if let html {
                     if ["mmd","mermaid"].contains(file.ext) { ChatDiagram(source:html,en:en,large:true) }
-                    else if ["md","markdown"].contains(file.ext) { ScrollView {WorkReply(source:html,english:en).padding(12).environment(\.chatMediaRoot,markdownFolder ?? root).environment(\.chatProjectRoots,remote == nil ? [root] : []).environment(\.chatRemoteContext,remoteMarkdown)} }
+                    else if ["md","markdown"].contains(file.ext) {
+                        // Clicking an external document does not grant access to its siblings.
+                        ScrollView {
+                            WorkReply(source:html,english:en).padding(12)
+                                .environment(\.chatMediaRoot,file.clickedTarget == nil ? markdownFolder ?? root : nil)
+                                .environment(\.chatProjectRoots,remote == nil && file.clickedTarget == nil ? [root] : [])
+                                .environment(\.chatRemoteContext,remoteMarkdown)
+                        }
+                    }
                     else if file.plain {ScrollView([.horizontal,.vertical]) { Text(verbatim:html).font(.system(.body,design:.monospaced)).textSelection(.enabled).padding(12) }}
                     else {WorkPreview(html:html)}
                 }
@@ -211,9 +219,12 @@ private struct ChatOfficePreview: NSViewRepresentable {
     private struct Key:Hashable {
         let address:String
         let instance:String?
+        var target: TranscriptFile.ClickedTarget? = nil
     }
     private var windows=[Key:NSWindow]()
-    @discardableResult func show(_ file:TranscriptFile,in root:URL,en:Bool,present:Bool=true,remote:ChatRemoteContext?=nil) -> NSWindow? {
+    @discardableResult func show(_ link:TranscriptFile,in root:URL,en:Bool,present:Bool=true,
+                                  remote:ChatRemoteContext?=nil, home:HomeFileAccess?=nil) -> NSWindow? {
+        let file = link.forClick(in:root, home:home, remote:remote)
         let url:URL?
         let key:Key
         if let remote {
@@ -221,16 +232,26 @@ private struct ChatOfficePreview: NSViewRepresentable {
             key=Key(address:"remote://\(remote.serverID)/\(path)",instance:remote.serverInstanceID)
             url=nil
         } else if let local=file.resolve(in:root) {
-            guard file.regular(in:root) != nil else {
-                NSWorkspace.shared.activateFileViewerSelecting([local])
+            // Unsupported formats (e.g. archives) can still be located without launching them.
+            if file.clickedTarget?.directory == true || (file.clickedTarget != nil && !file.previewable) {
+                if present { NSWorkspace.shared.activateFileViewerSelecting([local]) }
                 return nil
             }
-            key=Key(address:local.absoluteString,instance:nil)
+            guard file.regular(in:root) != nil else {
+                if present && file.clickedTarget == nil { NSWorkspace.shared.activateFileViewerSelecting([local]) }
+                return nil
+            }
+            key=Key(address:local.absoluteString,instance:nil,target:file.clickedTarget)
             url=local
         } else {
             guard present else{return nil}
             let panel=NSOpenPanel()
             panel.message=en ? "Select the original file to preview it. It may have moved or be outside this workspace." : "文件可能已移动或在当前工作目录之外。请选择原文件进行预览。"
+            if home?.allows() == true && file.outside(root) {
+                let name = (file.path as NSString).lastPathComponent
+                panel.message = en ? "Cannot read “\(name)”. It may have moved or require permission. Select the original file." :
+                    "无法读取「\(name)」。文件可能已移动或需要访问权限，请选择原文件。"
+            }
             panel.canChooseDirectories=false
             panel.allowsMultipleSelection=false
             panel.begin { answer in
@@ -271,6 +292,7 @@ private struct ChatOfficePreview: NSViewRepresentable {
 }
 
 struct FileActions:View {
+    @Environment(\.homeFileAccess) private var homeAccess
     let file:TranscriptFile
     let root:URL
     let en:Bool
@@ -301,7 +323,7 @@ struct FileActions:View {
                 }.help(en ? "Copy remote path":"复制远端路径")
             } else {
                 Button {
-                    guard let url=file.resolve(in:root) else{error=true;return}
+                    guard let url=file.forClick(in:root,home:homeAccess).resolve(in:root) else{error=true;return}
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 } label:{
                     Label(en ? "Show in Finder":"在访达中显示",systemImage:"folder")
@@ -311,6 +333,7 @@ struct FileActions:View {
 
     }
     private func save() {
+        let file = self.file.forClick(in:root,home:homeAccess,remote:remote)
         let panel=NSSavePanel()
         if let remote {
             guard let path=try? RemoteFilePreviewReader.resolve(context:remote,path:file.path) else {error=true;return}

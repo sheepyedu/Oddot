@@ -42,6 +42,7 @@ struct TranscriptUserText: View {
 }
 
 struct TranscriptFiles: View {
+    @Environment(\.homeFileAccess) private var homeAccess
     let source: String
     let root: URL
     let english: Bool
@@ -49,7 +50,7 @@ struct TranscriptFiles: View {
     @State private var downloadable = Set<String>()
     @Environment(\.chatProjectRoots) private var projects
     @Environment(\.chatRootIdentity) private var origin
-    private struct Key: Equatable { let source: String; let root:URL; let projects:[URL]; let origin: ChatDirectory? }
+    private struct Key: Equatable { let source: String; let root:URL; let projects:[URL]; let origin: ChatDirectory?; let external: Bool }
 
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
@@ -63,22 +64,24 @@ struct TranscriptFiles: View {
                             let base=item.base(root,projects:projects)
                             HStack(spacing:11) {
                                 Button {
-                                    ChatPreviewWindows.shared.show(item,in:base,en:english)
+                                    ChatPreviewWindows.shared.show(item,in:base,en:english,home:homeAccess)
                                 } label:{
                                     Label((item.path as NSString).lastPathComponent+item.location,systemImage:item.icon)
                                         .lineLimit(1).truncationMode(.middle).frame(maxWidth:280)
                                 }.help(item.path)
-                                if downloadable.contains(item.id) { FileActions(file:item,root:base,en:english) }
+                                if downloadable.contains(item.id) || (homeAccess != nil && item.outside(base)) {
+                                    FileActions(file:item,root:base,en:english)
+                                }
                             }
                             .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(Aizuri.accent)
                             .padding(.horizontal,10).padding(.vertical,7)
                             .printSurface(Aizuri.field, radius: Aizuri.smallRadius)
                             .contextMenu {
                                 Button(english ? "Show in Finder":"在访达中显示") {
-                                    if let url=item.resolve(in:base) {NSWorkspace.shared.activateFileViewerSelecting([url])}
+                                    if let url=item.forClick(in:base,home:homeAccess).resolve(in:base) {NSWorkspace.shared.activateFileViewerSelecting([url])}
                                 }
                                 Button(english ? "Copy path":"复制路径") {
-                                    if let url=item.resolve(in:base) {
+                                    if let url=item.forClick(in:base,home:homeAccess).resolve(in:base) {
                                         NSPasteboard.general.clearContents()
                                         NSPasteboard.general.setString(url.path,forType:.string)
                                     }
@@ -89,13 +92,21 @@ struct TranscriptFiles: View {
                 }.scrollIndicators(.hidden)
             }
         }
-        .task(id:Key(source:source,root:root,projects:projects,origin:origin)) {
+        .task(id:Key(source:source,root:root,projects:projects,origin:origin,external:homeAccess != nil)) {
             files=[]
+            let external = homeAccess != nil
             let matches=await Task.detached(priority:.utility) { [source,root,projects,origin] in
                 var unique=Set<URL>(),visible=[TranscriptFile](),regular=Set<String>()
                 for reference in TranscriptFile.candidates(in:source) {
                     let folder=reference.base(root,projects:projects)
                     let candidate=reference.pinned(to: origin, in: folder)
+                    // A path in prose is not permission to inspect it. Defer I/O to the button action.
+                    if external && candidate.outside(folder) {
+                        if !candidate.ext.isEmpty && unique.insert(URL(fileURLWithPath:candidate.path,isDirectory:false)).inserted {
+                            visible.append(candidate)
+                        }
+                        continue
+                    }
                     guard let file=candidate.resolve(in:folder),unique.insert(file).inserted else{continue}
                     visible.append(candidate)
                     if candidate.regular(in:folder) != nil {regular.insert(candidate.id)}

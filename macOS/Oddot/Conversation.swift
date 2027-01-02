@@ -792,6 +792,22 @@ private struct HomeReceiptTail: View {
     }
 }
 
+extension OddotStore {
+    func fileAccess(for item: Entry?, in chat: UUID?, live: Bool = false) -> HomeFileAccess? {
+        guard let chat, let item, item.user == live, item.scope == HomeAccess.full.rawValue,
+              item.peer == nil, item.replaySample != true, effectiveHomeAccess == .full else { return nil }
+        let id = item.id
+        return HomeFileAccess { [weak self] in
+            guard let self, self.chatID == chat, self.effectiveHomeAccess == .full,
+                  !self.storageProblem, let log = self.activeChat,
+                  let current = log.entries.first(where: { $0.id == id }),
+                  current.scope == HomeAccess.full.rawValue, current.peer == nil, current.user == live
+            else { return false }
+            return !live || (log.entries.last?.id == id && self.currentChatBusy)
+        }
+    }
+}
+
 private struct HomeTranscript: View {
     @EnvironmentObject private var app: OddotStore
     let chat: UUID?
@@ -837,7 +853,8 @@ private struct HomeTranscript: View {
                     }
                     if showLive {
                         if let frame = liveFrame {
-                            ChatLiveReply(frame: frame, en: app.english, voice: voiceHere).findRow(.live)
+                            ChatLiveReply(frame: frame, en: app.english, voice: voiceHere,
+                                          homeFiles: app.fileAccess(for: entries.last, in: chat, live: true)).findRow(.live)
                                 .environment(\.transcriptTurn, .live)
                                 .environment(\.chatProjectRoots,entries.last?.scope == HomeAccess.full.rawValue ? projects : [])
                             if !voiceHere, let team = app.liveTeam {
@@ -971,11 +988,14 @@ struct ChatEntryView: View {
                 if let team = item.team {
                     WorkRunGroup(journal:team,en:app.english,driver:nil)
                 }
+                let access = app.fileAccess(for: item, in: owner)
                 WorkReply(source: item.text, english: app.english).equatable().id(item.id)
+                    .environment(\.homeFileAccess, access)
                     .environment(\.transcriptTurn, .message(item.id))
                     .environment(\.transcriptQuote,quote)
                 if let folder, item.text.contains("](") || item.text.contains("`") || item.text.contains("/") {
                     TranscriptFiles(source:item.text,root:folder,english:app.english)
+                        .environment(\.homeFileAccess, access)
                 }
             }
             if let issue = item.failure {

@@ -171,6 +171,26 @@ import Foundation
 
         app.openChat(legacy.id)
         try active(app, p.workspace, "legacy chat after changed A")
+        let external = TranscriptFile(path:p.b.appendingPathComponent("report.csv").path, location:"")
+        let legacyAccess = app.fileAccess(for:old, in:legacy.id)
+        func canPreview() -> Bool {
+            external.forClick(in:p.workspace, home:legacyAccess).regular(in:p.workspace) != nil
+        }
+        try check(canPreview(), "legacy full-access response opens explicitly clicked absolute file")
+        for scope in [HomeAccess.selected, .memory] {
+            app.homeAccess = scope
+            try check(!canPreview(), "mounted link cannot outlive Home access")
+            app.homeAccess = .full
+            var restricted = old
+            restricted.scope = scope.rawValue
+            try check(app.fileAccess(for:restricted,in:legacy.id) == nil, "no retroactive access")
+        }
+        var peer = old
+        peer.peer = WorkPeerStamp(sender:UUID(), provider:.codex, title:"test", group:nil)
+        try check(app.fileAccess(for:peer,in:legacy.id) == nil &&
+                  app.fileAccess(for:Entry(user:true,text:"",scope:"full"),in:legacy.id) == nil &&
+                  app.fileAccess(for:old,in:nil) == nil, "no peer, user or unowned link grant")
+        try check(canPreview(), "restoring full access unlocks the original reply")
         try check(app.selectChatDirectory(p.b), "legacy chat can choose its own folder")
         try check(app.transcriptFolder(for: old)?.path == p.workspace.path, "legacy transcript root")
         app.openChat(nil, restoring: false)
@@ -179,6 +199,8 @@ import Foundation
         app.parkLandingDraft()
         app.openChat(b)
         try active(app, p.unsent, "B selection survives with no text")
+        try check(!canPreview(), "a background chat cannot reuse a stale link action")
+        print("PASS live Home link permissions, legacy replies, peer, selection, read-only and chat switch")
         app.openChat(nil, restoring: true)
         try active(app, p.a, "restored landing folder")
         try check(app.draft == "parked landing", "restored landing draft")
@@ -221,6 +243,13 @@ import Foundation
         try report(app, changedA, in: p.changed, content: "C")
         try report(app, firstB, in: p.b, content: "B")
         try report(app, old, in: p.workspace, content: "default")
+        let outside = TranscriptFile(path:p.b.appendingPathComponent("report.csv").path,location:"")
+        let fromA = outside.pinned(to:firstA.workingDirectory,in:p.a)
+        let access = app.fileAccess(for:firstA,in:a.id)
+        try check(fromA.forClick(in:p.a,home:access).regular(in:p.a)?.path == outside.path,
+                  "historical absolute link after relaunch")
+        try check(fromA.resolve(in:p.a) == nil && app.directoryForChat(a.id)?.path == p.changed.path,
+                  "click cannot change a chat folder or a stored reference")
         app.branchChat(at: firstA.id)
         try check(app.chatID != a.id && app.activeChat?.entries.count == 2, "fork at an earlier answer")
         try active(app, p.a, "fork inherits the selected turn's original folder")
