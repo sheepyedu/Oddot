@@ -99,6 +99,63 @@ struct TranscriptFile: Equatable, Identifiable, Sendable {
         return Self(path:path, location:location)
     }
 
+    // Only set on the copy handed to the preview after a Home file click.
+    // The original working directory and all relative lookups stay unchanged.
+    struct ClickedTarget: Hashable, Sendable {
+        let root: String
+        let device: dev_t
+        let node: ino_t
+        let birthSeconds, birthNanos: Int
+        let directory: Bool
+
+        init?(_ path: String, root: URL) {
+            guard root.isFileURL, root.host?.isEmpty != false,
+                  path.hasPrefix("/"), !path.contains("//"), !path.utf8.contains(0),
+                  !path.split(separator: "/").contains(where: { $0.first == "." }) else { return nil }
+            // Foundation shortens the system aliases in temporary files and app caches.
+            // Normalize only those two names. All other symlinks stay blocked.
+            func localPath(_ value: String) -> String {
+                value.hasPrefix("/var/") || value.hasPrefix("/tmp/") ? "/private" + value : value
+            }
+            let native = localPath(path)
+            let lower = native.lowercased()
+            func under(_ folder: String) -> Bool {
+                let base = localPath(folder).lowercased()
+                return lower == base || lower.hasPrefix(base + "/")
+            }
+            let store = OddotEdition.appSupportURL.path
+            guard !under(OddotEdition.otherSupportURL.path), !under(store) || under(store + "/Workspace"),
+                  !["Keychains", "Messages", "Safari"].contains(where: { under(NSHomeDirectory() + "/Library/" + $0) })
+            else { return nil }
+            let fd = open(native, O_EVTONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+            var info = stat(), volume = statfs()
+            guard fstat(fd, &info) == 0, fstatfs(fd, &volume) == 0,
+                  volume.f_flags & UInt32(MNT_LOCAL) != 0,
+                  info.st_mode & S_IFMT == S_IFREG || info.st_mode & S_IFMT == S_IFDIR,
+                  access(native, R_OK) == 0 else { return nil }
+            self.root = root.path
+            device = info.st_dev
+            node = info.st_ino
+            birthSeconds = info.st_birthtimespec.tv_sec
+            birthNanos = info.st_birthtimespec.tv_nsec
+            directory = info.st_mode & S_IFMT == S_IFDIR
+        }
+    }
+    private(set) var clickedTarget: ClickedTarget? = nil
+    func outside(_ root: URL) -> Bool {
+        path.hasPrefix("/") && !path.hasPrefix(root.standardizedFileURL.path + "/")
+    }
+
+    @MainActor func forClick(in root: URL, home: HomeFileAccess?, remote: ChatRemoteContext? = nil) -> Self {
+        guard remote == nil, clickedTarget == nil, outside(root), home?.allows() == true,
+              origin == nil || origin?.resolve()?.path == root.path else { return self }
+        var copy = self
+        copy.clickedTarget = ClickedTarget(path, root: root)
+        return copy
+    }
+
     // Relative paths stay relative to the message. Never search by filename.
     func base(_ root:URL,projects:[URL]) -> URL {
         guard path.hasPrefix("/"),!path.hasPrefix(root.standardizedFileURL.path+"/") else{return root}
@@ -108,6 +165,10 @@ struct TranscriptFile: Equatable, Identifiable, Sendable {
     func resolve(in root:URL) -> URL? {
         if let origin, origin.resolve()?.path != root.path { return nil }
         guard root.isFileURL, root.host?.isEmpty != false else { return nil }
+        if let clickedTarget {
+            guard clickedTarget == ClickedTarget(path, root: root) else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: clickedTarget.directory)
+        }
         let base = root.standardizedFileURL
         let manager = FileManager.default
         guard base.pathComponents.count > 2, base.path != manager.homeDirectoryForCurrentUser.standardizedFileURL.path,

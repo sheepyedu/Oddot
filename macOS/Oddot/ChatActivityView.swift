@@ -238,6 +238,7 @@ struct ChatLiveReply: View {
     let frame: ChatFrame
     let en: Bool
     var voice = false
+    var homeFiles: HomeFileAccess? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
@@ -245,7 +246,9 @@ struct ChatLiveReply: View {
                 Text(SectionID.oddot.title(en)).font(.headline)
             }
             ChatActivityView(value: frame.activity, en: en, writing: !frame.text.isEmpty, voice: voice, replyText:frame.text).id(frame.activity.id)
-            if !frame.text.isEmpty { StreamText(text: frame.text, english: en).equatable() }
+            if !frame.text.isEmpty {
+                StreamText(text: frame.text, english: en).equatable().environment(\.homeFileAccess, homeFiles)
+            }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

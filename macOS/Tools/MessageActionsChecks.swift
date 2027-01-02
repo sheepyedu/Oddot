@@ -106,6 +106,7 @@ import SwiftUI
             precondition(TranscriptFile.parse(forbidden)?.resolve(in:base) == nil,forbidden)
         }
         NSApplication.shared.setActivationPolicy(.accessory)
+        try await externalLinks(root:base.resolvingSymlinksInPath(),other:neighbor.resolvingSymlinksInPath())
         let window = NSWindow(contentRect:NSRect(x:-9000,y:-9000,width:440,height:400),
                               styleMask:.borderless,backing:.buffered,defer:false)
         let quote = TranscriptQuote.draft("请给我看完整的修改。",replyingTo:"已核对示例文件。",by:"Codex",english:false)
@@ -141,5 +142,58 @@ import SwiftUI
         let many = (1...100).map { "[\($0)](doc\($0).swift)" }.joined(separator:" ")
         precondition(TranscriptFile.candidates(in:many).count == 40)
         print("PASS local paths, line anchor, URL encoding, dedup, size limits, outside scope, symlink changes")
+    }
+
+    private static func externalLinks(root:URL, other:URL) async throws {
+        let fm = FileManager.default
+        let allowed = HomeFileAccess { true }
+        let blocked = HomeFileAccess { false }
+        let remote = ChatRemoteContext(serverID:"mock",serverInstanceID:"test",workspacePath:"/mock")
+        let file = other.appendingPathComponent("实习 计划(样例).txt")
+        try Data("preview".utf8).write(to:file)
+        let source = "[查看文件](\(file.absoluteString))"
+        guard case .prose(let body,_) = WorkMarkdown(source).blocks.first?.content,
+              let link = ChatRichParagraph.linkedText(body).1.first else { preconditionFailure("external Markdown link") }
+        precondition(link.path == file.path && link.resolve(in:root) == nil)
+        precondition(link.forClick(in:root,home:nil).resolve(in:root) == nil)
+        precondition(link.forClick(in:root,home:blocked).resolve(in:root) == nil)
+        precondition(link.forClick(in:root,home:allowed,remote:remote).clickedTarget == nil)
+        let opened = link.forClick(in:root,home:allowed)
+        precondition(opened.regular(in:root) == file && link.resolve(in:root) == nil)
+        let page = try await DocumentWindow.load(file:opened,root:root,remote:nil,page:0,previous:nil)
+        precondition(page.text == "preview")
+        let exported = root.appendingPathComponent("exported.txt")
+        try opened.export(in:root,to:exported)
+        let bytes = try Data(contentsOf:exported)
+        precondition(bytes == Data("preview".utf8))
+        let previews = ChatPreviewWindows.shared
+        precondition(previews.show(link,in:root,en:false,present:false) == nil)
+        let win = previews.show(link,in:root,en:false,present:false,home:allowed)
+        precondition(win?.representedURL == file && win?.isVisible == false)
+        precondition(previews.show(link,in:root,en:true,present:false,home:blocked) == nil)
+        win?.close()
+        for name in ["认识实习(模板).doc","实习说明.docx","核对单.pdf","历史记录.md","图片.png","测试.zip"] {
+            let url = other.appendingPathComponent(name)
+            try Data().write(to:url)
+            let ref = TranscriptFile.parse(url.path)!
+            precondition(ref.resolve(in:root) == nil)
+            precondition(ref.forClick(in:root,home:allowed).regular(in:root) == url)
+        }
+        let alias = other.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at:alias,withDestinationURL:other)
+        let hidden = other.appendingPathComponent(".secret")
+        try Data().write(to:hidden)
+        for path in [alias.appendingPathComponent(file.lastPathComponent).path, hidden.path,
+                     other.path+"/../scope-other/test.swift",other.path+"/missing.doc"] {
+            let item = TranscriptFile(path:path,location:"")
+            precondition(item.forClick(in:root,home:allowed).resolve(in:root) == nil)
+        }
+        try fm.moveItem(at:file,to:other.appendingPathComponent("moved.txt"))
+        try Data("replacement".utf8).write(to:file)
+        precondition(opened.resolve(in:root) == nil)
+        try fm.removeItem(at:file)
+        try fm.createSymbolicLink(at:file,withDestinationURL:exported)
+        precondition(link.forClick(in:root,home:allowed).resolve(in:root) == nil)
+        print("PASS explicit Home preview, export, hidden window, remote isolation, aliases and late file swap")
     }
 }
