@@ -2,6 +2,8 @@
 
 Find Claude conversations by project and time, such as the files discussed during last week’s debugging. The available text depends on what Claude saved on this Mac.
 
+If you already have local history, connect or choose Sync now. To find exact wording, turn on Allow Home to search conversations for this source and ask in a full-access Home chat. Sync keeps short local previews. A query may send matching excerpts to your current model. Turning off search clears previews. Include in Dreaming controls background review separately and is off by default.
+
 ## What to do
 
 1. In the Claude app on your Mac, sign in when prompted. For Claude Code, open Code and select a local project. If you usually use Claude Code in Terminal, open your existing project there instead.

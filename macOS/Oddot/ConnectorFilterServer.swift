@@ -36,6 +36,11 @@ struct ConnectorFilterConfig: Codable, Equatable, Sendable {
         return self
     }
 
+    // A filter that reviewed the index has not approved the native transcript.
+    func allowsOriginal(_ id: String) -> Bool {
+        !enabled || !enabledSources.contains(id)
+    }
+
     static func load(root: URL) throws -> Self {
         let file = root.appendingPathComponent("filter/config-v1.json")
         guard let data = try FilterFiles.read(file) else { return Self() }

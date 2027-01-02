@@ -1144,6 +1144,22 @@ function Setup({ d, a, accounts, close, t, en, sandbox, send, select, jobs }: an
           )}
         </small>
       )}
+      {a?.enabled && typeof a.dreaming === 'boolean' && (
+        <div className="cw-row">
+          {d.id !== 'codex-remote' && (
+            <label>
+              <input type="checkbox" disabled={a.busy} checked={a.sessionRead}
+                onChange={(ev) => send('update', { id: a.id, sessionRead: ev.target.checked }).catch((e: any) => fail(errorText(e,t)))} />
+              {t('主聊天可检索会话并发送片段给模型','Allow Home to send chat excerpts to the model')}
+            </label>
+          )}
+          <label>
+            <input type="checkbox" disabled={a.busy} checked={a.dreaming}
+              onChange={(ev) => send('update',{ id:a.id, dreaming:ev.target.checked }).catch((e:any)=>fail(errorText(e,t)))} />
+            {t('参与 Dreaming','Include in Dreaming')}
+          </label>
+        </div>
+      )}
       {mode === 'records' && a ? (
         <Records key={[a.id, a.enabled, a.needsSync].join(':')} a={a} en={en} t={t} />
       ) : (

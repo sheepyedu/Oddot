@@ -82,6 +82,7 @@ async function fixture(t, source = 'codex') {
     else account = (await call('connect', { source, interval: 0 })).id
   }
   await sync(rows)
+  if (source === 'codex') await call('update', { id: account, dreaming: true })
   const report = () => rpc('dream.run', { report: true, kind: 'daily', day, wait: true })
   return {
     rpc,

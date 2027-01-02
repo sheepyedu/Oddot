@@ -739,7 +739,8 @@ test('shared source cases exercise Windows Home summaries and Dreaming against c
       assert.equal(summaries.some((a) => a.label === row.id), home)
       const candidates = await life.handle('dream.sources')
       assert.equal(candidates.find((a) => a.id === source).enabled, dreaming)
-      assert.equal((await api('records', { source })).total, dreaming ? 1 : 0)
+      assert.equal((await api('records', { source })).total, enabled ? 1 : 0)
+      assert.equal((await api('records', { source, dreaming: true })).total, dreaming ? 1 : 0)
     } finally {
       life.dispose()
     }
@@ -836,4 +837,43 @@ test('Home only publishes counts and text for the account version reconciled by 
   } finally {
     life.dispose()
   }
+})
+
+test('Home session references require consent, stay separate from Dreaming, and expire on revocation', async t => {
+  const { makeLookup } = require('../desktop/session-lookup.cjs')
+  const { api, connectors } = fixture(t, {
+    testAdapter: async () => ({
+      identity: 'local',
+      records: Array.from({ length: 9 }, (_, i) => ({
+        ...event(i), body: '公证 ' + i, meta: { session: i === 0 ? 'other' : 'one' },
+      })),
+    }),
+  })
+  const { id } = await api('connect', { source: 'codex', interval: 0 })
+  let full = true
+  const start = () => makeLookup(connectors, () => full)
+  const query = { query: '公证' }
+  assert.equal((await start()(query)).status, 'denied')
+  await api('update', { id, sessionRead: true })
+  const call = start()
+  const result = await call(query)
+  assert.equal(result.status, 'partial')
+  assert.equal((await call({ cursor: result.cursor })).items.length, 4)
+  const ref = result.items[0].ref
+  assert.equal((await start()({ ref })).status, 'stale')
+  const page = await call({ ref })
+  assert.equal(page.items.length, 5)
+  assert.equal((await api('records', {account:id, session:'one'})).total, 8)
+  assert.equal((await api('records', {account:id, session:'other'})).total, 1)
+  assert(!page.items.some(x => x.excerpt === '公证 0'))
+  assert.equal((await api('records', {source:'codex', dreaming:true})).total, 0)
+  full = false
+  assert.equal((await call({ ref })).status, 'stale')
+  full = true
+  await api('update', {id, sessionRead:false, dreaming:true})
+  assert.equal((await call({ ref })).status, 'stale')
+  assert.equal((await start()(query)).status, 'denied')
+  assert.equal((await api('records', {source:'codex', dreaming:true})).total, 9)
+  await api('update', {id, sessionRead:true})
+  assert.equal((await call({ cursor:result.cursor })).status, 'stale')
 })

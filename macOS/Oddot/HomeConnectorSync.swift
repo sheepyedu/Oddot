@@ -73,6 +73,7 @@ final class HomeSyncedSources: Sendable {
     private var granted: [String:String]?
     private var job: UUID?
     private var requested = [String]()
+    private let lookupSession = SessionLookup()
     private var retried = Set<String>()
     private var scopes = [String:String]()
     private var receipts = [String:Object]()
@@ -110,8 +111,34 @@ final class HomeSyncedSources: Sendable {
         var entry:Object = ["id":row.id, "can_sync":reason == nil, "issue":row.issue]
         entry["last_sync"] = row.lastSync.map(MemoryTools.iso) ?? NSNull() as Any
         if row.local == nil && row.openConnector == nil { entry["name"] = row.title(app.english) }
+        if ConnectorTiming.agentChats.contains(row.id) {
+            entry["dreaming"] = row.capabilities.dreaming
+            if ConnectorTiming.localChats.contains(row.id) { entry["session_consent"] = row.timing.sessionAccess != nil }
+        }
         entry["reason"] = reason
         return entry
+    }
+
+    func lookup(_ args: Object) async throws -> Object {
+        guard valid else { throw MemoryTools.Issue.unavailable }
+        if granted == nil {
+            if hub.lastRefresh == nil { await hub.refreshAndWait() }
+            granted = authorized()
+        }
+        return try await lookupSession.call(args, root: hub.root) { [self] in
+            guard valid, let rules = try? ConnectorTiming.load(hub.root),
+                  let filter = try? ConnectorFilterConfig.load(root:hub.root) else { return [:] }
+            var result = [String:String]()
+            for id in ConnectorTiming.localChats where filter.allowsOriginal(id) {
+                guard let row = item(id), row.capabilities.home, stillGranted(id),
+                      let rule = rules[id], rule.enabled, let epoch = rule.sessionAccess,
+                      row.timing.sessionAccess == epoch, id != "orca" || rule.orcaLink == true,
+                      receipts[id] == nil || receipts[id]?["status"] as? String == "synced"
+                else { continue }
+                result[id] = epoch.uuidString
+            }
+            return result
+        }
     }
 
     func call(_ args:Object) async throws -> Object {

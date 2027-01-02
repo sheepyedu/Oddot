@@ -17,6 +17,23 @@ import SQLite3
         else { throw CocoaError(.fileWriteNoPermission) }
     }
 
+    static func session(_ root:URL) throws {
+        try requireFixture(root)
+        let profile = root.deletingLastPathComponent()
+        let id = UUID().uuidString
+        let path = ".codex/sessions/rollout-sample-" + id + ".jsonl"
+        try write("""
+            {"type":"response_item","payload":{"type":"message","role":"user","content":"test question"}}
+            {"type":"response_item","payload":{"type":"message","role":"assistant","content":"test answer"}}
+            """, to:path,root:profile)
+        try sql(root, "codex/refs.sqlite3", """
+            CREATE TABLE runs(host,at);
+            INSERT INTO runs VALUES ('local','2026-12-31T09:00:00Z');
+            CREATE TABLE threads(id,cwd,updated,history,rollout,host,subagent);
+            INSERT INTO threads VALUES ('\(id)','/Project',1,NULL,'\(profile.appendingPathComponent(path).path)','local',0);
+            """)
+    }
+
     static func seed(root: URL, defaults: UserDefaults) throws {
         try requireFixture(root)
         let fm = FileManager.default

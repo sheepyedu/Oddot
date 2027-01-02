@@ -195,3 +195,22 @@ test('archive pauses automatic dequeue until restored and explicitly resumed', a
   calls[1].resolve()
   await tick()
 })
+test('session_lookup is scoped to one live, full-access local Home turn', async (t) => {
+  const { rpc, calls } = fixture(t)
+  const { chatId } = await rpc('send', { prompt: 'project' })
+  const name = 'session_lookup'
+  const first = calls[0]
+  assert(first.options.dynamicTools.some(tool => tool.name === name))
+  const run = () => first.options.onTool(name, { source: 'codex' })
+  assert.equal((await run()).status, 'denied')
+  first.resolve()
+  await tick()
+  assert.equal((await run()).status, 'stale')
+  await rpc('edit', { id: chatId, patch: { scope: 'work' } })
+  for (const params of [{ chatId }, { work: true }]) {
+    await rpc('send', { ...params, prompt: 'project' })
+    assert(!calls.at(-1).options.dynamicTools.some(tool => tool.name === name))
+    calls.at(-1).resolve()
+    await tick()
+  }
+})

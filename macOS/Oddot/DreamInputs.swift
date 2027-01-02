@@ -76,7 +76,7 @@ struct DreamInputs {
         let rules = try? ConnectorTiming.load(root)
         return selected.filter { id in
             if ConnectorCapabilities.cache(for: id) == .none { return true }
-            guard let rules, rules[id]?.enabled != false,
+            guard let rules, rules[id]?.enabled != false, rules[id]?.participatesInDream != false,
                   id != "orca" || rules[id] == nil || rules[id]?.orcaLink == true,
                   !RecordingSync.isRecordingSource(id) ||
                     !FileManager.default.fileExists(atPath: root.appendingPathComponent(id + "/disabled").path) else {
@@ -841,7 +841,9 @@ extension DreamInputs {
         input.importHistory = importHistory
         input.referencesOnly = referencesOnly
         if refs?.isEmpty == true { return input.batch }
+        let filter = try? ConnectorFilterConfig.load(root: root)
         let sources = input.checkedSources(sources.intersection(["codex", "claude", "orca", DreamRemoteCodexInputs.source]))
+            .filter { filter?.allowsOriginal($0) == true }
         for source in ["codex", "claude", "orca"] where sources.contains(source) {
             try Task.checkCancellation()
             do {

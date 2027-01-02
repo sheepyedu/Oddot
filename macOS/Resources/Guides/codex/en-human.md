@@ -2,6 +2,8 @@
 
 Find earlier project discussions from Codex history saved on this Mac. Sync records the location and time of each conversation. Search and reviews can then read authorized content.
 
+If you already have local history, connect or choose Sync now. To find exact wording, turn on Allow Home to search conversations for this source and ask in a full-access Home chat. Sync keeps short local previews. A query may send matching excerpts to your current model. Turning off search clears previews. Include in Dreaming controls background review separately and is off by default.
+
 ## What to do
 
 1. In Codex on your Mac, follow the sign-in prompts, verify your account in the browser and return to Codex. Check the project list for the account you intended to use.

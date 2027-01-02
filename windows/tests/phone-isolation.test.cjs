@@ -265,6 +265,7 @@ test('real connector withdrawal invalidates the offline review and Dreaming even
   f.life.handle = life.handle
   try {
     const account = await connectors.handle('connect', { source: 'codex', interval: 0 })
+    await connectors.handle('update', { id: account.id, dreaming: true })
     await life.handle('dream.first', { confirm: true, wait: true, sources: ['codex'] })
     await f.request('sync.snapshot')
     await life.handle('dream.run', { report: true, kind: 'daily', day, wait: true })

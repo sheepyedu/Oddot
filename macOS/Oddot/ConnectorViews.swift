@@ -1287,6 +1287,33 @@ struct ConnectorPanel: View {
         }
     }
 
+    private var sessionSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if ConnectorTiming.localChats.contains(id) {
+                Toggle(app.t("允许主聊天检索会话原文", "Allow Home to search conversations"), isOn: Binding(
+                    get: { item.timing.sessionAccess != nil },
+                    set: { value in
+                        var rule = item.timing
+                        rule.sessionAccess = value ? UUID() : nil
+                        _ = hub.setTiming(instanceID,rule)
+                    }))
+                Text(app.t("完全访问的主聊天可按需读取这个本机来源的可见问答，片段会发给当前模型。同步时在本机保留短摘，关闭后清除。仅获索引过滤许可时不读取正文。",
+                           "Full-access Home chats can send visible excerpts from this local source to your model. Sync caches short previews locally. Turning this off clears them. Index-only filters block transcript access."))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Toggle(app.t("参与 Dreaming", "Include in Dreaming"), isOn: Binding(
+                get: { item.timing.includesInDream(id) },
+                set: { value in
+                    var rule = item.timing
+                    rule.participatesInDream = value
+                    _ = hub.setTiming(instanceID,rule)
+                }))
+            Text(app.t("默认关闭。开启后，后台整理可将该来源的授权记录发给模型。关闭不会移除现有记忆或停止同步。",
+                       "Off by default. Background reviews may send authorized records to your model. Turning this off keeps existing memories and sync."))
+                .font(.callout).foregroundStyle(.secondary)
+        }.toggleStyle(.switch).tint(app.visualStyle.nativeTint(app.accent))
+    }
+
     @ViewBuilder private var folderPreview: some View {
         let isRec = RecordingSync.isRecordingSource(id)
         let recWorker = RecordingSync.worker(for: id)
@@ -1447,6 +1474,9 @@ struct ConnectorPanel: View {
                     }.disabled(app.memoryReadOnly || !item.canEditUsage)
                 }
                 connectionStatus.disabled(!item.canEditUsage)
+                if ConnectorTiming.agentChats.contains(id) {
+                    sessionSettings.disabled(!item.canEditUsage || !item.selected || item.paused || hub.busyID != nil)
+                }
                 warnings
                 if id == "codex-remote" {
                     RemoteCodexConnectorCard(servers: item.remoteCodexServers,

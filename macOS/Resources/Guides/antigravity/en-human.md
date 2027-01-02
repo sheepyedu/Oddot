@@ -2,6 +2,8 @@
 
 Find Antigravity work sessions by project and date. If only a summary was saved on this Mac, that summary is what Oddot can use.
 
+If you already have local history, connect or choose Sync now. To find exact wording, turn on Allow Home to search conversations for this source and ask in a full-access Home chat. Sync keeps short local previews. A query may send matching excerpts to your current model. Turning off search clears previews. Include in Dreaming controls background review separately and is off by default.
+
 ## What to do
 
 1. In Antigravity on your Mac, follow the sign-in prompts to choose and verify your Google account. Return to the app and open the workspace you use.

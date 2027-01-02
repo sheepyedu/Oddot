@@ -3,7 +3,7 @@ const { DatabaseSync } = require('node:sqlite')
 const { randomUUID } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const { catalog, observations, accountCapabilities } = require('./connectors-catalog.cjs')
+const { catalog, observations, accountCapabilities, agentSources } = require('./connectors-catalog.cjs')
 const { gateway, initial, DEFAULT_PORT } = require('./connectors-filter.cjs')
 const adapters = require('./connectors-process.cjs')
 const kits = require('./connectors-import.cjs')
@@ -217,9 +217,12 @@ function scopeOf(config) {
   const { savedMinutes, lastOk, resolvedDir, lastProbe, ...scope } = config
   return JSON.stringify(scope)
 }
+// Invalidate pre-consent AI projections on upgrade, leaving unrelated sources unchanged.
+const dreamScope = (r) => agentSources.has(r.source) ? [JSON.parse(r.agent || '{}').dreaming === true] : []
 function visibilityReader(db) {
   const current = db.prepare(
     "SELECT id,source,enabled,visible,(SELECT value FROM prefs WHERE key='filter') AS policy," +
+      "(SELECT value FROM prefs WHERE key='agent.' || accounts.id) AS agent," +
       "(SELECT value FROM prefs WHERE key='visibility.' || accounts.id) AS withdrawal FROM accounts ORDER BY id",
   )
   return (sources) => {
@@ -236,6 +239,7 @@ function visibilityReader(db) {
             r.enabled,
             r.visible,
             selectedPolicy(r.source, cfg) ? cfg.policy : null,
+            ...dreamScope(r),
             ...(r.withdrawal ? [r.withdrawal] : []),
           ]),
       ),
@@ -249,6 +253,7 @@ function scopeFingerprintReader(db) {
   const current = db.prepare(`
     SELECT id,source,identity,config,enabled,visible,
       (SELECT value FROM prefs WHERE key='filter') policy,
+      (SELECT value FROM prefs WHERE key='agent.' || accounts.id) agent,
       (SELECT value FROM prefs WHERE key='scope.grant.' || accounts.id) grant_id
     FROM accounts WHERE ? IS NULL OR source IN (SELECT value FROM json_each(?))
     ORDER BY id`)
@@ -266,6 +271,7 @@ function scopeFingerprintReader(db) {
           r.enabled,
           r.visible,
           selectedPolicy(r.source, filter) ? [filter.policy, filter.port] : null,
+          ...dreamScope(r),
           r.grant_id,
         ]),
       ),
@@ -384,6 +390,12 @@ function createConnectors(options) {
     counts.set(a.id, { n, generation: a.generation, synced: a.synced })
     return n
   }
+  // Keep opt-ins out of provider configs, which are sent to external adapters.
+  function agentSettings(row) {
+    if (!agentSources.has(row.source)) return {}
+    const saved = JSON.parse(q('SELECT value FROM prefs WHERE key=?').get('agent.' + row.id)?.value || '{}')
+    return { dreaming: saved.dreaming === true, sessionRead: saved.sessionRead === true }
+  }
   function list(snapshot = false) {
     const accounts = q('SELECT * FROM accounts ORDER BY rowid').all()
     return {
@@ -396,6 +408,7 @@ function createConnectors(options) {
           label: r.label,
           config,
           enabled: !!r.enabled,
+          ...agentSettings(r),
           count: count(r),
           interval: r.source === 'x' ? 0 : r.minutes,
           nextSync: dueAt(r) == null ? null : iso(dueAt(r)),
@@ -427,6 +440,7 @@ function createConnectors(options) {
       .all()
       .filter(
         (a) =>
+          (!p.dreaming || !agentSources.has(a.source) || agentSettings(a).dreaming) &&
           (!p.account || a.id === p.account) &&
           (!p.source || a.source === p.source) &&
           (!subset || subset.has(a.source)),
@@ -451,6 +465,11 @@ function createConnectors(options) {
       filters.push('r.ts<?')
       args.push(epoch(p.until))
     }
+    if (p.session != null) {
+      check(p.account && typeof p.session === 'string' && p.session.length > 0)
+      filters.push("json_extract(r.detail,'$.meta.session')=?")
+      args.push(p.session)
+    }
     const text = p.query?.trim()
     if (text) {
       check(text.length <= 256, 'size')
@@ -466,7 +485,7 @@ function createConnectors(options) {
       }
     }
     if (!visible.length) return { total: 0, records: [], offset, limit }
-    const simple = !text && p.since == null && p.until == null
+    const simple = !text && p.since == null && p.until == null && p.session == null
     const body =
       (single
         ? ' FROM records r '
@@ -1452,6 +1471,22 @@ function createConnectors(options) {
         check(label.length > 0 && label.length <= 100)
         transaction(() => {
           const scopeChanged = scopeOf(config) !== scopeOf(JSON.parse(row.config))
+          if (agentSources.has(row.source)) {
+            const before = agentSettings(row)
+            const next = { ...before }
+            for (const k of ['sessionRead', 'dreaming']) {
+              if (p[k] !== undefined) {
+                check(typeof p[k] === 'boolean')
+                next[k] = p[k]
+              }
+            }
+            if (!enabled) next.sessionRead = false
+            if (before.dreaming !== next.dreaming) invalidate(row.id)
+            if (before.sessionRead !== next.sessionRead || before.dreaming !== next.dreaming) {
+              renewScope(row.id)
+              q('INSERT OR REPLACE INTO prefs VALUES(?,?)').run('agent.' + row.id, JSON.stringify(next))
+            }
+          }
           if (enabled !== row.enabled || scopeChanged) renewScope(row.id)
           if ((row.source === 'feishu' && enabled !== row.enabled) || scopeChanged) invalidate(row.id)
           q('UPDATE accounts SET enabled=?,minutes=?,label=?,config=? WHERE id=?').run(
@@ -1477,6 +1512,7 @@ function createConnectors(options) {
           q('DELETE FROM accounts WHERE id=?').run(row.id)
           q('DELETE FROM prefs WHERE key=?').run(visibilityKey(row.id))
           q('DELETE FROM prefs WHERE key=?').run(scopeGrantKey(row.id))
+          q('DELETE FROM prefs WHERE key=?').run('agent.' + row.id)
           q('DELETE FROM prefs WHERE key=?').run(remoteStateKey(row.id))
         })
         if (row.source === 'usage') startWatch()
